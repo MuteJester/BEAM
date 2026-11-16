@@ -423,6 +423,14 @@ static BeamError spec_maxlive(const BeamModel *m, uint32_t len, uint32_t *out) {
     return BEAM_OK;
 }
 
+/*
+ * Defined further down, beside the by-length driver that first quoted it in a
+ * refusal. Declared here because the two allocation sites above that driver
+ * guard themselves with the same figure.
+ */
+static uint64_t spectrum_bytes(const BeamModel *m, uint32_t bins,
+                               uint32_t nm, uint32_t maxlive);
+
 /* ── Surprisal spectrum ──────────────────────────────────────── */
 
 /**
@@ -477,6 +485,34 @@ static BeamError spectrum_one(const BeamModel *m, bool counting,
     SpecWork *wk = shared;
     if (!wk || wk->rows.failed || wk->maxlive < maxlive || wk->nm != nm
         || wk->bins != bins) {
+        /*
+         * Guarded HERE, where the scratch is actually allocated, because
+         * budget.h requires the guard's figure to come from the same
+         * expression as the allocation it guards -- and `maxlive`, `nm` and
+         * `bins`, the three the row pool is sized from, are all in hand.
+         *
+         * At the public entry points instead it would have been incomplete.
+         * `beam_model_spectrum` and `beam_model_spectrum_pair` had no scratch
+         * guard at all: only a check on the OUTPUT array, which is `bins * 8`
+         * bytes against a pool of `maxlive * bins * 8`. On the order-4
+         * foundation at 16,384 bins that is 128 kB checked against 19 GiB
+         * allocated, so the pair ran at nearly five times the 4 GB default
+         * while `beam_model_spectra_by_length` refused at the same budget --
+         * one number meaning two things depending on which function was
+         * called, and the reason fig 2 panel F could not be regenerated from
+         * its own script.
+         *
+         * Redundant on the by-length path, which refuses up front on this same
+         * figure, and budget.h says why that redundancy is deliberate: the
+         * driver refuses on the calling thread, where `beam_set_error`'s
+         * message survives, and this is the only protection on a path that has
+         * no driver.
+         */
+        const uint64_t need = spectrum_bytes(m, bins, nm, maxlive);
+        if (need && !beam_budget_fits(need)) {
+            beam_live_release(&lh);
+            return beam_budget_refuse("a spectrum sweep", len, need);
+        }
         err = spec_work_new(m, maxlive, nm, bins, &own);
         if (err != BEAM_OK) { beam_live_release(&lh); return err; }
         wk = &own;
@@ -678,6 +714,18 @@ static BeamError spectrum_pooled(const BeamModel *m, const bool *counts,
         if (mx > maxlive) maxlive = mx;
     }
     if (maxlive == 0) return BEAM_OK;
+    /*
+     * The shared pool is allocated here, so the guard belongs here too: the
+     * per-length calls below reuse it and never allocate, so the guard inside
+     * `spectrum_one` cannot fire on this path.
+     *
+     * No length in the message, through the `_bytes` form, because the pool is
+     * sized for the widest layer over EVERY live length -- naming one of them
+     * would point the reader at a length that is not the reason.
+     */
+    const uint64_t need = spectrum_bytes(m, bins, 1u, maxlive);
+    if (need && !beam_budget_fits(need))
+        return beam_budget_refuse_bytes("a pooled spectrum sweep", need);
     SpecWork wk;
     BeamError e = spec_work_new(m, maxlive, 1u, bins, &wk);
     if (e != BEAM_OK) return e;

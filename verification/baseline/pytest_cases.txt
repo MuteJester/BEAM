@@ -471,6 +471,7 @@ tests/suites/analytics/test_spectrum.py::test_spectrum_pair_is_bit_identical_to_
 tests/suites/analytics/test_spectrum.py::test_spectrum_rejects_a_length_above_max_length
 tests/suites/analytics/test_spectrum.py::test_spectrum_rejects_an_unknown_measure
 tests/suites/analytics/test_spectrum.py::test_spectrum_rejects_bins_below_two
+tests/suites/analytics/test_spectrum.py::test_the_budget_refuses_at_every_spectrum_entry_point
 tests/suites/analytics/test_topology.py::test_topology_counts_live_structure
 tests/suites/analytics/test_topology.py::test_topology_edges_bound_the_paths
 tests/suites/analytics/test_topology.py::test_topology_is_the_complete_trellis

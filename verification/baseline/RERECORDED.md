@@ -6283,3 +6283,65 @@ tests: 71 passed. The gate passes with nothing else re-recorded.
 
 Previous versions kept as `python_api.precap.txt`, `pytest_cases.precap.txt`,
 `c_cases.precap.txt` and `gil_regions.precap.txt`.
+
+# Why the pytest inventory was re-recorded for the spectrum budget guard
+
+Re-recorded 2026-12-12. The change and the account of it below were written
+2026-11-16 and set aside; they land here on top of everything above, so the
+inventory figures are today's and the rest is as it was written.
+
+`beam_model_spectrum` and `beam_model_spectrum_pair` now guard their scratch.
+One file moved, by one line, and it is an addition:
+
+### `pytest_cases.txt`: 1533 -> 1534
+
+- `tests/suites/analytics/test_spectrum.py::test_the_budget_refuses_at_every_spectrum_entry_point`
+
+Previous version kept as `pytest_cases.prespectrumguard.txt`.
+
+**No recorded NUMBER changed**, and the gate's own run says so in the same run
+that failed this one line: `numeric` (78 keys), `math values` (58 quantities,
+bit-identical), `saved-model bytes`, `thread independence` and all 416 `exact
+against enumeration` quantities were OK. The guard refuses earlier on some
+inputs; it computes nothing.
+
+### Why the test was needed
+
+`beam_model_spectra_by_length` computed `spectrum_bytes` and refused above the
+budget. Its two siblings onto the same DP went from argument checks straight
+into the allocation, so on the order-4 foundation at 16,384 bins the pair held
+about 19 GiB under the 4 GB default while fig 2 panel F was refused at the same
+budget -- one number meaning two things depending on which function was called.
+`test_a_budget_below_one_sweep_is_refused` covered `spectra_by_length` alone,
+which is how the three came to disagree.
+
+### What the test does that the obvious version does not
+
+Written first and watched to fail -- and the first version was WRONG in a way
+worth recording. With a budget of 1 byte it passed immediately against the
+unfixed code, because `spectrum` and `spectrum_pair` do carry a guard: it sizes
+the OUTPUT array ("1024 bins needs 8192 bytes"), not the scratch behind it.
+A 1-byte budget trips that and the real hole stays hidden.
+
+So the budget is a WINDOW -- 1 MB admits the output and refuses the sweep --
+and the assertion requires the refusal to name `scratch`, which the output
+guard's message does not. It then fails on the unfixed code for all four
+`spectrum`/`spectrum_pair` routes and passes on all five after.
+
+The output guard is worth noting on its own: at 16,384 bins it checks 128 kB
+against 19 GiB allocated, so it reads as a passed check while the real
+requirement is five orders of magnitude larger.
+
+### Where the guard went, and why not at the entry points
+
+At the two allocation sites -- `spectrum_one`'s own-scratch branch and
+`spectrum_pooled` before its shared pool -- because budget.h requires the
+guard's figure to come from the same expression as the allocation it guards,
+and `maxlive`, `nm` and `bins` are in hand there. At the public entry points it
+would have missed `spectrum_pooled`'s shared allocation.
+
+Known and deliberately not addressed here: `spectrum_bytes` accounts for 7 of
+`spec_work_new`'s 15 allocations, and the row pool it charges at `2 * maxlive`
+is about twice the measured peak (one layer). Both are recorded in
+`.private/memory_observability/DESIGN.md`; completing the figure moves it, and
+moving it changes what is refused, so it is its own piece of work.

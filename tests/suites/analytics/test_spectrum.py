@@ -118,6 +118,76 @@ def test_a_budget_below_one_sweep_is_refused(small):
     assert "set_memory_budget" in text      # and the way out
 
 
+def test_the_budget_refuses_at_every_spectrum_entry_point(small):
+    """The test above covered `spectra_by_length` ALONE, and that is how three
+    sibling entry points onto the same DP came to disagree about the budget.
+
+    `spectra_by_length` computed `spectrum_bytes` and refused; `spectrum` and
+    `spectrum_pair` went from argument checks straight into the allocation. So
+    on the order-4 foundation at 16,384 bins the pair held about 19 GiB under
+    the 4 GB default while fig 2 panel F was refused -- the same number meaning
+    two different things depending on which function you called.
+
+    `spacing` is passed explicitly on purpose. Without it `beam_spectrum_spacing`
+    calls `accumulator_max`, whose own sweep IS guarded and is ~1.5 MB against
+    the spectrum's gigabytes, so a tiny budget refuses there and the real hole
+    stays hidden. Passing spacing takes that path out and leaves only the
+    allocation this test is about.
+
+    The budget here is deliberately a WINDOW, not 1 byte. `spectrum` and
+    `spectrum_pair` do carry a guard, but it sizes the OUTPUT array -- "1024
+    bins needs 8192 bytes" -- while the scratch behind it is 132 MB on this
+    fixture. At a budget of 1 even the output is refused, so the test passes
+    while proving nothing; that is how this test first went green against the
+    very code it was written to fail. One megabyte admits the output and not
+    the sweep, and the assertion below requires the refusal to name `scratch`
+    so the output guard cannot satisfy it.
+
+    The measured cost law is `maxlive * bins * 8` bytes, linear in bins and flat
+    in rows at about one layer's worth (30.2/61.6/124.4/232.4 MB at
+    1k/2k/4k/8k bins on an order-3 model), which is why the output figure is no
+    guide to the real one: at a 1 GB budget and 16,384 bins the output is
+    128 kB and the scratch is 19 GiB.
+    """
+    from BEAM import memory_budget, set_memory_budget
+
+    spacing = small._grid_spacing(ANALYSIS_BINS)
+    L = max(small.observed_lengths)
+    routes = {
+        "spectrum pooled":
+            lambda: small.spectrum(bins=ANALYSIS_BINS, spacing=spacing),
+        "spectrum at one length":
+            lambda: small.spectrum(length=L, bins=ANALYSIS_BINS,
+                                   spacing=spacing),
+        "spectrum_pair pooled":
+            lambda: small.spectrum_pair(bins=ANALYSIS_BINS, spacing=spacing),
+        "spectrum_pair at one length":
+            lambda: small.spectrum_pair(length=L, bins=ANALYSIS_BINS,
+                                        spacing=spacing),
+        "spectra_by_length":
+            lambda: small.spectra_by_length(bins=ANALYSIS_BINS,
+                                            spacing=spacing),
+    }
+    before = memory_budget()
+    bad = {}
+    try:
+        set_memory_budget(1 << 20)
+        for name, call in routes.items():
+            try:
+                call()
+                bad[name] = "allocated its scratch unguarded"
+            except BEAM.BudgetExceeded as e:
+                text = str(e)
+                assert "memory budget" in text, name
+                assert "set_memory_budget" in text, name
+                if "scratch" not in text:
+                    bad[name] = f"refused on the output size only: {text}"
+    finally:
+        set_memory_budget(before)
+
+    assert not bad, f"these entry points did not guard their scratch: {bad}"
+
+
 def test_memory_budget_zero_restores_the_default():
     from BEAM import memory_budget, set_memory_budget
     before = memory_budget()
