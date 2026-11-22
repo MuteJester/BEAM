@@ -3730,3 +3730,39 @@ behaviour change rather than a note in the documentation.
 
 Previous versions kept as `c_cases.prenesting.txt` and
 `pytest_cases.prenesting.txt`.
+
+# Why the C test inventory was re-recorded for the resolved-row index
+
+Re-recorded 2026-11-22, for the index finalize now builds over the sparse
+tables so that its per-length sweeps stop walking to the same ancestor rows
+once per length (`src/native/dp/row_home.c`).
+
+### `c_cases.txt`: 454 -> 458
+
+Four tests added, all in the new `tests/native/test_row_home.c`, none
+replacing anything:
+
+- `test_a_home_is_the_row_the_walk_returns`
+- `test_a_partition_function_has_the_same_bits_either_way`
+- `test_a_budget_without_room_for_it_finalizes_the_same`
+- `test_a_dense_model_has_nothing_to_resolve`
+
+`diff c_cases.prerowhome.txt c_cases.txt` shows those four lines and no
+others. No existing assertion changed and no numeric baseline moved: the
+gate's saved-model bytes, thread independence and exact-against-enumeration
+checks pass unre-recorded, which is the point of the change.
+
+Mutated against the real build. With the backward ancestor step replaced by
+the forward one in `row_home_of`, the first three fail (a row differs, a
+partition function moves, a narrowed budget finalizes to different bits);
+restored, all four pass. A second mutant, finalize never releasing the
+index, is NOT caught by any assertion and cannot be: finalize installs the
+index on its private copy of the model, so one left behind is a leak and
+nothing else. Under `-fsanitize=address` the same file reports three leaked
+blocks with that mutant and none without.
+
+Three internal symbols are newly external, as the gate notes:
+`beam_row_home_bytes`, `beam_row_home_install`, `beam_row_home_drop`.
+Internal to `src/native/`, declared in `internal/beam/dp.h`, not installed.
+
+Previous version kept as `c_cases.prerowhome.txt`.

@@ -133,6 +133,21 @@ struct BeamModel_ {
     double   base_row[BEAM_MAX_RESIDUES];  /* log(1/R) each, tempered in place */
 
     /**
+     * Where every top row of the sparse tables actually lives, or NULL.
+     *
+     * `row_home[dir][depth * n_ctx + ctx]` names the stored row that
+     * `beam_lp_row` resolves that (depth, context) to: the top row itself,
+     * its nearest observed ancestor, or the uniform row. See `row_home.c`.
+     *
+     * SCRATCH, not model state. It is installed for the duration of a
+     * by-length driver that reads the same rows once per length, and dropped
+     * before that driver returns; it is never saved, never copied and NULL
+     * everywhere else. A lookup made while it is NULL walks the hierarchy
+     * and returns the same row.
+     */
+    const uint32_t *row_home[BEAM_DIRS];
+
+    /**
      * Counts after observation stopped, or empty structs when they are still
      * mutable. Exactly one of these and `sp_cnt_*` holds the counts at any
      * moment; `counts_frozen` says which.

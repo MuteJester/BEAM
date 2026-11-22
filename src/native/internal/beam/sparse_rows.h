@@ -565,6 +565,35 @@ static inline BeamLogRow beam_sparse_log_row(const BeamSparseRows *t,
     return beam_sparse_log_slot(t, slot);
 }
 
+/**
+ * The directory half of `beam_sparse_log_row` alone: the payload slot `row`
+ * is stored at, or false when the table holds no such row.
+ *
+ * `beam_sparse_log_slot(t, slot)` of the answer is exactly what
+ * `beam_sparse_log_row(t, row)` returns, which is what lets a caller pay the
+ * directory once and keep the slot.
+ */
+static inline bool beam_sparse_row_slot(const BeamSparseRows *t, uint32_t row,
+                                        uint32_t *slot_out) {
+    if (t->rank) {
+        const BeamRankBlock *b = &t->rank[row >> 8];
+        const uint32_t ofs  = row & 255u;
+        const uint32_t w    = ofs >> 6;
+        const uint64_t word = b->bits[w];
+        const uint64_t bit  = 1ull << (ofs & 63u);
+        if (!(word & bit)) return false;
+        const uint32_t sub = w ? ((b->sub >> (9u * (w - 1u))) & 511u) : 0u;
+        *slot_out = b->rank + sub
+                  + (uint32_t)__builtin_popcountll(word & (bit - 1ull));
+        return true;
+    }
+    if (!t->index) return false;
+    const uint32_t slot = t->index[row];
+    if (slot == BEAM_ROW_MISSING) return false;
+    *slot_out = slot;
+    return true;
+}
+
 
 /* ── Asking a table about itself ─────────────────────────────── */
 

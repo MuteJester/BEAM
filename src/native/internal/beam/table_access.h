@@ -80,6 +80,30 @@ static BeamLogRow beam_lp_ancestor(const BeamModel *m, uint32_t dir,
 }
 
 /*
+ * A `row_home` entry: which table the row lives in, and its payload slot
+ * there. Level `order` is the top table, a lower level k is `sp_lo[dir][k]`,
+ * and BEAM_HOME_UNIFORM is the uniform row, which has no slot.
+ */
+#define BEAM_HOME_LEVEL_SHIFT 28u
+#define BEAM_HOME_SLOT_MAX    0x0FFFFFFFu
+#define BEAM_HOME_UNIFORM     15u
+_Static_assert(BEAM_MAX_ORDER < BEAM_HOME_UNIFORM,
+               "a prior level must fit the home entry's level field");
+
+/* The row a home entry names. The same bytes the walk would hand back. */
+BEAM_INLINE BeamLogRow beam_lp_row_at_home(const BeamModel *m, uint32_t dir,
+                                           uint32_t home) {
+    const uint32_t level = home >> BEAM_HOME_LEVEL_SHIFT;
+    if (level == BEAM_HOME_UNIFORM) {
+        BeamLogRow u = { .dense = m->base_row, .step = 1u, .present = true };
+        return u;
+    }
+    return beam_sparse_log_slot(level == m->order ? &m->sp_lp[dir]
+                                                  : &m->sp_lo[dir][level],
+                                home & BEAM_HOME_SLOT_MAX);
+}
+
+/*
  * One row of the finalized log table. Always `present`: under the
  * hierarchical prior every row is a distribution, a stored one or the
  * ancestor it resolves to. The flag survives because the kernels still test
@@ -97,6 +121,9 @@ BEAM_INLINE BeamLogRow beam_lp_row(const BeamModel *m, uint32_t dir,
                                    uint32_t depth, uint32_t ctx) {
     const uint32_t row = beam_row(m, depth, ctx);
     if (m->cfg.sparse) {
+        /* Resolved once by the driver that installed it; see row_home.c. */
+        if (m->row_home[dir])
+            return beam_lp_row_at_home(m, dir, m->row_home[dir][row]);
         const BeamLogRow r = beam_sparse_log_row(&m->sp_lp[dir], row);
         if (__builtin_expect(r.present, 1)) return r;
         return beam_lp_ancestor(m, dir, depth, ctx);

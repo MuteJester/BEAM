@@ -208,10 +208,16 @@ static inline void BEAM_KFN(state_weights_sparse)(const BeamModel *m, uint32_t i
      */
     BeamLogRow shared_parent;
     bool have_parent = false;
+    /* With the rows' homes installed each of the twenty is one array read,
+     * and the row it names is the one the probe-then-parent path below
+     * arrives at. */
+    const uint32_t *home = m->row_home[BEAM_BWD];
     for (uint32_t x = 0; x < R; ++x) {
         if (row[x] == -INFINITY) continue;
-        BeamLogRow bw = beam_sparse_log_row(&m->sp_lp[BEAM_BWD],
-                                            beam_row(m, r, cw0 + x));
+        BeamLogRow bw = home
+            ? beam_lp_row_at_home(m, BEAM_BWD, home[beam_row(m, r, cw0 + x)])
+            : beam_sparse_log_row(&m->sp_lp[BEAM_BWD],
+                                  beam_row(m, r, cw0 + x));
         if (!bw.present) {
             if (!have_parent) {
                 shared_parent = beam_lp_ancestor(m, BEAM_BWD, r, cw0 + x);

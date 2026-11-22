@@ -258,6 +258,27 @@ BeamError jet_sweep(const BeamModel *m, uint32_t len, double q,
                           double *out_log_z);
 
 /**
+ * Bytes `beam_row_home_install` allocates for `m`: one entry per top row,
+ * per direction. 0 for a dense model, which has no rows to resolve.
+ */
+uint64_t beam_row_home_bytes(const BeamModel *m);
+
+/**
+ * Resolve every top row of both sparse tables once and install the answers
+ * as `m->row_home`. Requires finalized tables. Returns false, installing
+ * nothing, when the model is dense, the allocation fails or a table is too
+ * large for the entry's slot field -- none of which is an error: lookups
+ * simply keep walking the hierarchy, to the same rows.
+ *
+ * The caller answers for the budget (`beam_row_home_bytes`) and MUST call
+ * `beam_row_home_drop` before anything changes or releases the tables.
+ */
+bool beam_row_home_install(BeamModel *m);
+
+/** Release what `beam_row_home_install` installed. Safe when nothing was. */
+void beam_row_home_drop(BeamModel *m);
+
+/**
  * Peak bytes one `beam_compute_log_z` sweep holds, from the same expression
  * it allocates from.
  *
