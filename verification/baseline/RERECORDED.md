@@ -3766,3 +3766,58 @@ Three internal symbols are newly external, as the gate notes:
 Internal to `src/native/`, declared in `internal/beam/dp.h`, not installed.
 
 Previous version kept as `c_cases.prerowhome.txt`.
+
+# Why the C test inventory was re-recorded for the shared sweep
+
+Re-recorded 2026-11-22, for `beam_compute_log_z_many`
+(`src/native/dp/partition.c`): finalize now advances a group of lengths one
+layer at a time on models where most of a layer's states are unreachable, so
+that the lengths share the rows each layer reads instead of each rebuilding
+them.
+
+### `c_cases.txt`: 458 -> 463
+
+Five tests added, all in the new `tests/native/test_logz_many.c`, none
+replacing anything:
+
+- `test_every_ring_width_gives_the_same_bits`
+- `test_any_set_of_lengths_gives_the_same_bits`
+- `test_the_number_advancing_at_once_changes_nothing`
+- `test_a_dense_model_takes_the_same_driver`
+- `test_the_driver_refuses_what_it_cannot_hold`
+
+`diff c_cases.prelogzmany.txt c_cases.txt` shows those five lines and no
+others. No existing assertion changed and no numeric baseline moved.
+
+`beam_compute_log_z` was restructured to share its layer step with the new
+driver, so it is worth saying what holds it still: `test_row_home` compares
+finalize's output with single sweeps bit for bit, the new file compares the
+grouped driver with single sweeps bit for bit, and the gate's saved-model
+bytes, thread independence and exact-against-enumeration checks pass
+unre-recorded.
+
+Mutated against the real build, six ways, each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| backward half built at the wrong depth | 6 tests in 3 files |
+| accumulation ignores the backward half | 6 tests in 3 files |
+| maximum skips the states with nothing to settle | 6 tests in 3 files (last bits only: -16.839224674899974 against -16.83922467...) |
+| an evicted block is used anyway | `test_every_ring_width...`, `test_any_set_of_lengths...` |
+| forward half built at the wrong depth | 6 tests in 3 files |
+| finalize files a group's results under the wrong length | `test_row_home` x2, `test_finalize_budget` |
+
+The fourth is the one a reader should check, because the path it guards is
+not one finalize takes: finalize sizes the ring to the group's span, so
+nothing is evicted. The test reaches it by asking for a ring narrower than
+the lengths it passes.
+
+Under `-fsanitize=address,undefined` the new file and the two beside it
+report nothing. Under ThreadSanitizer with Archer (`make tsan`,
+`tools/qa/run c --tsan`): 3 suites, 0 with races.
+
+Two internal symbols are newly external: `beam_compute_log_z_many` and
+`beam_logz_many_bytes`. Internal to `src/native/`, declared in
+`internal/beam/dp.h`, not installed.
+
+Previous version kept as `c_cases.prelogzmany.txt`.

@@ -796,16 +796,87 @@ static BeamError finalize_tables(BeamModel *st) {
             }
         }
 
+        /*
+         * Whether to advance lengths together so that they share the rows
+         * each layer reads (`beam_compute_log_z_many`), and how many.
+         *
+         * ONLY WHERE MOST OF A LAYER IS NEVER CONSUMED. A sweep builds the
+         * weights of every state, because their maximum is its rescale, but
+         * sums over the reached ones alone -- and a state holding a sentinel
+         * is not reached once `order` residues are out. On a nucleotide
+         * model at order 6 that is 31,031 states of 46,656, so building
+         * weights is most of the sweep and sharing them is worth 2x. On an
+         * amino-acid model at order 4 it is 34,481 of 194,481; the sum
+         * itself dominates, and reading two shared blocks costs more memory
+         * traffic than building one private one saves. Measured, one thread
+         * and sixteen, independent against shared:
+         *
+         *     nt order 5    1.83 -> 0.98 s     0.34 -> 0.32 s
+         *     nt order 6    9.95 -> 5.01 s     1.28 -> 1.14 s
+         *     nt order 7   12.55 -> 7.29 s     2.53 -> 2.22 s
+         *     aa order 3    2.07 -> 1.90 s     0.99 -> 1.08 s
+         *     aa order 4   17.21 -> 15.62 s    4.38 -> 5.11 s
+         *
+         * with the amino-acid rows holding 500 MB more to do it. Hence the
+         * test below: at least half the states unreachable. It is a
+         * statement about the trellis, not about an alphabet's name.
+         *
+         * Sixteen lengths, or one per thread where the team is wider. A
+         * group of `g` rebuilds a layer's rows once in `g`, so most of the
+         * saving is in by then -- 16, 32 and 64 finalize the order-6 model
+         * in 5.01, 4.94 and 4.89 s -- and each further length holds another
+         * block. That comes out of the budget like everything else here;
+         * where a group as wide as the team does not fit, the lengths run
+         * independently below, as they always did.
+         */
+        uint32_t group = 0u;
+        uint64_t reachable = 1u;       /* states with a residue in every slot */
+        for (uint32_t k = 0; k < st->state_order; ++k)
+            reachable *= st->n_residues;
+        if (st->cfg.sparse && nw >= 2u && 2u * reachable <= st->n_states) {
+            const uint64_t budget = beam_model_memory_budget();
+            const uint64_t held = st->row_home[BEAM_FWD]
+                                ? beam_row_home_bytes(st) : 0u;
+            uint32_t want = conc > 16u ? conc : 16u;
+            if (want > nw) want = nw;
+            const uint32_t least = conc > 2u ? conc : 2u;
+            for (uint32_t g = want; g >= least; --g) {
+                const uint64_t need = beam_logz_many_bytes(
+                    st->n_states, st->n_residues, st->state_shift, g, g,
+                    conc < g ? conc : g);
+                if (held < budget && need <= budget - held) { group = g; break; }
+            }
+        }
+
         int failed = BEAM_OK;
+        if (group) {
+            /* `work` is descending, so a group is a run of it spanning fewer
+             * than `group` values: the span a ring of `group` depths shares
+             * completely. */
+            double *z = (double *)malloc((size_t)group * sizeof(double));
+            if (!z) failed = (int)BEAM_EALLOC("the per-group partition "
+                                              "functions");
+            for (uint32_t a = 0; a < nw && failed == BEAM_OK; ) {
+                uint32_t b = a + 1u;
+                while (b < nw && work[a] - work[b] < group) ++b;
+                const BeamError e = beam_compute_log_z_many(
+                    st, work + a, b - a, group, conc, z);
+                if (e != BEAM_OK) { failed = (int)e; break; }
+                for (uint32_t k = a; k < b; ++k) st->log_z[work[k]] = z[k - a];
+                a = b;
+            }
+            free(z);
+        } else {
 #ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
-                num_threads(conc ? (int)conc : 1)
+            #pragma omp parallel for schedule(dynamic, 1) \
+                    reduction(max:failed) num_threads(conc ? (int)conc : 1)
 #endif
-        for (int64_t k = 0; k < (int64_t)nw; ++k) {
-            double z = 0.0;
-            const BeamError e = beam_compute_log_z(st, work[k], &z, NULL);
-            if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; }
-            else st->log_z[work[k]] = z;
+            for (int64_t k = 0; k < (int64_t)nw; ++k) {
+                double z = 0.0;
+                const BeamError e = beam_compute_log_z(st, work[k], &z, NULL);
+                if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; }
+                else st->log_z[work[k]] = z;
+            }
         }
         beam_row_home_drop(st);
         free(work);

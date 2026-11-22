@@ -295,14 +295,61 @@ void beam_row_home_drop(BeamModel *m);
  */
 static inline uint64_t beam_logz_sweep_bytes(uint32_t n_states,
                                              uint32_t n_residues,
-                                             uint32_t state_shift) {
+                                             uint32_t state_shift);
+
+/**
+ * The part of a sweep that is one LENGTH's: its two mass vectors and the two
+ * frontier lists it swaps between.
+ */
+static inline uint64_t beam_logz_state_bytes(uint32_t n_states) {
+    return 2ull * n_states * sizeof(double)
+         + 2ull * n_states * sizeof(uint32_t);
+}
+
+/**
+ * The part of a sweep that is one LAYER's, and so one thread's when lengths
+ * share it: the layer of edge weights, the sink's weights, and the regrouped
+ * frontier with its index arrays.
+ */
+static inline uint64_t beam_logz_scratch_bytes(uint32_t n_states,
+                                               uint32_t n_residues,
+                                               uint32_t state_shift) {
     return (uint64_t)n_states * n_residues * sizeof(double)
-         + 3ull * n_states * sizeof(double)
-         + 3ull * n_states * sizeof(uint32_t)
+         + (uint64_t)n_states * sizeof(double)
+         + (uint64_t)n_states * sizeof(uint32_t)
          + (uint64_t)n_states * sizeof(uint8_t)       /* needed-row mask */
          + 2ull * state_shift * sizeof(uint32_t)
          + ((uint64_t)state_shift + 1u) * sizeof(uint32_t);
 }
+
+static inline uint64_t beam_logz_sweep_bytes(uint32_t n_states,
+                                             uint32_t n_residues,
+                                             uint32_t state_shift) {
+    return beam_logz_state_bytes(n_states)
+         + beam_logz_scratch_bytes(n_states, n_residues, state_shift);
+}
+
+/**
+ * `log_z` for several lengths, advanced one layer at a time so that they
+ * share the rows each layer reads. `out[j]` receives what
+ * `beam_compute_log_z(m, lens[j], ...)` would have written, bit for bit.
+ *
+ * `ring` is how many depths of backward weights are kept at once. Lengths
+ * spanning at most `ring` consecutive values share all of them; a wider span
+ * still computes the same numbers and shares less. 0 shares nothing. `conc`
+ * is how many lengths advance concurrently within a layer.
+ *
+ * Holds every length's state at once, which is what `beam_logz_many_bytes`
+ * counts and what this refuses on before it allocates.
+ */
+BeamError beam_compute_log_z_many(BeamModel *m, const uint32_t *lens,
+                                  uint32_t n_lens, uint32_t ring,
+                                  uint32_t conc, double *out);
+
+/** Peak bytes one `beam_compute_log_z_many` call holds. */
+uint64_t beam_logz_many_bytes(uint32_t n_states, uint32_t n_residues,
+                              uint32_t state_shift, uint32_t n_lens,
+                              uint32_t ring, uint32_t conc);
 
 /**
  * Peak bytes one TILTED forward sweep holds: a layer of edge weights,
