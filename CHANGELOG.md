@@ -8,9 +8,11 @@ format.
 
 ## [Unreleased]
 
-Nucleotide models now hold reads of up to 512 bases. Format-9 model files
-still load, and every default call returns identical numbers; the exceptions
-are listed under Changed.
+Nucleotide models now hold reads of up to 512 bases, and building a model is
+several times faster. Format-9 model files still load. Scores and every
+quantity derived from the partition functions agree with 0.9.0 to about
+thirteen significant digits rather than to the last bit; that and the other
+exceptions are listed under Changed.
 
 ### Added
 - Nucleotide models of up to 512 bases, which covers the ~400-base reads
@@ -25,6 +27,23 @@ are listed under Changed.
   build reads.
 
 ### Changed
+- **Numbers move in the last digits.** The partition functions are now summed
+  as products of exponentiated table rows instead of one exponential per
+  edge. The two are the same quantity rounded in different places, so a
+  log-probability, an entropy or a Hill number can differ from 0.9.0's in
+  about the fourteenth significant digit: over 22,386 values on nine models
+  the largest change in a score or a log partition function was 2.8e-14,
+  78% of the values did not change at all, and seeded samples were identical.
+  Measured against the same recurrence in extended precision the old and new
+  sums are equally accurate. Code that compares results from two releases for
+  exact equality will see a difference; code that compares to a tolerance
+  will not.
+- **Building, loading and tempering a model are faster**, because all three
+  finalize it. One 100-base sequence at order 6 and `max_length=100` builds in
+  1.7 s where it took 29 s (0.29 s against 3.6 s on sixteen threads), and a
+  5,000-sequence amino-acid model at order 4 in 4.8 s where it took 17 s.
+  Results do not depend on the thread count or on the memory budget, as
+  before.
 - **Development only:** the `dev` extra now requires `pytest>=9`. The test
   suite's configuration lives in `tests/pytest.ini` and relies on
   `strict_markers` and `strict_config` being ini options, which earlier
@@ -67,6 +86,11 @@ are listed under Changed.
   further apart (4 for amino acids, 9 for nucleotides) than the length limits.
 
 ### Fixed
+- A model tempered very hard could lose lengths: `tempered(1000)` of a
+  three-sequence nucleotide model reported 8 of its 12 lengths as having no
+  sequences at all, because the sum was rescaled by a weight no reachable
+  sequence carries and every real term underflowed against it. Those layers
+  are now rescaled by the largest weight the sum actually uses.
 - The lifecycle guards now run in an order in which each refusal can be acted
   on: a row count no budget can fix is no longer answered with an offer to
   raise the budget. The row bound was also one rank block too loose.

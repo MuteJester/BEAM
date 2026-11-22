@@ -3821,3 +3821,119 @@ Two internal symbols are newly external: `beam_compute_log_z_many` and
 `internal/beam/dp.h`, not installed.
 
 Previous version kept as `c_cases.prelogzmany.txt`.
+
+# Why the numeric baselines were re-recorded for the linear-domain sum
+
+Re-recorded 2026-11-22. The partition functions are now summed as products of
+exponentiated table rows (`beam_lin_cell`, `src/native/dp/row_home.c`,
+`logz_layer` in `partition.c`) where each edge's weight used to be one
+`exp` of a sum. `exp(a + b)` and `exp(a) * exp(b)` are the same number
+rounded in different places, so log Z moves in its last digits and takes
+every quantity normalised by it along.
+
+This is the first of the three re-records on this branch in which NUMBERS
+move, so what follows is how far, measured rather than argued.
+
+### What moved in the baselines
+
+| file | keys moved | values moved | largest relative change |
+|---|---|---|---|
+| `numeric.json` | 31 of 80 | 134 of 524 | 7.9e-11, `o3/uneven/public[4]` |
+| `threads.json` | 3 of 3 | 33 of 129 | 1.9e-16 |
+| `math_values.json` | 75 of 240 | 75 of 248 | see below; arrays are stored as hashes |
+
+`threads.json` moved because it records the values, not because threads
+matter: the three thread counts still agree with each other bit for bit, in
+the new file as in the old, and a direct check at 1, 2, 4, 7 and 16 threads on
+an amino-acid and a nucleotide model returned identical arrays.
+
+`o3/uneven/public[4]` is an expected count out of the occupancy pipeline,
+which bins the spectrum into 256 atoms and runs numpy's FFT over it. That is
+why check.py already compares the `public` keys to 1e-9 and not exactly, and
+none of them was among the keys the gate reported: the value went from
+0.4089663544393549 to 0.40896635447169255. Excluding those keys the largest
+relative change in `numeric.json` is at the 1e-13 level.
+
+`math_values.json` hashes its arrays, so a hash says "moved" and nothing
+else. The same twenty-nine methods were therefore run on the baseline's own
+two models under both builds and compared value by value (2,560 numbers):
+
+- 1,951 unchanged to the bit;
+- largest elementwise relative change 2.2e-12, in a `surprisal_pdf` value far
+  out in the tail (below 1e-24); 2.6e-13 in the surprisal cumulants, the
+  surprisal statistics and the saddlepoint; everything else under 5e-14;
+- `log_mellin(1)`, whose exact value is 0, went from -2.2e-16 to 8.9e-16 --
+  a relative change of 1.2 and an absolute one of 1.1e-15;
+- no value changed its finiteness and no call changed what it raises.
+
+### What moved for a user, beyond the baselines
+
+Nine models built for the purpose -- real amino-acid CDR3s from 200 to 35,278
+sequences at orders 3 and 4, with and without abundances, and nucleotide
+models from 1 to 2,000 sequences at orders 4 and 6 -- 22,386 values:
+
+| quantity | values | unchanged | largest change |
+|---|---|---|---|
+| log partition function | 455 | 150 | 2.8e-14 |
+| score, sequences trained on | 12,212 | 10,227 | 1.4e-14 |
+| score, sequences never seen | 4,500 | 4,250 | 2.8e-14 |
+| entropy | 9 | 7 | 1.4e-14 |
+| Hill numbers | 45 | 38 | 2.8e-14 relative |
+| length distribution, path count | 473 | 473 | 0 |
+| tempered models (0.5, 2), log Z and scores | 4,306 | 2,267 | 1.6e-13 |
+| 2,000 seeded samples per model | 18,000 | 18,000 | identical |
+
+### Is the new sum less accurate?
+
+No. Against the same recurrence carried in `long double`, error in log Z:
+
+| model | before, max | after, max | between the two |
+|---|---|---|---|
+| nt order 6, one sequence | 1.3e-13 | 1.2e-13 | 3.5e-14 |
+| nt order 6, 2,000 sequences | 1.2e-14 | 1.2e-14 | 5.3e-15 |
+| aa order 4, 5,000 real CDR3s | 5.0e-13 | 5.0e-13 | 7.1e-15 |
+
+The two differ from each other by less than either differs from the truth.
+
+### One recorded value was changed by hand, and one was not
+
+`tests/suites/model/test_format_compatibility.py` holds twenty scores that
+0.9.0 computed for a format-9 fixture, compared with `np.array_equal`. They
+are still 0.9.0's scores. The comparison became a tolerance of 1e-12 (the
+observed difference is 1.4e-14) rather than the values being replaced, because
+replacing them would have kept the test green and deleted what it records.
+
+### `c_cases.txt`: 463 -> 467
+
+Four tests added, none replacing anything:
+
+- `test_a_linear_row_is_its_log_row_exponentiated` (test_row_home.c)
+- `test_the_row_scratch_moves_no_partition_function` (test_row_home.c)
+- `test_the_row_scratch_changes_nothing_together_either` (test_logz_many.c)
+- `test_a_layer_too_small_to_multiply_is_summed_in_logs` (test_logz_many.c)
+
+and `test_a_budget_without_room_for_it_finalizes_the_same` gained a fourth
+budget, the one that admits the linear copy.
+
+Mutated against the real build, each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| the floor is 0, so no layer is ever redone in logs | `test_a_layer_too_small...` (tempering then fails outright) |
+| the copy built with half the expert's weight | 6 tests in 2 files |
+| the rows kernel multiplies the wrong backward cell | 5 tests in `test_logz_many.c` |
+| a live cell scaled, a dead cell not zero | `test_a_layer_too_small...` (its untempered half) |
+
+The last test also records a defect that predates this change and is fixed by
+it. Its model, tempered a thousandfold, came back from the previous build with
+8 of its 12 lengths reported as having no path: a densely reached layer was
+rescaled by the maximum over every state, and a state whose oldest slot is the
+sentinel weighs eight hundred nats more than any state a sweep can reach.
+Layers that fall to the log form are now rescaled by the frontier's maximum.
+
+Clean under `-fsanitize=address,undefined`; under ThreadSanitizer with Archer,
+3 suites, 0 with races.
+
+Previous versions kept as `numeric.prelinear.json`, `threads.prelinear.json`,
+`math_values.prelinear.json` and `c_cases.prelinear.txt`. The scripts and
+dumps behind the tables above are not in the repository.

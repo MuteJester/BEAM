@@ -133,4 +133,69 @@ BEAM_INLINE BeamLogRow beam_lp_row(const BeamModel *m, uint32_t dir,
     return r;
 }
 
+/* ── Linear weights ──────────────────────────────────────────── */
+
+_Static_assert(BEAM_HOME_UNIFORM < 16u,
+               "row_lin is indexed by a home entry's level field");
+
+/**
+ * The linear weight of one log cell under one expert: `exp(weight * v)`, and
+ * exactly 0 for a dead cell.
+ *
+ * THE DEFINITION, in one place. A sweep in the linear domain multiplies two
+ * of these per edge, and whether it reads them from the installed copy, from
+ * a block built for several lengths, or computes them where it stands, it
+ * must get the same double -- or the answer would depend on the memory
+ * budget and the thread count, which choose between those. Every path calls
+ * this.
+ *
+ * The dead cell is tested, not left to `exp(-inf)`: with a weight of zero
+ * the product `0 * -inf` is NaN, which is the hazard the log kernels guard
+ * against in the same way.
+ */
+BEAM_INLINE double beam_lin_cell(double weight, double v) {
+    return v == -INFINITY ? 0.0 : exp(weight * v);
+}
+
+/** A direction's expert weight. */
+BEAM_INLINE double beam_dir_weight(const BeamModel *m, uint32_t dir) {
+    return dir == BEAM_FWD ? m->cfg.weight_forward : m->cfg.weight_backward;
+}
+
+/** All of a log row's cells as linear weights. */
+BEAM_INLINE void beam_lin_from_log(const BeamModel *m, uint32_t dir,
+                                   const BeamLogRow *r, double *out) {
+    const uint32_t R = m->n_residues;
+    if (!r->present) {
+        for (uint32_t x = 0; x < R; ++x) out[x] = 0.0;
+        return;
+    }
+    const double weight = beam_dir_weight(m, dir);
+    double v[BEAM_MAX_RESIDUES];
+    beam_log_row_into(r, R, v);
+    for (uint32_t x = 0; x < R; ++x) out[x] = beam_lin_cell(weight, v[x]);
+}
+
+/**
+ * The linear weights of row `(dir, depth, ctx)`: `n_residues` doubles.
+ *
+ * Read from the installed copy when there is one. Otherwise computed into
+ * `buf`, which must hold `n_residues` doubles, and `buf` is returned.
+ */
+BEAM_INLINE const double *beam_lin_row(const BeamModel *m, uint32_t dir,
+                                       uint32_t depth, uint32_t ctx,
+                                       double *buf) {
+    const uint32_t row = beam_row(m, depth, ctx);
+    if (m->row_lin_store[dir]) {
+        if (!m->cfg.sparse)
+            return m->row_lin_store[dir] + (size_t)row * m->n_residues;
+        const uint32_t home = m->row_home[dir][row];
+        return m->row_lin[dir][home >> BEAM_HOME_LEVEL_SHIFT]
+             + (size_t)(home & BEAM_HOME_SLOT_MAX) * m->n_residues;
+    }
+    const BeamLogRow r = beam_lp_row(m, dir, depth, ctx);
+    beam_lin_from_log(m, dir, &r, buf);
+    return buf;
+}
+
 #endif /* BEAM_INTERNAL_TABLE_ACCESS_H */

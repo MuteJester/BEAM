@@ -141,6 +141,141 @@ static void test_the_number_advancing_at_once_changes_nothing(void) {
     PASS();
 }
 
+/**
+ * The halves are built from rows, and a row is read from the linear copy
+ * when there is one and exponentiated on the spot when there is not. The
+ * driver must not be able to tell.
+ */
+static void test_the_row_scratch_changes_nothing_together_either(void) {
+    BeamModel *m = build(BEAM_ALPHABET_NT, 4u, 16u, true, NT, N_NT);
+    ASSERT_MSG(m != NULL, "the model did not build");
+    uint32_t lens[32];
+    const uint32_t n = all_lengths(m, lens);
+    double bare[32], held[32];
+    const bool ran = beam_compute_log_z_many(m, lens, n, n, 2u, bare) == BEAM_OK
+        && beam_row_home_install(m) && beam_row_lin_install(m)
+        && beam_compute_log_z_many(m, lens, n, n, 2u, held) == BEAM_OK;
+    beam_row_scratch_drop(m);
+    bool same = ran && memcmp(bare, held, (size_t)n * sizeof(double)) == 0;
+    for (uint32_t j = 0; j < n && same; ++j)
+        same = memcmp(&bare[j], &m->log_z[lens[j]], sizeof(double)) == 0;
+    beam_model_destroy(m);
+    ASSERT_MSG(ran, "the driver or the row scratch failed");
+    ASSERT_MSG(same, "the row scratch moved a partition function");
+    PASS();
+}
+
+/**
+ * log Z(L) by the textbook recurrence, entirely in logs: a log-sum-exp over
+ * the sources of every target, layer by layer. Slow and never underflows,
+ * which makes it the reference for a model the linear form cannot carry.
+ * `heaviest`, when given, is raised to the largest edge weight of any layer.
+ */
+static double log_z_in_logs(const BeamModel *m, uint32_t L,
+                            double *heaviest) {
+    const uint32_t A = m->n_alphabet, R = m->n_residues;
+    const uint32_t S = m->n_states, SK = m->state_shift;
+    double *w = (double *)malloc((size_t)S * R * sizeof(double));
+    double *cur = (double *)malloc((size_t)S * sizeof(double));
+    double *next = (double *)malloc((size_t)S * sizeof(double));
+    double *tail = (double *)malloc((size_t)S * sizeof(double));
+    double z = NAN;
+    if (w && cur && next && tail) {
+        for (uint32_t s = 0; s < S; ++s) cur[s] = -INFINITY;
+        cur[S - 1] = 0.0;
+        for (uint32_t i = 0; i < L; ++i) {
+            double top_w = -INFINITY;
+            beam_layer_weights(m, i, L, w, &top_w);
+            if (heaviest && top_w > *heaviest) *heaviest = top_w;
+            for (uint32_t s = 0; s < S; ++s) next[s] = -INFINITY;
+            for (uint32_t rest = 0; rest < SK; ++rest)
+                for (uint32_t x = 0; x < R; ++x) {
+                    double top = -INFINITY, acc = 0.0;
+                    for (uint32_t a = 0; a < A; ++a) {
+                        const uint32_t s = a * SK + rest;
+                        const double t = cur[s] + w[(size_t)s * R + x];
+                        if (cur[s] != -INFINITY && t > top) top = t;
+                    }
+                    if (top == -INFINITY) continue;
+                    for (uint32_t a = 0; a < A; ++a) {
+                        const uint32_t s = a * SK + rest;
+                        if (cur[s] == -INFINITY) continue;
+                        acc += exp(cur[s] + w[(size_t)s * R + x] - top);
+                    }
+                    next[(size_t)rest * A + x] = top + log(acc);
+                }
+            double *t = cur; cur = next; next = t;
+        }
+        beam_tail_weights(m, L, tail);
+        double top = -INFINITY, acc = 0.0;
+        for (uint32_t s = 0; s < S; ++s)
+            if (cur[s] != -INFINITY && cur[s] + tail[s] > top)
+                top = cur[s] + tail[s];
+        for (uint32_t s = 0; s < S; ++s)
+            if (cur[s] != -INFINITY) acc += exp(cur[s] + tail[s] - top);
+        z = top + log(acc);
+    }
+    free(w); free(cur); free(next); free(tail);
+    return z;
+}
+
+/**
+ * Tempered a thousandfold, every edge weight of this model is under -700
+ * and its linear factor is zero: summed as products, every layer comes to
+ * nothing and every length would read as having no path at all. Those
+ * layers must be summed in logs instead, and give the partition function
+ * the model has.
+ *
+ * At the model's own temperature the same reference holds the ordinary,
+ * multiplied sum to a tolerance -- so the reference is checked where the
+ * answer is not in doubt before it is trusted where it is.
+ */
+static void test_a_layer_too_small_to_multiply_is_summed_in_logs(void) {
+    /* A prior a million observations strong, so that every row is close to
+     * uniform and no edge is likely enough to stay representable once the
+     * model is tempered: left to the evidence, three sequences fit a weak
+     * prior and their own path keeps weights near zero. */
+    BeamModelConfig cfg;
+    beam_model_config_default(&cfg);
+    cfg.alphabet = BEAM_ALPHABET_NT;
+    cfg.order = 4u;
+    cfg.max_length = 12u;
+    cfg.sparse = true;
+    cfg.alpha_auto = false;
+    for (uint32_t k = 0; k <= cfg.order; ++k) cfg.alpha[k] = 1e6;
+    BeamModel *m = beam_model_new(&cfg);
+    if (m && (beam_model_observe(m, NT, NULL, N_NT) != BEAM_OK
+              || beam_model_finalize(m) != BEAM_OK)) {
+        beam_model_destroy(m);
+        m = NULL;
+    }
+    ASSERT_MSG(m != NULL, "the model did not build");
+    bool plain = true, hard = true, small = true;
+    for (uint32_t L = 1; L < m->n_len_slots && plain; ++L) {
+        const double ref = log_z_in_logs(m, L, NULL);
+        plain = isfinite(ref) && fabs(m->log_z[L] - ref) <= 1e-9 * fabs(ref) + 1e-9;
+    }
+    const BeamError te = beam_model_temper(m, 1000.0);
+    for (uint32_t L = 1; L < m->n_len_slots && te == BEAM_OK && hard; ++L) {
+        double heaviest = -INFINITY;
+        const double ref = log_z_in_logs(m, L, &heaviest);
+        double alone = NAN;
+        hard = isfinite(ref) && isfinite(m->log_z[L])
+            && fabs(m->log_z[L] - ref) <= 1e-9 * fabs(ref)
+            && beam_compute_log_z(m, L, &alone, NULL) == BEAM_OK
+            && memcmp(&alone, &m->log_z[L], sizeof alone) == 0;
+        /* Every edge of every layer under 1e-208, so no layer's multiplied
+         * sum can have reached the floor: each must have gone to logs. */
+        small = small && heaviest < -480.0;
+    }
+    beam_model_destroy(m);
+    ASSERT_MSG(plain, "the multiplied sum disagrees with the sum in logs");
+    ASSERT_MSG(te == BEAM_OK, "tempering failed");
+    ASSERT_MSG(small, "the tempered model is not small enough to test this");
+    ASSERT_MSG(hard, "a hard-tempered length lost its partition function");
+    PASS();
+}
+
 static void test_a_dense_model_takes_the_same_driver(void) {
     BeamModel *m = build(BEAM_ALPHABET_AA, 2u, 8u, false, AA, N_AA);
     ASSERT_MSG(m != NULL, "the model did not build");
@@ -186,6 +321,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_every_ring_width_gives_the_same_bits);
     RUN_TEST(test_any_set_of_lengths_gives_the_same_bits);
     RUN_TEST(test_the_number_advancing_at_once_changes_nothing);
+    RUN_TEST(test_the_row_scratch_changes_nothing_together_either);
+    RUN_TEST(test_a_layer_too_small_to_multiply_is_summed_in_logs);
     RUN_TEST(test_a_dense_model_takes_the_same_driver);
     RUN_TEST(test_the_driver_refuses_what_it_cannot_hold);
     return beam_test_finish();

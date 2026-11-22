@@ -148,6 +148,26 @@ struct BeamModel_ {
     const uint32_t *row_home[BEAM_DIRS];
 
     /**
+     * The finalized rows again, as LINEAR weights, or NULL.
+     *
+     * Every cell of every stored row as `exp(weight * log cell)`, with the
+     * direction's expert weight, and 0 where the cell is dead. A sweep that
+     * multiplies these does no `exp` of its own; see `row_home.c`.
+     *
+     * `row_lin_store[dir]` owns one allocation per direction. For a sparse
+     * model `row_lin[dir][level]` points into it at the first row of that
+     * level's table -- indexed by the level field of a `row_home` entry, so
+     * a home resolves to its linear row in one step -- and a dense model's
+     * store is its whole table, addressed by row.
+     *
+     * SCRATCH, on the same terms as `row_home`: installed by a driver for
+     * its own duration, never saved, NULL everywhere else. A sweep without
+     * it exponentiates the cells it reads and arrives at the same weights.
+     */
+    const double *row_lin_store[BEAM_DIRS];
+    const double *row_lin[BEAM_DIRS][16];
+
+    /**
      * Counts after observation stopped, or empty structs when they are still
      * mutable. Exactly one of these and `sp_cnt_*` holds the counts at any
      * moment; `counts_frozen` says which.

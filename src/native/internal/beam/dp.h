@@ -279,6 +279,36 @@ bool beam_row_home_install(BeamModel *m);
 void beam_row_home_drop(BeamModel *m);
 
 /**
+ * Bytes `beam_row_lin_install` allocates for `m`: one double per cell of
+ * every stored row, per direction -- every row of the table for a dense
+ * model.
+ */
+uint64_t beam_row_lin_bytes(const BeamModel *m);
+
+/**
+ * Exponentiate every stored row once and install the result as `m->row_lin`.
+ * Requires finalized tables, and for a sparse model the rows' homes
+ * (`beam_row_home_install`), which are how a row finds its linear copy.
+ * Returns false, installing nothing, when that is missing or the allocation
+ * fails; a sweep then exponentiates the cells it reads, to the same weights.
+ *
+ * The caller answers for the budget and MUST call `beam_row_lin_drop` before
+ * anything changes or releases the tables.
+ */
+bool beam_row_lin_install(BeamModel *m);
+
+/** Release what `beam_row_lin_install` installed. Safe when nothing was. */
+void beam_row_lin_drop(BeamModel *m);
+
+/**
+ * Install as much of the two as fits the memory budget beside `beside` bytes
+ * the caller is about to hold, and return what was installed, in bytes.
+ * `beam_row_scratch_drop` releases both.
+ */
+uint64_t beam_row_scratch_install(BeamModel *m, uint64_t beside);
+void beam_row_scratch_drop(BeamModel *m);
+
+/**
  * Peak bytes one `beam_compute_log_z` sweep holds, from the same expression
  * it allocates from.
  *

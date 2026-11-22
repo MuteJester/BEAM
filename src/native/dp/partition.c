@@ -31,20 +31,77 @@ static inline double logz_accumulate_rest(
     return local_max;
 }
 
-/**
- * `logz_accumulate_rest` for a layer whose weights were never written down:
- * each one is formed here, as `fwd + bwd`, from the two halves it would have
- * been the sum of.
+/*
+ * THE SUM IN THE LINEAR DOMAIN.
  *
- * The same additions in the same order, on the same numbers -- only the
- * buffer between forming a weight and using it is gone. A source whose
- * oldest slot is the sentinel has no backward half and reads `fwd` alone.
+ * The edge leaving state `s = (a, rest)` on residue `x` weighs, as a linear
+ * factor,
+ *
+ *     fl * bl,   fl = exp(weight_forward  * log F(depth i)[s][x])
+ *                bl = exp(weight_backward * log B(depth r)[rest, x][a])
+ *
+ * and `fl` alone before any residue is old enough to settle, or when the
+ * oldest slot holds the sentinel. Each factor is in (0, 1], so the product
+ * needs no shift to stay representable and the layer needs no maximum taken
+ * over its weights first; what keeps the running mass in range is the
+ * rescale by the layer's largest target, which `logz_layer` does either way.
+ *
+ * Two kernels, one arithmetic. Both form `fl * bl` from the same two doubles
+ * (`beam_lin_cell`) and add `cur[s] * (fl * bl)` over the sources in
+ * ascending order, so which of them ran cannot be told from the result.
  */
-static inline double logz_accumulate_rest_halves(
+
+/**
+ * One rest-group, reading the rows it needs where it stands.
+ *
+ * The forward row belongs to the source and serves every residue; the
+ * backward row belongs to the TARGET -- its context is `(rest, x)` whatever
+ * the oldest residue was -- and its cells are the sources. So a group of
+ * `n` sources fetches `n + R` rows for its `n * R` edges, and only for
+ * states the sweep has actually reached.
+ */
+static inline double logz_accumulate_rest_rows(
+        const BeamModel *m, uint32_t i, uint32_t len, uint32_t rest,
+        const uint32_t *off, const uint32_t *by_rest,
+        const double *cur, double *next) {
+    const uint32_t A  = m->n_alphabet, R = m->n_residues;
+    const uint32_t SK = m->state_shift, K = m->state_order, nc = m->n_ctx;
+    const bool settle = i >= K;
+    const uint32_t r = settle ? len - 1u - (i - K) : 0u;
+    const uint32_t lo = off[rest], n = off[rest + 1u] - lo;
+
+    double fbuf[BEAM_MAX_RADIX][BEAM_MAX_RESIDUES], bbuf[BEAM_MAX_RESIDUES];
+    const double *fl[BEAM_MAX_RADIX];
+    for (uint32_t j = 0; j < n; ++j)
+        fl[j] = beam_lin_row(m, BEAM_FWD, i,
+                             (by_rest[lo + j] * SK + rest) % nc, fbuf[j]);
+
+    double local_max = 0.0;
+    for (uint32_t x = 0; x < R; ++x) {
+        const double *bl = settle
+            ? beam_lin_row(m, BEAM_BWD, r, rest * A + x, bbuf) : NULL;
+        double acc = 0.0;
+        for (uint32_t j = 0; j < n; ++j) {
+            const uint32_t a = by_rest[lo + j];
+            const double wv = (settle && a < R) ? fl[j][x] * bl[a] : fl[j][x];
+            acc += cur[a * SK + rest] * wv;
+        }
+        next[(size_t)rest * A + x] = acc;
+        if (acc > local_max) local_max = acc;
+    }
+    return local_max;
+}
+
+/**
+ * One rest-group, from the two halves of the layer built ahead of it for
+ * several lengths (`beam_compute_log_z_many`). Only for a layer that settles
+ * a residue, which is the only kind that driver builds halves for.
+ */
+static inline double logz_accumulate_rest_blocks(
         uint32_t rest, uint32_t A, uint32_t R, uint32_t SK,
         const uint32_t *off, const uint32_t *by_rest,
         const double *fwd, const double *bwd,
-        const double *cur, double *next, double wmax) {
+        const double *cur, double *next) {
     const uint32_t lo = off[rest], hi = off[rest + 1u];
     double local_max = 0.0;
     for (uint32_t x = 0; x < R; ++x) {
@@ -53,9 +110,8 @@ static inline double logz_accumulate_rest_halves(
             const uint32_t a = by_rest[j];
             const uint32_t s = a * SK + rest;
             const size_t q = (size_t)s * R + x;
-            const double wv = a < R ? fwd[q] + bwd[q] : fwd[q];
-            if (wv == -INFINITY) continue;
-            acc += cur[s] * exp(wv - wmax);
+            const double wv = a < R ? fwd[q] * bwd[q] : fwd[q];
+            acc += cur[s] * wv;
         }
         next[(size_t)rest * A + x] = acc;
         if (acc > local_max) local_max = acc;
@@ -173,104 +229,77 @@ static inline bool logz_layer_is_thin(const BeamModel *m, const LogzSweep *z) {
     return m->cfg.sparse && (uint64_t)z->reach * 8u < (uint64_t)m->n_states;
 }
 
+/*
+ * Below this, a layer summed in the linear domain is summed again in the log
+ * domain.
+ *
+ * A linear factor underflows where its log weight is under -708, and the
+ * layer's sum then loses whatever it carried. That is harmless while the
+ * layer's largest target stands far above the loss: a term the product
+ * flushed was below 1e-308, so against a largest target of 1e-200 or more it
+ * was under 1e-108 of the layer, some ninety decimal digits beyond what a
+ * double holds. Under the floor the argument is gone -- a model tempered
+ * hard enough puts EVERY weight there -- and the log form, which subtracts
+ * the layer's maximum before exponentiating, is used for that layer instead.
+ *
+ * The test is on the sum, which every path computes to the same bits, so
+ * which form a layer was summed in does not depend on the path either.
+ */
+#define LOGZ_LINEAR_FLOOR 1e-200
+
+/**
+ * This layer's weights in the LOG domain, into `k->w`, and their maximum.
+ *
+ * The form every layer used to be summed in, kept for the layers the linear
+ * one cannot carry (`LOGZ_LINEAR_FLOOR`).
+ *
+ * The maximum is the FRONTIER's, on a sparse model: only the rows the
+ * accumulation consumes are built, and the rescale is by the largest of
+ * them. It used to be the whole layer's wherever the layer was densely
+ * reached, and that is exactly wrong for the layers that arrive here. A
+ * state whose oldest slot is the sentinel settles nothing and weighs its
+ * forward half alone, so on a model tempered a thousandfold it stands eight
+ * hundred nats above every state the sweep can reach; rescaled by it, every
+ * consumed term underflowed and the length was reported as having no path --
+ * 8 lengths of 12 on the model `test_logz_many.c` builds for this. The
+ * rescale cancels in the result, so any maximum is exact; only one taken
+ * over what is consumed keeps what is consumed representable.
+ */
+static double logz_weigh_log(const BeamModel *m, const LogzSweep *z,
+                             uint32_t i, LogzScratch *k) {
+    double wmax = -INFINITY;
+    if (m->cfg.sparse) {
+        for (uint32_t j = 0; j < z->nsrc; ++j) k->needed[z->src[j]] = 1u;
+        beam_layer_weights_live(m, i, z->len, k->w, &wmax, k->needed);
+        for (uint32_t j = 0; j < z->nsrc; ++j) k->needed[z->src[j]] = 0u;
+    } else {
+        /* A dense model's kernel builds every state in one sequential scan
+         * of the table and has no way to skip one. */
+        beam_layer_weights(m, i, z->len, k->w, &wmax);
+    }
+    return wmax;
+}
+
 /**
  * Advance one sweep by layer `i`.
  *
  * `fwd` and `bwd`, when both are given, are the two halves of this layer's
- * edge weights already built -- see `beam_compute_log_z_many`, the only
- * caller that passes them -- and a densely reached layer adds them instead of
- * building its weights from the tables. They are ignored on a thin layer,
- * which builds only the rows its frontier consumes.
+ * linear weights already built -- see `beam_compute_log_z_many`, the only
+ * caller that passes them. Without them the layer reads the rows it needs.
+ * The same sum either way.
  */
 static void logz_layer(const BeamModel *m, LogzSweep *z, uint32_t i,
                        LogzScratch *k, const double *fwd, const double *bwd,
                        double *layer_logmass) {
     const uint32_t A  = m->n_alphabet;
     const uint32_t R  = m->n_residues;
-    const uint32_t S  = m->n_states;
     const uint32_t SK = m->state_shift;
     const uint32_t len = z->len;
-    double *const w = k->w;
     double *cur = z->cur, *next = z->next;
     uint32_t *src = z->src, *nxt = z->nxt;
     uint32_t *const by_rest = k->by_rest, *const off = k->off;
     uint32_t *const pos = k->pos, *const rests = k->rests;
-    uint8_t *const needed = k->needed;
     const uint32_t nsrc = z->nsrc;
-
-    /*
-     * Rescale by a maximum over the weights this layer will actually
-     * consume. A thinly reached layer builds only the frontier's rows and
-     * takes their maximum; a densely reached one uses the batched
-     * full-layer build and its fused maximum. The rescale cancels in the
-     * result, so either choice is exact; it only has to keep the consumed
-     * terms representable, which the frontier's own maximum does.
-     *
-     * This sweep is the partition function, run once per live length at
-     * the end of finalize, and it was the 1.6s floor on every build -- and
-     * on every load, since the file stores counts and loading refinalizes.
-     */
-    double wmax;
-    bool summed = true;      /* `w` holds this layer's weights */
-    if (logz_layer_is_thin(m, z)) {
-        /*
-         * Thinly reached: mark only the rows the accumulation consumes,
-         * and rescale by their maximum. Each frontier state is scored
-         * once, for the transition and the maximum together.
-         */
-        for (uint32_t j = 0; j < nsrc; ++j) {
-            const uint32_t s = src[j];
-            needed[s] = 1u;
-        }
-        wmax = -INFINITY;
-        beam_layer_weights_live(m, i, len, w, &wmax, needed);
-        for (uint32_t j = 0; j < nsrc; ++j) needed[src[j]] = 0u;
-    } else if (fwd && bwd) {
-        /*
-         * Densely reached, with both halves already built: the edge leaving
-         * state `s` on residue `x` weighs `fwd[s][x] + bwd[s][x]`, which is
-         * the sum the kernel forms -- its `row[x] + weight_backward * b`,
-         * with the product taken when the half was built rather than here.
-         * A state whose oldest slot is the sentinel has no residue to
-         * settle and keeps its forward half alone; those are the states
-         * from `R * SK` up, the kernel's `scored >= R`.
-         *
-         * The maximum is over every state, as the batched build's is.
-         *
-         * Only the maximum is taken here. The sums are formed again inside
-         * the accumulation rather than written to `w` in between, because
-         * with every thread streaming its own layer-sized `w` the sweep was
-         * bound by memory traffic and stopped scaling at four threads:
-         * written down, 4.85 s on one thread and 1.32 s on eight; formed
-         * twice, 4.94 s and 0.98 s. An addition is cheaper than the cache
-         * miss it replaces, and the same two numbers add to the same bits
-         * both times.
-         */
-        const size_t settled = (size_t)R * SK * R, all = (size_t)S * R;
-        double hi = -INFINITY;
-        for (size_t q = 0; q < settled; ++q) {
-            const double v = fwd[q] + bwd[q];
-            if (v > hi) hi = v;
-        }
-        for (size_t q = settled; q < all; ++q)
-            if (fwd[q] > hi) hi = fwd[q];
-        wmax = hi;
-        summed = false;
-    } else {
-        /* Densely reached, or a dense model: the batched build wins. Its
-         * loop order turns the wide table into one sequential scan rather
-         * than millions of scattered lookups -- worth 2-3x -- and that
-         * beats skipping rows once most of them are wanted. `reach * 8 < S`
-         * is where the two cross; on the foundation the late layers land
-         * here and the early ones do not. */
-        wmax = -INFINITY;
-        beam_layer_weights(m, i, len, w, &wmax);
-    }
-    if (wmax == -INFINITY) {               /* no live edge: no length-L path */
-        z->out = -INFINITY;
-        z->done = true;
-        return;
-    }
 
     /*
      * Accumulate by TARGET rather than by source. The scatter
@@ -285,12 +314,9 @@ static void logz_layer(const BeamModel *m, LogzSweep *z, uint32_t i,
      * work -- turns the sweep from one over every possible target into one
      * over the targets that can actually receive anything.
      *
-     * BIT-IDENTICAL, not merely equivalent, and that is the whole reason
-     * for the regroup. `by_rest` is filled by walking the ASCENDING
-     * frontier, so within one `rest` group the `a` values come out
-     * ascending -- the exact order the dense loop added them in. The only
-     * terms dropped are those with `cur[src] == 0`, which the dense loop
-     * already skipped and which contribute exactly zero anyway.
+     * `by_rest` is filled by walking the ASCENDING frontier, so within one
+     * `rest` group the `a` values come out ascending, and every kernel adds
+     * its sources in that one order.
      */
     for (uint32_t r = 0; r <= SK; ++r) off[r] = 0u;
     for (uint32_t j = 0; j < nsrc; ++j) off[(src[j] % SK) + 1u]++;
@@ -303,37 +329,73 @@ static void logz_layer(const BeamModel *m, LogzSweep *z, uint32_t i,
     for (uint32_t j = 0; j < nsrc; ++j)
         by_rest[pos[src[j] % SK]++] = src[j] / SK;           /* store `a` */
 
-    double nmax = 0.0;
+    /* A sweep run on its own spreads a layer's targets over the team; one
+     * of several already running in parallel does not. */
 #ifdef _OPENMP
-    if (summed && !omp_in_parallel() && nrest > 1u && beam_threads() > 1) {
-        #pragma omp parallel for schedule(static) reduction(max:nmax) \
-                num_threads(beam_threads())
-        for (int64_t q = 0; q < (int64_t)nrest; ++q) {
-            const double v = logz_accumulate_rest(
-                rests[q], A, R, SK, off, by_rest, w, cur, next, wmax);
+    const bool spread = !omp_in_parallel() && nrest > 1u && beam_threads() > 1;
+#else
+    const bool spread = false;
+#endif
+
+    /* In the linear domain first: no `exp`, and no maximum to take. */
+    double nmax = 0.0;
+    if (fwd && bwd) {
+        for (uint32_t q = 0; q < nrest; ++q) {
+            const double v = logz_accumulate_rest_blocks(
+                rests[q], A, R, SK, off, by_rest, fwd, bwd, cur, next);
             if (v > nmax) nmax = v;
         }
-    } else
+    } else if (spread) {
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(static) reduction(max:nmax) \
+                num_threads(beam_threads())
 #endif
-    if (summed) {
-        for (uint32_t q = 0; q < nrest; ++q) {
-            const double v = logz_accumulate_rest(
-                rests[q], A, R, SK, off, by_rest, w, cur, next, wmax);
+        for (int64_t q = 0; q < (int64_t)nrest; ++q) {
+            const double v = logz_accumulate_rest_rows(
+                m, i, len, rests[q], off, by_rest, cur, next);
             if (v > nmax) nmax = v;
         }
     } else {
         for (uint32_t q = 0; q < nrest; ++q) {
-            const double v = logz_accumulate_rest_halves(
-                rests[q], A, R, SK, off, by_rest, fwd, bwd, cur, next, wmax);
+            const double v = logz_accumulate_rest_rows(
+                m, i, len, rests[q], off, by_rest, cur, next);
             if (v > nmax) nmax = v;
         }
     }
-    z->log_scale += wmax;
 
-    if (!(nmax > 0.0)) {
-        z->out = -INFINITY;
-        z->done = true;
-        return;
+    if (!(nmax >= LOGZ_LINEAR_FLOOR)) {
+        /* Too small to trust, or nothing at all: this layer in logs. */
+        const double *const w = k->w;
+        const double wmax = logz_weigh_log(m, z, i, k);
+        if (wmax == -INFINITY) {           /* no live edge: no length-L path */
+            z->out = -INFINITY;
+            z->done = true;
+            return;
+        }
+        nmax = 0.0;
+        if (spread) {
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(static) reduction(max:nmax) \
+                    num_threads(beam_threads())
+#endif
+            for (int64_t q = 0; q < (int64_t)nrest; ++q) {
+                const double v = logz_accumulate_rest(
+                    rests[q], A, R, SK, off, by_rest, w, cur, next, wmax);
+                if (v > nmax) nmax = v;
+            }
+        } else {
+            for (uint32_t q = 0; q < nrest; ++q) {
+                const double v = logz_accumulate_rest(
+                    rests[q], A, R, SK, off, by_rest, w, cur, next, wmax);
+                if (v > nmax) nmax = v;
+            }
+        }
+        z->log_scale += wmax;
+        if (!(nmax > 0.0)) {
+            z->out = -INFINITY;
+            z->done = true;
+            return;
+        }
     }
 
     /* Rescale and collect the next frontier in one pass. Ascending in
@@ -461,32 +523,36 @@ BeamError beam_compute_log_z(BeamModel *m, uint32_t len, double *out,
  * THE TWO HALVES OF A LAYER'S WEIGHTS, BUILT ONCE AND SHARED.
  *
  * The edge leaving state `s` on residue `x` at layer `i` of the length-`len`
- * sweep weighs
+ * sweep weighs, as linear factors,
  *
- *     weight_forward  * F(depth i)[s][x]
- *   + weight_backward * B(depth r)[rest(s), x][oldest(s)],   r = len-1-(i-K)
+ *     exp(weight_forward  * log F(depth i)[s][x])
+ *   * exp(weight_backward * log B(depth r)[rest(s), x][oldest(s)]),
+ *                                                     r = len-1-(i-K)
  *
- * and neither half knows the length. The forward half is a function of the
- * layer alone, so every length that reaches layer `i` wants the same one.
- * The backward half is a function of `r` alone, and a sweep's `r` falls by
- * one each layer, so lengths that are consecutive want consecutive depths
- * and want all but one of them again on the next layer.
+ * and neither factor knows the length. The forward one is a function of the
+ * layer alone, so every length that reaches layer `i` wants the same block
+ * of them. The backward one is a function of `r` alone, and a sweep's `r`
+ * falls by one each layer, so lengths that are consecutive want consecutive
+ * depths and want all but one of them again on the next layer.
  *
- * A sweep run on its own cannot use either fact: it rebuilds both halves for
- * every layer, fetching and unpacking six stored rows per state to do it.
- * After the rows' homes were resolved once (row_home.c) that was two thirds
- * of what remained of a finalize.
+ * WHEN THIS IS WORTH DOING. A sweep that can read the rows' linear copy
+ * (row_home.c) has nothing to share: it reads the two rows an edge needs and
+ * multiplies, and `beam_model_finalize` runs the lengths independently. This
+ * driver is for the model whose stored rows do not fit the budget as
+ * doubles. There each sweep would have to exponentiate the cells it reads,
+ * two per edge, and what several lengths can share is that work: here a
+ * layer's cells are exponentiated once for the whole group.
  *
  * So lengths are advanced TOGETHER, one layer at a time. Per layer the
  * forward half is built once, and the backward halves live in a ring of
  * `ring` blocks indexed by depth, of which a group of consecutive lengths
- * replaces exactly one per layer. A sweep then forms its weights by adding
- * two blocks -- the same sum of the same two numbers the kernel forms, so the
+ * replaces exactly one per layer. A sweep then multiplies two blocks -- the
+ * same product of the same two doubles a sweep reading rows forms, so the
  * result is the same bits; see `logz_layer`.
  *
- * Thin layers do not take part. They build only the rows their frontier
- * needs, straight from the tables, as before; so do the layers before `K`,
- * which have no residue old enough to settle.
+ * Thin layers do not take part: they read only the rows their frontier
+ * needs. Nor do the layers before `K`, which have no residue old enough to
+ * settle and so no backward half at all.
  */
 typedef struct {
     double   *fwd;        /* [S * R] forward half of the current layer      */
@@ -497,8 +563,7 @@ typedef struct {
 
 #define LOGZ_NO_DEPTH UINT32_MAX
 
-/* weight_forward * F(depth)[s][x] for every state: the forward half the
- * kernel writes into `row` before it settles anything. */
+/* exp(weight_forward * log F(depth)[s][x]) for every state. */
 static void logz_build_forward(const BeamModel *m, uint32_t depth,
                                double *out) {
     const uint32_t R = m->n_residues, nc = m->n_ctx;
@@ -508,30 +573,22 @@ static void logz_build_forward(const BeamModel *m, uint32_t depth,
     for (int64_t s64 = 0; s64 < (int64_t)m->n_states; ++s64) {
         const uint32_t s = (uint32_t)s64;
         double *row = out + (size_t)s * R;
-        const BeamLogRow fw = beam_lp_row(m, BEAM_FWD, depth, s % nc);
-        if (!fw.present) {
-            for (uint32_t x = 0; x < R; ++x) row[x] = -INFINITY;
-            continue;
-        }
-        double v[BEAM_MAX_RESIDUES];
-        beam_log_row_into(&fw, R, v);
-        for (uint32_t x = 0; x < R; ++x)
-            row[x] = (v[x] == -INFINITY) ? -INFINITY
-                                         : m->cfg.weight_forward * v[x];
+        double buf[BEAM_MAX_RESIDUES];
+        const double *fl = beam_lin_row(m, BEAM_FWD, depth, s % nc, buf);
+        for (uint32_t x = 0; x < R; ++x) row[x] = fl[x];
     }
 }
 
 /*
- * weight_backward * B(depth)[rest, x][oldest] for every state whose oldest
- * slot holds a residue.
+ * exp(weight_backward * log B(depth)[rest, x][oldest]) for every state whose
+ * oldest slot holds a residue.
  *
- * The kernel reads one CELL from each of R rows per state. Turned around,
- * the row for `(rest, x)` is one row whatever the oldest residue is, and its
- * R cells are the R states `oldest * SK + rest`. So each row is fetched and
- * unpacked once here and scattered, where the kernel fetched it R times.
+ * The row for `(rest, x)` is one row whatever the oldest residue is, and its
+ * R cells are the R states `oldest * SK + rest`. So each row is fetched once
+ * here and scattered.
  *
- * States whose oldest slot is the sentinel are left unwritten; `logz_layer`
- * never reads them.
+ * States whose oldest slot is the sentinel are left unwritten; the
+ * accumulation never reads them.
  */
 static void logz_build_backward(const BeamModel *m, uint32_t depth,
                                 double *out) {
@@ -543,15 +600,11 @@ static void logz_build_backward(const BeamModel *m, uint32_t depth,
     for (int64_t t64 = 0; t64 < (int64_t)SK; ++t64) {
         const uint32_t rest = (uint32_t)t64;
         for (uint32_t x = 0; x < R; ++x) {
-            const BeamLogRow bw = beam_lp_row(m, BEAM_BWD, depth,
-                                              rest * A + x);
-            double v[BEAM_MAX_RESIDUES];
-            if (bw.present) beam_log_row_into(&bw, R, v);
-            else for (uint32_t a = 0; a < R; ++a) v[a] = -INFINITY;
+            double buf[BEAM_MAX_RESIDUES];
+            const double *bl = beam_lin_row(m, BEAM_BWD, depth, rest * A + x,
+                                            buf);
             for (uint32_t a = 0; a < R; ++a)
-                out[((size_t)a * SK + rest) * R + x] =
-                    (v[a] == -INFINITY) ? -INFINITY
-                                        : m->cfg.weight_backward * v[a];
+                out[((size_t)a * SK + rest) * R + x] = bl[a];
         }
     }
 }

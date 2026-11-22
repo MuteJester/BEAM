@@ -86,3 +86,149 @@ void beam_row_home_drop(BeamModel *m) {
         m->row_home[d] = NULL;
     }
 }
+
+
+/* ── The rows as linear weights ──────────────────────────────── */
+
+/*
+ * A partition function is a sum of products of edge weights, and an edge's
+ * weight is `exp(weight_forward * log F + weight_backward * log B)`. Summed
+ * that way a sweep calls `exp` once per edge per layer per length: 394
+ * million times to finalize a one-sequence nucleotide model at order 6, 1.2
+ * billion on a 5,000-sequence amino-acid model at order 4, and after the
+ * rows' homes were resolved it was four fifths of the time.
+ *
+ * But `exp(a + b)` is `exp(a) * exp(b)`, and the two factors belong to rows,
+ * not to edges. There are 73,000 stored rows on that amino-acid model. So
+ * each row is exponentiated here, once, and a sweep multiplies.
+ *
+ * The product is not the same double as the exponential of the sum: both
+ * are rounded, in different places, and they differ in the last digit or
+ * two. Measured against the recurrence in extended precision the two forms
+ * are equally far from the truth -- 5.0e-13 in log Z on that model either
+ * way -- and 7e-15 from each other.
+ */
+
+/* The tables of one direction, in the order their rows are laid out in the
+ * store: level 0 .. order-1, then the top table at level `order`. */
+static inline const BeamSparseRows *lin_table(const BeamModel *m, uint32_t dir,
+                                              uint32_t level) {
+    return level == m->order ? &m->sp_lp[dir] : &m->sp_lo[dir][level];
+}
+
+/*
+ * How many distinct slots a table's directory hands out, which is how many
+ * rows its linear copy needs.
+ *
+ * Not always its occupied-row count. Rows that are equal to the byte may be
+ * interned, and where the directory is a plain index the pooling is folded
+ * into it: positions that share a row are given the same slot, and the slots
+ * run 0..n_pool-1. Where the directory is in rank form the slots stay one
+ * per occupied position and `pool_id` maps them on the way to the payload,
+ * which `beam_sparse_log_slot` does.
+ */
+static inline uint64_t lin_n_slots(const BeamSparseRows *t) {
+    if (t->n_pool && !t->pool_id) return t->n_pool;
+    return beam_sparse_n_rows(t);
+}
+
+uint64_t beam_row_lin_bytes(const BeamModel *m) {
+    if (!m) return 0u;
+    const uint64_t row = (uint64_t)m->n_residues * sizeof(double);
+    if (!m->cfg.sparse)
+        return (uint64_t)BEAM_DIRS * m->max_len * m->n_ctx * row;
+    uint64_t rows = 0u;
+    for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
+        rows += 1u;                                   /* the uniform row */
+        for (uint32_t level = 0; level <= m->order; ++level)
+            rows += lin_n_slots(lin_table(m, d, level));
+    }
+    return rows * row;
+}
+
+bool beam_row_lin_install(BeamModel *m) {
+    if (!m || !m->finalized) return false;
+    if (m->row_lin_store[BEAM_FWD] || m->row_lin_store[BEAM_BWD]) return true;
+    if (m->cfg.sparse && !(m->row_home[BEAM_FWD] && m->row_home[BEAM_BWD]))
+        return false;
+    const uint32_t R = m->n_residues;
+    double *store[BEAM_DIRS] = { NULL };
+
+    for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
+        const double weight = beam_dir_weight(m, d);
+        if (!m->cfg.sparse) {
+            const size_t cells = (size_t)m->max_len * m->n_ctx * R;
+            store[d] = (double *)malloc(cells * sizeof(double));
+            if (!store[d]) break;
+            const double *lp = m->lp[d];
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(static) num_threads(beam_threads())
+#endif
+            for (int64_t q = 0; q < (int64_t)cells; ++q)
+                store[d][q] = beam_lin_cell(weight, lp[q]);
+            continue;
+        }
+        uint64_t first[BEAM_MAX_ORDER + 2], rows = 1u;
+        for (uint32_t level = 0; level <= m->order; ++level) {
+            first[level] = rows;
+            rows += lin_n_slots(lin_table(m, d, level));
+        }
+        store[d] = (double *)malloc((size_t)rows * R * sizeof(double));
+        if (!store[d]) break;
+        /* The uniform row is where a home of level BEAM_HOME_UNIFORM, whose
+         * slot is 0, lands. */
+        for (uint32_t x = 0; x < R; ++x)
+            store[d][x] = beam_lin_cell(weight, m->base_row[x]);
+        for (uint32_t level = 0; level <= m->order; ++level) {
+            const BeamSparseRows *t = lin_table(m, d, level);
+            const int64_t n = (int64_t)lin_n_slots(t);
+            double *out = store[d] + (size_t)first[level] * R;
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(static) num_threads(beam_threads())
+#endif
+            for (int64_t slot = 0; slot < n; ++slot) {
+                const BeamLogRow r = beam_sparse_log_slot(t, (uint32_t)slot);
+                beam_lin_from_log(m, d, &r, out + (size_t)slot * R);
+            }
+        }
+        for (uint32_t level = 0; level <= m->order; ++level)
+            m->row_lin[d][level] = store[d] + (size_t)first[level] * R;
+        m->row_lin[d][BEAM_HOME_UNIFORM] = store[d];
+    }
+    if (!store[BEAM_FWD] || !store[BEAM_BWD]) {
+        for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
+            free(store[d]);
+            memset(m->row_lin[d], 0, sizeof m->row_lin[d]);
+        }
+        return false;
+    }
+    for (uint32_t d = 0; d < BEAM_DIRS; ++d) m->row_lin_store[d] = store[d];
+    return true;
+}
+
+void beam_row_lin_drop(BeamModel *m) {
+    if (!m) return;
+    for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
+        free((void *)m->row_lin_store[d]);
+        m->row_lin_store[d] = NULL;
+        memset(m->row_lin[d], 0, sizeof m->row_lin[d]);
+    }
+}
+
+uint64_t beam_row_scratch_install(BeamModel *m, uint64_t beside) {
+    const uint64_t budget = beam_model_memory_budget();
+    uint64_t held = 0u;
+    if (beside >= budget) return 0u;
+    const uint64_t home = beam_row_home_bytes(m);
+    if (home && home <= budget - beside && beam_row_home_install(m))
+        held += home;
+    const uint64_t lin = beam_row_lin_bytes(m);
+    if (lin && lin <= budget - beside - held && beam_row_lin_install(m))
+        held += lin;
+    return held;
+}
+
+void beam_row_scratch_drop(BeamModel *m) {
+    beam_row_lin_drop(m);
+    beam_row_home_drop(m);
+}

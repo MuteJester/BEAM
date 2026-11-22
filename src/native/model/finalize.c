@@ -772,71 +772,57 @@ static BeamError finalize_tables(BeamModel *st) {
 
         /*
          * Every one of these sweeps reads the same rows: a row depends on
-         * its depth and context, not on the length being summed. On a small
-         * corpus nearly all of them are unobserved, and each read walked the
-         * hierarchy to its ancestor again -- measured at 80% of a finalize
-         * on a one-sequence nucleotide model, four billion walks to reach
-         * nine million answers. Resolved once here instead: on that model
-         * (order 6, max_length 100) 30.2 s to 9.9 s on one thread and 3.45 s
-         * to 1.38 s on sixteen, every partition function bit for bit the same.
+         * its depth and context, not on the length being summed. So two
+         * things are worked out once, before any of them starts, and held
+         * for the loop (row_home.c):
          *
-         * It is scratch held across the whole loop, so it comes out of the
-         * budget before the sweeps divide the rest. Where it does not fit
-         * beside at least one sweep it is skipped rather than refused: the
-         * walk it replaces returns the same rows, only more slowly.
+         *   - where each row lives. On a small corpus nearly all are
+         *     unobserved, and each read walked the hierarchy to its
+         *     ancestor again -- 80% of a finalize on a one-sequence
+         *     nucleotide model, four billion walks to nine million answers;
+         *   - each stored row as linear weights, so that a sweep multiplies
+         *     two of them per edge where it called `exp` on their sum.
+         *
+         * Both are scratch and come out of the budget before the sweeps
+         * divide the rest. Whatever does not fit beside at least one sweep
+         * is skipped rather than refused: without the homes a read walks to
+         * the same row, and without the linear copy a sweep exponentiates
+         * the cells it reads, to the same weights.
          */
-        {
-            const uint64_t home = beam_row_home_bytes(st);
-            const uint64_t budget = beam_model_memory_budget();
-            if (nw && home && per_len && home < budget
-                && (budget - home) / per_len >= 1u) {
-                const uint64_t beside = (budget - home) / per_len;
-                if (beam_row_home_install(st) && beside < conc)
-                    conc = (uint32_t)beside;
-            }
+        uint64_t held = 0u;
+        if (nw) {
+            held = beam_row_scratch_install(st, per_len);
+            const uint64_t room = beam_model_memory_budget() - held;
+            if (per_len && room / per_len < conc)
+                conc = (uint32_t)(room / per_len);
         }
 
         /*
-         * Whether to advance lengths together so that they share the rows
-         * each layer reads (`beam_compute_log_z_many`), and how many.
+         * With the linear copy in place the lengths run independently: a
+         * sweep reads the rows its reached states need and multiplies, and
+         * there is nothing left for lengths to share. Measured on one
+         * thread and sixteen, against the sweep that called `exp` per edge:
          *
-         * ONLY WHERE MOST OF A LAYER IS NEVER CONSUMED. A sweep builds the
-         * weights of every state, because their maximum is its rescale, but
-         * sums over the reached ones alone -- and a state holding a sentinel
-         * is not reached once `order` residues are out. On a nucleotide
-         * model at order 6 that is 31,031 states of 46,656, so building
-         * weights is most of the sweep and sharing them is worth 2x. On an
-         * amino-acid model at order 4 it is 34,481 of 194,481; the sum
-         * itself dominates, and reading two shared blocks costs more memory
-         * traffic than building one private one saves. Measured, one thread
-         * and sixteen, independent against shared:
+         *     nt order 6, one sequence     5.07 -> 1.70 s    1.31 -> 0.29 s
+         *     aa order 4, 5,000 sequences  17.2 -> 4.79 s    4.38 -> 2.16 s
          *
-         *     nt order 5    1.83 -> 0.98 s     0.34 -> 0.32 s
-         *     nt order 6    9.95 -> 5.01 s     1.28 -> 1.14 s
-         *     nt order 7   12.55 -> 7.29 s     2.53 -> 2.22 s
-         *     aa order 3    2.07 -> 1.90 s     0.99 -> 1.08 s
-         *     aa order 4   17.21 -> 15.62 s    4.38 -> 5.11 s
+         * WITHOUT it -- a model whose stored rows do not fit the budget as
+         * doubles -- a sweep has to exponentiate what it reads, two cells
+         * per edge. Then the lengths are advanced together instead
+         * (`beam_compute_log_z_many`), sixteen at a time or one per thread
+         * where the team is wider, so that each layer's cells are
+         * exponentiated once for the group: 16.4 -> 7.40 s and 3.29 ->
+         * 2.72 s on that amino-acid model with the copy withheld. The group
+         * holds a block of weights per length, out of the budget like
+         * everything else here; where not even that fits, the lengths run
+         * independently and exponentiate as they go.
          *
-         * with the amino-acid rows holding 500 MB more to do it. Hence the
-         * test below: at least half the states unreachable. It is a
-         * statement about the trellis, not about an alphabet's name.
-         *
-         * Sixteen lengths, or one per thread where the team is wider. A
-         * group of `g` rebuilds a layer's rows once in `g`, so most of the
-         * saving is in by then -- 16, 32 and 64 finalize the order-6 model
-         * in 5.01, 4.94 and 4.89 s -- and each further length holds another
-         * block. That comes out of the budget like everything else here;
-         * where a group as wide as the team does not fit, the lengths run
-         * independently below, as they always did.
+         * Three routes, one arithmetic (`beam_lin_cell`): the partition
+         * functions do not depend on which was taken.
          */
         uint32_t group = 0u;
-        uint64_t reachable = 1u;       /* states with a residue in every slot */
-        for (uint32_t k = 0; k < st->state_order; ++k)
-            reachable *= st->n_residues;
-        if (st->cfg.sparse && nw >= 2u && 2u * reachable <= st->n_states) {
+        if (st->cfg.sparse && nw >= 2u && !st->row_lin_store[BEAM_FWD]) {
             const uint64_t budget = beam_model_memory_budget();
-            const uint64_t held = st->row_home[BEAM_FWD]
-                                ? beam_row_home_bytes(st) : 0u;
             uint32_t want = conc > 16u ? conc : 16u;
             if (want > nw) want = nw;
             const uint32_t least = conc > 2u ? conc : 2u;
@@ -878,7 +864,7 @@ static BeamError finalize_tables(BeamModel *st) {
                 else st->log_z[work[k]] = z;
             }
         }
-        beam_row_home_drop(st);
+        beam_row_scratch_drop(st);
         free(work);
         if (failed != BEAM_OK)
             return BEAM_FAIL((BeamError)failed,
