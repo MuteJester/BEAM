@@ -40,7 +40,7 @@ exceptions are listed under Changed.
   will not.
 - **Building, loading and tempering a model are faster**, because all three
   finalize it. One 100-base sequence at order 6 and `max_length=100` builds in
-  1.7 s where it took 29 s (0.29 s against 3.6 s on sixteen threads), and a
+  1.4 s where it took 29 s (0.23 s against 3.6 s on sixteen threads), and a
   5,000-sequence amino-acid model at order 4 in 4.8 s where it took 17 s.
   Results do not depend on the thread count or on the memory budget, as
   before.

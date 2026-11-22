@@ -3937,3 +3937,72 @@ Clean under `-fsanitize=address,undefined`; under ThreadSanitizer with Archer,
 Previous versions kept as `numeric.prelinear.json`, `threads.prelinear.json`,
 `math_values.prelinear.json` and `c_cases.prelinear.txt`. The scripts and
 dumps behind the tables above are not in the repository.
+
+# Why the C test inventory was re-recorded for the kept regrouping
+
+Re-recorded 2026-11-22. A sweep used to regroup its frontier by target at
+every layer; it now keeps the grouping with the frontier and regroups only
+when the frontier has moved (`logz_regroup`, `src/native/dp/partition.c`).
+On a model with an ordinary prior the frontier stops moving after `order`
+layers, so that is nearly every layer.
+
+### `c_cases.txt`: 467 -> 468
+
+One test added, in `tests/native/test_logz_many.c`, replacing nothing:
+
+- `test_a_frontier_that_moves_is_regrouped`
+
+`diff c_cases.prefrontier.txt c_cases.txt` shows that line and no other. **No
+recorded number changed**: `numeric`, `math values` (58 quantities,
+bit-identical), `saved-model bytes`, `thread independence` and the 416
+`exact against enumeration` quantities were OK in the run that failed on this
+one inventory line, before anything was re-recorded. Outside the gate, 22,386
+values on nine models (log partition functions, scores, entropies, Hill
+numbers, tempered models) and 18,000 seeded samples are byte for byte what
+the previous commit gives.
+
+Why a new test, when nothing moved. The grouping is kept across layers, so
+the thing that can now go wrong is a grouping kept across a frontier that
+changed. Mutated against the real build, two ways, each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| the grouping is never refreshed after the first | 162 tests in 21 files |
+| the grouping is refreshed only when the frontier's SIZE changes | `test_a_frontier_that_moves_is_regrouped`, and nothing else |
+
+The second is why the test exists. Before it, all 467 passed with that
+mutant: with every cell positive a frontier grows for `order` layers and then
+stands, so a model with an ordinary prior does not move one at equal size.
+The test's model has a prior of strength 1e-300, under which a residue never
+seen where it stands underflows to nothing and the frontier is a handful of
+states beside an observed path. Traced once with a temporary print: at the
+three observed lengths the frontier held at most 3 states, moved at equal
+size in 5, 7 and 9 layers of each sweep, and was kept in none.
+
+The test asks the log-domain reference only about the lengths the corpus
+has, and the reason is a limit worth recording rather than leaving in a
+comment. On that model, at eight of the ten lengths nobody observed, the
+sweep and the reference DISAGREE, by 0.3 to 695 nats in log Z, and they
+disagree the same way on `main` at 17cda19 (which is also off at a ninth,
+by 1038 nats at L=9). Every path of such a length underflows somewhere, a
+path that underflows is dropped, and one dropped early can be the one that
+would have carried the sum. That is a property of summing a rescaled linear
+mass and is older than this branch. It needs a prior nobody fits: on the same
+three sequences the sweep and the reference agree to 2.3e-13 with every
+strength at 1e-60 and are 231 nats apart at 1e-100, on this branch and on
+`main` alike, and the estimator searches no lower than 1e-3. At the observed
+lengths the two agree to the last bit or the one before it. Not changed here.
+
+Two sizing functions moved bytes between them and their sum did not change:
+the regrouped frontier is now counted in `beam_logz_state_bytes`, which takes
+the state shift, and no longer in `beam_logz_scratch_bytes`. So one
+`beam_compute_log_z` sweep holds what it held, and `beam_compute_log_z_many`
+holds one regrouped frontier per length instead of one per thread.
+
+Under `-fsanitize=address,undefined` with leak detection, 37 of the 39 suites
+report nothing; the other two are `test_allocator_linkage` and
+`test_allocator_policy`, which assert glibc's own allocator policy and cannot
+hold under a sanitizer that replaces the allocator. Under ThreadSanitizer
+with Archer (`make tsan`, `tools/qa/run c --tsan`): 35 suites, 0 with races.
+
+Previous version kept as `c_cases.prefrontier.txt`.

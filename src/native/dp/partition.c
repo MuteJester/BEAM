@@ -134,10 +134,7 @@ static inline double logz_accumulate_rest_blocks(
 typedef struct {
     double   *w;         /* [S * R] this layer's edge weights               */
     double   *tail;      /* [S]     the sink's weights                      */
-    uint32_t *by_rest;   /* [S]     the frontier regrouped by `s % SK`      */
-    uint32_t *off;       /* [SK + 1]                                        */
-    uint32_t *pos;       /* [SK]                                            */
-    uint32_t *rests;     /* [SK]                                            */
+    uint32_t *pos;       /* [SK]    write cursors while regrouping          */
     uint8_t  *needed;    /* [S]     rows a thin layer builds; zero at rest  */
 } LogzScratch;
 
@@ -153,6 +150,19 @@ typedef struct {
      * bit-identical rather than merely equivalent.
      */
     uint32_t *src, *nxt;     /* [S] each                                    */
+    /*
+     * The regrouping is the sweep's and not the layer's because the frontier
+     * it is a function of mostly does not change. A sweep spreads for its
+     * first `K` layers and from then on reaches the same states layer after
+     * layer -- every one it can, on a model whose prior leaves no cell at
+     * zero -- so the grouping is kept and `grouped` says whether it is still
+     * the grouping of `src`. See `logz_regroup`.
+     */
+    uint32_t *by_rest;       /* [S]      the oldest residue `a` of each     */
+    uint32_t *off;           /* [SK + 1] where each `rest` group starts     */
+    uint32_t *rests;         /* [SK]     the `rest` values that have a group */
+    uint32_t  nrest;
+    bool      grouped;
     uint32_t  len;
     uint32_t  nsrc;
     /* How many states the sweep can currently reach, carried from the layer
@@ -165,8 +175,7 @@ typedef struct {
 } LogzSweep;
 
 static void logz_scratch_free(LogzScratch *k) {
-    free(k->w); free(k->tail); free(k->by_rest); free(k->off); free(k->pos);
-    free(k->rests); free(k->needed);
+    free(k->w); free(k->tail); free(k->pos); free(k->needed);
     memset(k, 0, sizeof *k);
 }
 
@@ -174,26 +183,27 @@ static bool logz_scratch_alloc(LogzScratch *k, uint32_t S, uint32_t R,
                                uint32_t SK) {
     k->w       = (double *)malloc((size_t)S * R * sizeof(double));
     k->tail    = (double *)malloc((size_t)S * sizeof(double));
-    k->by_rest = (uint32_t *)malloc((size_t)S * sizeof(uint32_t));
-    k->off     = (uint32_t *)malloc(((size_t)SK + 1u) * sizeof(uint32_t));
     k->pos     = (uint32_t *)malloc((size_t)SK * sizeof(uint32_t));
-    k->rests   = (uint32_t *)malloc((size_t)SK * sizeof(uint32_t));
     k->needed  = (uint8_t *)calloc((size_t)S, sizeof(uint8_t));
-    return k->w && k->tail && k->by_rest && k->off && k->pos && k->rests
-        && k->needed;
+    return k->w && k->tail && k->pos && k->needed;
 }
 
 static void logz_sweep_free(LogzSweep *z) {
     free(z->cur); free(z->next); free(z->src); free(z->nxt);
+    free(z->by_rest); free(z->off); free(z->rests);
     memset(z, 0, sizeof *z);
 }
 
-static bool logz_sweep_alloc(LogzSweep *z, uint32_t S) {
+static bool logz_sweep_alloc(LogzSweep *z, uint32_t S, uint32_t SK) {
     z->cur  = (double *)malloc((size_t)S * sizeof(double));
     z->next = (double *)malloc((size_t)S * sizeof(double));
     z->src  = (uint32_t *)malloc((size_t)S * sizeof(uint32_t));
     z->nxt  = (uint32_t *)malloc((size_t)S * sizeof(uint32_t));
-    return z->cur && z->next && z->src && z->nxt;
+    z->by_rest = (uint32_t *)malloc((size_t)S * sizeof(uint32_t));
+    z->off     = (uint32_t *)malloc(((size_t)SK + 1u) * sizeof(uint32_t));
+    z->rests   = (uint32_t *)malloc((size_t)SK * sizeof(uint32_t));
+    return z->cur && z->next && z->src && z->nxt
+        && z->by_rest && z->off && z->rests;
 }
 
 /** The walk starts in the all-sentinel state. */
@@ -205,8 +215,55 @@ static void logz_begin(LogzSweep *z, uint32_t len, uint32_t S) {
     z->nsrc = 1u;
     z->src[0] = S - 1u;
     z->reach = 1u;
+    z->nrest = 0u;
+    z->grouped = false;
     z->out = -INFINITY;
     z->done = false;
+}
+
+/*
+ * THE FRONTIER, REGROUPED BY TARGET.
+ *
+ * Accumulate by TARGET rather than by source. The scatter
+ * `next[(s % SK) * A + x] += ...` has 21 sources per target, so parallelising
+ * over sources would race; inverting it makes each target the private
+ * property of one thread.
+ *
+ * Which target a source feeds depends only on `rest = s % SK`: the twenty
+ * targets of `rest` are `rest * A + x`, and the twenty-one candidate sources
+ * of each are `a * SK + rest` for `a = 0..A-1`. So regrouping the frontier by
+ * `rest` -- a counting sort, `nsrc + SK` work -- turns the sweep from one over
+ * every possible target into one over the targets that can actually receive
+ * anything.
+ *
+ * `by_rest` is filled by walking the ASCENDING frontier, so within one `rest`
+ * group the `a` values come out ascending, and every kernel adds its sources
+ * in that one order.
+ *
+ * The grouping is a function of the frontier and of nothing else, so a layer
+ * that leaves the frontier as it found it leaves the grouping valid too, and
+ * `logz_layer` calls this only for a frontier that moved. Done every layer
+ * it was two divisions a state, and a sixth of finalizing a nucleotide model
+ * of order 6 with lengths to 100: 1.63 s with it, 1.35 s without.
+ */
+static void logz_regroup(LogzSweep *z, uint32_t SK, uint32_t *pos) {
+    const uint32_t *const src = z->src;
+    uint32_t *const by_rest = z->by_rest, *const off = z->off;
+    uint32_t *const rests = z->rests;
+    const uint32_t nsrc = z->nsrc;
+
+    for (uint32_t r = 0; r <= SK; ++r) off[r] = 0u;
+    for (uint32_t j = 0; j < nsrc; ++j) off[(src[j] % SK) + 1u]++;
+    uint32_t nrest = 0;
+    for (uint32_t r = 0; r < SK; ++r) {
+        if (off[r + 1u] != 0u) rests[nrest++] = r;
+        off[r + 1u] += off[r];
+    }
+    for (uint32_t r = 0; r < SK; ++r) pos[r] = off[r];
+    for (uint32_t j = 0; j < nsrc; ++j)
+        by_rest[pos[src[j] % SK]++] = src[j] / SK;           /* store `a` */
+    z->nrest = nrest;
+    z->grouped = true;
 }
 
 /*
@@ -297,37 +354,12 @@ static void logz_layer(const BeamModel *m, LogzSweep *z, uint32_t i,
     const uint32_t len = z->len;
     double *cur = z->cur, *next = z->next;
     uint32_t *src = z->src, *nxt = z->nxt;
-    uint32_t *const by_rest = k->by_rest, *const off = k->off;
-    uint32_t *const pos = k->pos, *const rests = k->rests;
     const uint32_t nsrc = z->nsrc;
 
-    /*
-     * Accumulate by TARGET rather than by source. The scatter
-     * `next[(s % SK) * A + x] += ...` has 21 sources per target, so
-     * parallelising over sources would race; inverting it makes each
-     * target the private property of one thread.
-     *
-     * Which target a source feeds depends only on `rest = s % SK`: the
-     * twenty targets of `rest` are `rest * A + x`, and the twenty-one
-     * candidate sources of each are `a * SK + rest` for `a = 0..A-1`. So
-     * regrouping the frontier by `rest` -- a counting sort, `nsrc + SK`
-     * work -- turns the sweep from one over every possible target into one
-     * over the targets that can actually receive anything.
-     *
-     * `by_rest` is filled by walking the ASCENDING frontier, so within one
-     * `rest` group the `a` values come out ascending, and every kernel adds
-     * its sources in that one order.
-     */
-    for (uint32_t r = 0; r <= SK; ++r) off[r] = 0u;
-    for (uint32_t j = 0; j < nsrc; ++j) off[(src[j] % SK) + 1u]++;
-    uint32_t nrest = 0;
-    for (uint32_t r = 0; r < SK; ++r) {
-        if (off[r + 1u] != 0u) rests[nrest++] = r;
-        off[r + 1u] += off[r];
-    }
-    for (uint32_t r = 0; r < SK; ++r) pos[r] = off[r];
-    for (uint32_t j = 0; j < nsrc; ++j)
-        by_rest[pos[src[j] % SK]++] = src[j] / SK;           /* store `a` */
+    if (!z->grouped) logz_regroup(z, SK, k->pos);
+    const uint32_t *const by_rest = z->by_rest, *const off = z->off;
+    const uint32_t *const rests = z->rests;
+    const uint32_t nrest = z->nrest;
 
     /* A sweep run on its own spreads a layer's targets over the team; one
      * of several already running in parallel does not. */
@@ -421,6 +453,11 @@ static void logz_layer(const BeamModel *m, LogzSweep *z, uint32_t i,
      * pass that already rescales and collects every surviving state. */
     if (layer_logmass) layer_logmass[i] = log(layer_sum) + z->log_scale;
 
+    /* The grouping stands for as long as the frontier does. Both lists are
+     * ascending, so the same set is the same array. */
+    z->grouped = nnew == nsrc
+              && memcmp(nxt, src, (size_t)nnew * sizeof *nxt) == 0;
+
     z->cur = next; z->next = cur;
     z->src = nxt;  z->nxt = src;
     z->nsrc = nnew;
@@ -485,7 +522,7 @@ BeamError beam_compute_log_z(BeamModel *m, uint32_t len, double *out,
     memset(&k, 0, sizeof k);
     memset(&z, 0, sizeof z);
     const bool ok_k = logz_scratch_alloc(&k, S, R, SK);
-    const bool ok_z = logz_sweep_alloc(&z, S);
+    const bool ok_z = logz_sweep_alloc(&z, S, SK);
     if (!ok_k || !ok_z) {
         logz_scratch_free(&k);
         logz_sweep_free(&z);
@@ -613,7 +650,7 @@ uint64_t beam_logz_many_bytes(uint32_t n_states, uint32_t n_residues,
                               uint32_t state_shift, uint32_t n_lens,
                               uint32_t ring, uint32_t conc) {
     const uint64_t block = (uint64_t)n_states * n_residues * sizeof(double);
-    return (uint64_t)n_lens * beam_logz_state_bytes(n_states)
+    return (uint64_t)n_lens * beam_logz_state_bytes(n_states, state_shift)
          + (uint64_t)conc * beam_logz_scratch_bytes(n_states, n_residues,
                                                     state_shift)
          + (ring ? ((uint64_t)ring + 1u) * block : 0u)
@@ -653,7 +690,7 @@ BeamError beam_compute_log_z_many(BeamModel *m, const uint32_t *lens,
     LogzHalves h;
     memset(&h, 0, sizeof h);
     bool ok = z && k && act && half;
-    for (uint32_t j = 0; j < n_lens && ok; ++j) ok = logz_sweep_alloc(&z[j], S);
+    for (uint32_t j = 0; j < n_lens && ok; ++j) ok = logz_sweep_alloc(&z[j], S, SK);
     for (uint32_t t = 0; t < conc && ok; ++t)
         ok = logz_scratch_alloc(&k[t], S, R, SK);
     if (ok && ring) {

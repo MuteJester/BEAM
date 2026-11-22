@@ -276,6 +276,67 @@ static void test_a_layer_too_small_to_multiply_is_summed_in_logs(void) {
     PASS();
 }
 
+/**
+ * A sweep regroups its frontier by target and keeps the grouping for as long
+ * as the frontier stands still. So it has to notice a frontier that moved,
+ * and the hard case is one that moved WITHOUT changing size: a grouping of
+ * as many states, but the wrong ones.
+ *
+ * No model with an ordinary prior shows that. Every cell is then positive,
+ * the frontier spreads for `order` layers and is every reachable state from
+ * there on. A prior of almost no strength does: a residue never seen where
+ * it stands weighs nothing a double can hold, and the frontier is a handful
+ * of states beside an observed path -- different ones each layer.
+ *
+ * The reference is the sum in logs over every state, which has no frontier
+ * to keep. It is asked only about the lengths the corpus has. There an
+ * observed sequence carries the sum, and what underflowed beside it is
+ * nothing. At a length nobody observed EVERY path underflows somewhere, and
+ * a sweep that rescales a linear mass is not the reference's equal; that is
+ * a limit the sweep has always had on a model like this one, and not what
+ * this test is about. Those lengths are still held to each other: together
+ * against alone.
+ *
+ * That the frontier does move at equal size here, and that a grouping kept
+ * through such a move fails this test, is recorded with the mutations in
+ * verification/baseline/RERECORDED.md.
+ */
+static void test_a_frontier_that_moves_is_regrouped(void) {
+    BeamModelConfig cfg;
+    beam_model_config_default(&cfg);
+    cfg.alphabet = BEAM_ALPHABET_NT;
+    cfg.order = 4u;
+    cfg.max_length = 13u;
+    cfg.sparse = true;
+    cfg.alpha_auto = false;
+    for (uint32_t k = 0; k <= cfg.order; ++k) cfg.alpha[k] = 1e-300;
+    BeamModel *m = beam_model_new(&cfg);
+    if (m && (beam_model_observe(m, NT, NULL, N_NT) != BEAM_OK
+              || beam_model_finalize(m) != BEAM_OK)) {
+        beam_model_destroy(m);
+        m = NULL;
+    }
+    ASSERT_MSG(m != NULL, "the model did not build");
+    bool right = true;
+    for (uint32_t q = 0; q < N_NT && right; ++q) {
+        const uint32_t L = (uint32_t)strlen(NT[q]);
+        const double ref = log_z_in_logs(m, L, NULL);
+        double alone = NAN;
+        right = isfinite(ref)
+             && beam_compute_log_z(m, L, &alone, NULL) == BEAM_OK
+             && fabs(alone - ref) <= 1e-9
+             && memcmp(&alone, &m->log_z[L], sizeof alone) == 0;
+    }
+    uint32_t lens[32];
+    const uint32_t n = all_lengths(m, lens);
+    const bool together = together_matches_alone(m, lens, n, n, 2u)
+                       && together_matches_alone(m, lens, n, 0u, 2u);
+    beam_model_destroy(m);
+    ASSERT_MSG(right, "a sweep whose frontier moved summed the wrong states");
+    ASSERT_MSG(together, "lengths together disagree with each alone");
+    PASS();
+}
+
 static void test_a_dense_model_takes_the_same_driver(void) {
     BeamModel *m = build(BEAM_ALPHABET_AA, 2u, 8u, false, AA, N_AA);
     ASSERT_MSG(m != NULL, "the model did not build");
@@ -323,6 +384,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_the_number_advancing_at_once_changes_nothing);
     RUN_TEST(test_the_row_scratch_changes_nothing_together_either);
     RUN_TEST(test_a_layer_too_small_to_multiply_is_summed_in_logs);
+    RUN_TEST(test_a_frontier_that_moves_is_regrouped);
     RUN_TEST(test_a_dense_model_takes_the_same_driver);
     RUN_TEST(test_the_driver_refuses_what_it_cannot_hold);
     return beam_test_finish();

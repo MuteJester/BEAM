@@ -328,34 +328,37 @@ static inline uint64_t beam_logz_sweep_bytes(uint32_t n_states,
                                              uint32_t state_shift);
 
 /**
- * The part of a sweep that is one LENGTH's: its two mass vectors and the two
- * frontier lists it swaps between.
+ * The part of a sweep that is one LENGTH's: its two mass vectors, the two
+ * frontier lists it swaps between, and the frontier regrouped by target,
+ * which it keeps for as long as the frontier does not move.
  */
-static inline uint64_t beam_logz_state_bytes(uint32_t n_states) {
+static inline uint64_t beam_logz_state_bytes(uint32_t n_states,
+                                             uint32_t state_shift) {
     return 2ull * n_states * sizeof(double)
-         + 2ull * n_states * sizeof(uint32_t);
+         + 2ull * n_states * sizeof(uint32_t)
+         + (uint64_t)n_states * sizeof(uint32_t)      /* regrouped frontier */
+         + (uint64_t)state_shift * sizeof(uint32_t)
+         + ((uint64_t)state_shift + 1u) * sizeof(uint32_t);
 }
 
 /**
  * The part of a sweep that is one LAYER's, and so one thread's when lengths
- * share it: the layer of edge weights, the sink's weights, and the regrouped
- * frontier with its index arrays.
+ * share it: the layer of edge weights, the sink's weights, and the cursors
+ * a regrouping writes through.
  */
 static inline uint64_t beam_logz_scratch_bytes(uint32_t n_states,
                                                uint32_t n_residues,
                                                uint32_t state_shift) {
     return (uint64_t)n_states * n_residues * sizeof(double)
          + (uint64_t)n_states * sizeof(double)
-         + (uint64_t)n_states * sizeof(uint32_t)
          + (uint64_t)n_states * sizeof(uint8_t)       /* needed-row mask */
-         + 2ull * state_shift * sizeof(uint32_t)
-         + ((uint64_t)state_shift + 1u) * sizeof(uint32_t);
+         + (uint64_t)state_shift * sizeof(uint32_t);
 }
 
 static inline uint64_t beam_logz_sweep_bytes(uint32_t n_states,
                                              uint32_t n_residues,
                                              uint32_t state_shift) {
-    return beam_logz_state_bytes(n_states)
+    return beam_logz_state_bytes(n_states, state_shift)
          + beam_logz_scratch_bytes(n_states, n_residues, state_shift);
 }
 
