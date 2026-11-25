@@ -12,6 +12,7 @@
 
 #include "beam/model.h"
 #include "beam/alphabet.h"
+#include "beam/direction.h"
 #include "beam/sparse_rows.h"
 #include "beam/frozen_counts.h"
 #include "beam/plan.h"
@@ -44,9 +45,6 @@
              "with a finite length prior are)", __func__, (unsigned)(L),      \
              (unsigned)(mdl)->max_len)
 
-#define BEAM_DIRS   2u
-#define BEAM_FWD    0u   /* N-anchored: indexes by distance from the front */
-#define BEAM_BWD    1u   /* C-anchored: indexes by distance from the back  */
 
 
 typedef struct BeamLiveCache BeamLiveCache;

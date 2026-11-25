@@ -28,7 +28,7 @@ uint64_t beam_row_home_bytes(const BeamModel *m) {
 }
 
 /* One row's home: `beam_lp_row` and `beam_lp_ancestor`, keeping the slot. */
-static inline uint32_t row_home_of(const BeamModel *m, uint32_t dir,
+static inline uint32_t row_home_of(const BeamModel *m, BeamDir dir,
                                    uint32_t depth, uint32_t ctx,
                                    bool *too_large) {
     uint32_t level = m->order, slot = 0u;
@@ -173,7 +173,7 @@ const BeamModel *beam_rows_view_if_held(const BeamModel *m, BeamModel *view) {
 
 /* The tables of one direction, in the order their rows are laid out in the
  * store: level 0 .. order-1, then the top table at level `order`. */
-static inline const BeamSparseRows *lin_table(const BeamModel *m, uint32_t dir,
+static inline const BeamSparseRows *lin_table(const BeamModel *m, BeamDir dir,
                                               uint32_t level) {
     return level == m->order ? &m->sp_lp[dir] : &m->sp_lo[dir][level];
 }

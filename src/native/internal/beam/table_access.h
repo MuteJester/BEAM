@@ -31,14 +31,14 @@ static inline uint32_t beam_count_n_rows(const BeamModel *m) {
     return m->max_len * m->n_ctx;
 }
 
-static inline const double *beam_cnt_row(const BeamModel *m, uint32_t dir,
+static inline const double *beam_cnt_row(const BeamModel *m, BeamDir dir,
                                          uint32_t row) {
     return m->cfg.sparse
         ? beam_sparse_row(&m->sp_cnt[dir], row, beam_part_for_row(m, row))
         : m->cnt[dir] + (size_t)row * m->n_residues;
 }
 
-static inline double *beam_cnt_row_mut(BeamModel *m, uint32_t dir,
+static inline double *beam_cnt_row_mut(BeamModel *m, BeamDir dir,
                                        uint32_t row, bool create) {
     return m->cfg.sparse
         ? beam_sparse_row_mut(&m->sp_cnt[dir], row,
@@ -46,7 +46,7 @@ static inline double *beam_cnt_row_mut(BeamModel *m, uint32_t dir,
         : m->cnt[dir] + (size_t)row * m->n_residues;
 }
 
-static inline bool beam_count_erase(BeamModel *m, uint32_t dir,
+static inline bool beam_count_erase(BeamModel *m, BeamDir dir,
                                     uint32_t row) {
     if (!m->cfg.sparse) return false;
     return beam_sparse_erase(&m->sp_cnt[dir], row, beam_part_for_row(m, row));
@@ -63,10 +63,10 @@ static inline bool beam_count_erase(BeamModel *m, uint32_t dir,
  * miss, and inlining it into every kernel that reads a row would double their
  * size for the path that stored rows never take.
  */
-static BeamLogRow beam_lp_ancestor(const BeamModel *m, uint32_t dir,
+static BeamLogRow beam_lp_ancestor(const BeamModel *m, BeamDir dir,
                                    uint32_t depth, uint32_t ctx)
     __attribute__((unused, noinline));
-static BeamLogRow beam_lp_ancestor(const BeamModel *m, uint32_t dir,
+static BeamLogRow beam_lp_ancestor(const BeamModel *m, BeamDir dir,
                                    uint32_t depth, uint32_t ctx) {
     uint32_t c = ctx;
     for (uint32_t k = m->order; k-- > 0; ) {
@@ -102,7 +102,7 @@ BEAM_INLINE uint32_t beam_home_level(const BeamModel *m, uint32_t home) {
 }
 
 /* The row a home entry names. The same bytes the walk would hand back. */
-BEAM_INLINE BeamLogRow beam_lp_row_at_home(const BeamModel *m, uint32_t dir,
+BEAM_INLINE BeamLogRow beam_lp_row_at_home(const BeamModel *m, BeamDir dir,
                                            uint32_t home) {
     const uint32_t level = beam_home_level(m, home);
     if (level == BEAM_HOME_UNIFORM) {
@@ -128,7 +128,7 @@ BEAM_INLINE BeamLogRow beam_lp_row_at_home(const BeamModel *m, uint32_t dir,
  * branch, and the kernel reaches it tens of millions of times per analytic,
  * so a call would dominate the body.
  */
-BEAM_INLINE BeamLogRow beam_lp_row(const BeamModel *m, uint32_t dir,
+BEAM_INLINE BeamLogRow beam_lp_row(const BeamModel *m, BeamDir dir,
                                    uint32_t depth, uint32_t ctx) {
     const uint32_t row = beam_row(m, depth, ctx);
     if (m->cfg.sparse) {
@@ -169,12 +169,12 @@ BEAM_INLINE double beam_lin_cell(double weight, double v) {
 }
 
 /** A direction's expert weight. */
-BEAM_INLINE double beam_dir_weight(const BeamModel *m, uint32_t dir) {
+BEAM_INLINE double beam_dir_weight(const BeamModel *m, BeamDir dir) {
     return dir == BEAM_FWD ? m->cfg.weight_forward : m->cfg.weight_backward;
 }
 
 /** All of a log row's cells as linear weights. */
-BEAM_INLINE void beam_lin_from_log(const BeamModel *m, uint32_t dir,
+BEAM_INLINE void beam_lin_from_log(const BeamModel *m, BeamDir dir,
                                    const BeamLogRow *r, double *out) {
     const uint32_t R = m->n_residues;
     if (!r->present) {
@@ -193,7 +193,7 @@ BEAM_INLINE void beam_lin_from_log(const BeamModel *m, uint32_t dir,
  * Read from the installed copy when there is one. Otherwise computed into
  * `buf`, which must hold `n_residues` doubles, and `buf` is returned.
  */
-BEAM_INLINE const double *beam_lin_row(const BeamModel *m, uint32_t dir,
+BEAM_INLINE const double *beam_lin_row(const BeamModel *m, BeamDir dir,
                                        uint32_t depth, uint32_t ctx,
                                        double *buf) {
     const uint32_t row = beam_row(m, depth, ctx);

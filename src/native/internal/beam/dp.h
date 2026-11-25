@@ -57,7 +57,7 @@ static inline double beam_rescale(double v, double nmax) {
  * weight is applied. `ctx_wide`, `ctx_mid` and `ctx_len` are pre-packed
  * context indices of order `order`, 3 and 2 respectively.
  */
-double beam_mix(const BeamModel *m, uint32_t dir, uint32_t depth,
+double beam_mix(const BeamModel *m, BeamDir dir, uint32_t depth,
                     uint32_t ctx, uint32_t x);
 
 /**

@@ -148,7 +148,7 @@ static bool write_frozen_count_table(FILE *f, const BeamFrozenCounts *z,
         && (vbytes == 0u || write_all(f, z->values, vbytes, crc));
 }
 
-static bool write_count_table(FILE *f, const BeamModel *m, uint32_t dir, uint32_t *crc) {
+static bool write_count_table(FILE *f, const BeamModel *m, BeamDir dir, uint32_t *crc) {
     const uint32_t nr = beam_count_n_rows(m);
     const size_t row_bytes = (size_t)m->n_residues * sizeof(double);
     if (!m->cfg.sparse) {
@@ -204,7 +204,7 @@ static bool write_count_table(FILE *f, const BeamModel *m, uint32_t dir, uint32_
  * any of them is refused rather than decoded into whatever the bytes happen
  * to address.
  */
-static bool read_frozen_count_table(FILE *f, BeamModel *m, uint32_t dir, uint32_t *crc) {
+static bool read_frozen_count_table(FILE *f, BeamModel *m, BeamDir dir, uint32_t *crc) {
     const uint32_t nr = beam_count_n_rows(m);
     uint64_t rows = 0, dense = 0, blocks = 0, vbits = 0;
     if (!read_all(f, &rows, sizeof rows, crc)

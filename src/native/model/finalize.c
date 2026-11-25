@@ -144,7 +144,7 @@ static const double *hier_ancestor(const HierScratch *h, const BeamModel *m,
 
 /* Finalized packing of a level-k context: most-distant-first forward, the
  * digits reversed (nearest-first) backward. */
-static inline uint32_t hier_fin_ctx(const BeamModel *m, uint32_t dir,
+static inline uint32_t hier_fin_ctx(const BeamModel *m, BeamDir dir,
                                     uint32_t ck, uint32_t k) {
     return dir == BEAM_BWD ? beam_ctx_reverse(ck, k, m->n_alphabet) : ck;
 }
@@ -152,7 +152,7 @@ static inline uint32_t hier_fin_ctx(const BeamModel *m, uint32_t dir,
 /* Write this depth's observed lower rows into their finalized tables, in
  * ascending finalized row order. */
 static BeamError hier_emit_lower(const HierScratch *h, BeamModel *st,
-                                 uint32_t dir, uint32_t d) {
+                                 BeamDir dir, uint32_t d) {
     const uint32_t R = st->n_residues;
     for (uint32_t k = 0; k < st->order; ++k) {
         BeamSparseRows *out = &st->sp_lo[dir][k];
@@ -180,7 +180,7 @@ static int cmp_row_u32(const void *a, const void *b) {
  * ascending, which is depth-major. `cnt` is a locally thawed count table or
  * NULL for the model's own.
  */
-static BeamError list_top_rows(const BeamModel *m, uint32_t dir,
+static BeamError list_top_rows(const BeamModel *m, BeamDir dir,
                                const BeamSparseRows *cnt,
                                uint32_t **rows_out, uint32_t *n_out) {
     *rows_out = NULL; *n_out = 0;
@@ -210,7 +210,7 @@ static BeamError list_top_rows(const BeamModel *m, uint32_t dir,
 }
 
 /* The count row behind a destination row: its source row and counts. */
-static const double *top_counts(const BeamModel *m, uint32_t dir,
+static const double *top_counts(const BeamModel *m, BeamDir dir,
                                 const BeamSparseRows *cnt, uint32_t dst_row,
                                 uint32_t *c_out) {
     const uint32_t d = dst_row / m->n_ctx, j = dst_row % m->n_ctx;
@@ -240,7 +240,7 @@ static void blend_top(const BeamModel *m, const HierScratch *h, uint32_t c,
         lp[x] = prior_cell_log(counts[x], a, log_a, par[x], log_z);
 }
 
-static BeamError finalize_sparse_hier(BeamModel *st, uint32_t dir,
+static BeamError finalize_sparse_hier(BeamModel *st, BeamDir dir,
                                       const BeamSparseRows *cnt) {
     const uint32_t R = st->n_residues;
     const uint32_t nr = beam_count_n_rows(st);
@@ -308,7 +308,7 @@ static BeamError finalize_sparse_hier(BeamModel *st, uint32_t dir,
                                          NULL);
 }
 
-static BeamError finalize_sparse_direction(BeamModel *st, uint32_t dir) {
+static BeamError finalize_sparse_direction(BeamModel *st, BeamDir dir) {
     /*
      * One expanded count table alive at a time, when the model arrives
      * frozen -- a load, or a re-finalize after freezing. A model whose counts
@@ -331,7 +331,7 @@ static BeamError finalize_sparse_direction(BeamModel *st, uint32_t dir) {
  * ancestor. Bit-identical to what the sparse lookup resolves. The lower
  * levels are kept as well, so both forms carry the same finalized state.
  */
-static BeamError finalize_dense_direction(BeamModel *st, uint32_t dir) {
+static BeamError finalize_dense_direction(BeamModel *st, BeamDir dir) {
     const uint32_t R = st->n_residues, nc = st->n_ctx;
     BeamError err = BEAM_OK;
     for (uint32_t k = 0; k < st->order && err == BEAM_OK; ++k)
@@ -564,7 +564,7 @@ static double evidence_argmax(const Evidence *e) {
 
 /* Level k's observed rows of one direction, against parents built with the
  * strengths already fitted for the levels below it. */
-static BeamError evidence_collect(BeamModel *st, uint32_t dir, uint32_t k,
+static BeamError evidence_collect(BeamModel *st, BeamDir dir, uint32_t k,
                                   Evidence *e) {
     const uint32_t R = st->n_residues, nc = st->n_ctx;
     BeamSparseRows local;
