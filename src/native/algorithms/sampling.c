@@ -283,7 +283,7 @@ BeamError beam_model_sample(const BeamModel *m, uint32_t n,
         return beam_budget_refuse("an ancestral sampling sweep", at, per_draw);
     }
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc)
@@ -292,11 +292,11 @@ BeamError beam_model_sample(const BeamModel *m, uint32_t n,
         const uint32_t L = work[k];
         const BeamError e = sample_fixed(m, L, cnt[L], &sub[L], out, out_lengths,
                                         slots + start[L]);
-        if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; }
+        if (e != BEAM_OK) failed = beam_worst_of(failed, e);
     }
     free(cnt); free(start); free(sub); free(work);
     free(len_of); free(slots);
     if (failed != BEAM_OK)
-        return BEAM_FAIL((BeamError)failed, "sample: a per-length draw failed");
+        return BEAM_FAIL(beam_worst_error(failed), "sample: a per-length draw failed");
     return BEAM_OK;
 }

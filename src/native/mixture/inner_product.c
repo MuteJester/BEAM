@@ -567,7 +567,7 @@ static BeamError by_length_core(
         return beam_budget_refuse("a mixture inner-product sweep", at, per);
     }
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc)
@@ -575,12 +575,12 @@ static BeamError by_length_core(
     for (int64_t j = 0; j < (int64_t)nw; ++j) {
         double v = 0.0;
         const BeamError e = power_sweep(models, expo, k, work[j], &v, NULL, NULL, NULL);
-        if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; }
+        if (e != BEAM_OK) failed = beam_worst_of(failed, e);
         else val[work[j]] = v;
     }
     if (failed != BEAM_OK) {
         free(val); free(work);
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                          "mixture inner product: a per-length sweep failed");
     }
 
@@ -726,7 +726,7 @@ static BeamError gram_core(const BeamModel *const *models, uint32_t k,
     if (conc == 0u)
         return beam_budget_refuse("a mixture inner-product sweep", 0u, per);
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
     const int64_t n_pairs = (int64_t)k * ((int64_t)k + 1) / 2;
     /*
      * By PAIR, not by row. Rows were the obvious unit and they are the wrong
@@ -762,12 +762,12 @@ static BeamError gram_core(const BeamModel *const *models, uint32_t k,
         double v = 0.0;
         const BeamError e = by_length_core(pair, a == 1.0 ? NULL : aa, 2u,
                                            NULL, &v);
-        if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; v = 0.0; }
+        if (e != BEAM_OK) { failed = beam_worst_of(failed, e); v = 0.0; }
         out[(size_t)i * k + (size_t)j] = v;
         out[(size_t)j * k + (size_t)i] = v;
     }
     if (failed != BEAM_OK)
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                          "mixture gram: a pairwise sweep failed");
     return BEAM_OK;
 }
@@ -845,7 +845,7 @@ BeamError beam_mixture_power_pairs(const BeamModel *const *models, uint32_t k,
     if (conc == 0u)
         return beam_budget_refuse("a mixture inner-product sweep", 0u, per);
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc)
@@ -857,11 +857,11 @@ BeamError beam_mixture_power_pairs(const BeamModel *const *models, uint32_t k,
         double v = 0.0;
         const BeamError e = by_length_core(pair, a == 1.0 ? NULL : aa, 2u,
                                            NULL, &v);
-        if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; v = 0.0; }
+        if (e != BEAM_OK) { failed = beam_worst_of(failed, e); v = 0.0; }
         out[p] = v;
     }
     if (failed != BEAM_OK)
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                          "mixture power pairs: a pairwise sweep failed");
     return BEAM_OK;
 }

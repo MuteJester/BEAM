@@ -27,6 +27,7 @@
 
 #include "beam/common.h"
 #include "beam/model.h"
+#include "beam/mixture.h"
 #include "beam/crc32c.h"
 #include "beam/crc32c.h"
 
@@ -80,10 +81,11 @@ static bool beam_model_error_is_reported(void) {
  */
 void *__real_malloc(size_t n);
 static long g_alloc_fail_at = -1;      /* -1 = never fail */
+static long g_alloc_refused = 0;       /* how many calls it has failed */
 
 void *__wrap_malloc(size_t n) {
     if (g_alloc_fail_at >= 0) {
-        if (g_alloc_fail_at == 0) return NULL;
+        if (g_alloc_fail_at == 0) { g_alloc_refused++; return NULL; }
         g_alloc_fail_at--;
     }
     return __real_malloc(n);
@@ -1742,6 +1744,198 @@ static void test_finalize_rolls_back_on_allocation_failure(void) {
     ASSERT_MSG(failed_dense > 0 && failed_sparse > 0,
                "the injected failure must actually reach finalize in both "
                "layouts, or this test proves nothing");
+    PASS();
+}
+
+/* ── A sweep that runs out of memory part-way through a call ─── */
+
+/*
+ * The whole-model analytics run one sweep per length and keep the error of
+ * whichever sweep failed (`BeamWorst`, error_macros.h). Nothing made a sweep
+ * fail: with every one of those loops changed to DROP the error it was
+ * handed, all 483 tests of this suite passed, and so did the Python tests
+ * that exercise refusals. The failure such a loop can hide is the worst kind
+ * this library has -- a length left out of a sum, returned as the answer.
+ *
+ * A probe calls one analytic and writes what it answered into `out`, zero
+ * where it wrote nothing.
+ */
+enum { SWEEP_OUT = 512 };
+typedef BeamError (*SweepProbe)(const BeamModel *m, double *out);
+
+static BeamError probe_entropy(const BeamModel *m, double *out) {
+    return beam_model_entropy(m, out);
+}
+static BeamError probe_hill(const BeamModel *m, double *out) {
+    return beam_model_hill_number(m, 2.0, out);
+}
+static BeamError probe_path_count(const BeamModel *m, double *out) {
+    beam_clear_error();
+    out[0] = beam_model_path_count_total(m);
+    return beam_last_error();
+}
+static BeamError probe_accumulator_max(const BeamModel *m, double *out) {
+    beam_clear_error();
+    out[0] = beam_model_accumulator_max(m);
+    return beam_last_error();
+}
+static BeamError probe_surprisal_range(const BeamModel *m, double *out) {
+    return beam_model_surprisal_range(m, out, out + 1);
+}
+static BeamError probe_length_marginals(const BeamModel *m, double *out) {
+    return beam_model_length_marginals(m, out, out + 16, out + 32, out + 48);
+}
+static BeamError probe_surprisal_moments(const BeamModel *m, double *out) {
+    return beam_model_surprisal_moments(m, 1.0, 3u, out);
+}
+static BeamError probe_length_derivatives(const BeamModel *m, double *out) {
+    return beam_model_length_derivatives(m, 1.0, 2u, out);
+}
+static BeamError probe_surprisal_tilt(const BeamModel *m, double *out) {
+    return beam_model_surprisal_tilt(m, 2.0, out, out + 1, out + 2);
+}
+static BeamError probe_surprisal_by_depth(const BeamModel *m, double *out) {
+    return beam_model_surprisal_by_depth(m, 1.0, out, out + 16);
+}
+static BeamError probe_spectra_by_length(const BeamModel *m, double *out) {
+    return beam_model_spectra_by_length(m, false, 0u, 32u, 0.0, out, out + 300);
+}
+static BeamError probe_log_mellin_many(const BeamModel *m, double *out) {
+    static const double qs[3] = { 0.5, 2.0, 3.0 };
+    return beam_model_log_mellin_many(m, qs, 3u, out);
+}
+static BeamError probe_log_mellin_complex(const BeamModel *m, double *out) {
+    static const double re[2] = { 0.5, 1.5 }, im[2] = { 0.25, -1.0 };
+    return beam_model_log_mellin_complex(m, re, im, 2u, out, out + 8);
+}
+static BeamError probe_log_mellin_line(const BeamModel *m, double *out) {
+    return beam_model_log_mellin_line(m, 0.5, 0.0, 0.25, 4u, out, out + 8);
+}
+static BeamError probe_sample(const BeamModel *m, double *out) {
+    enum { DRAWS = 8, WIDTH = 7 };              /* max_length 6, and the NUL */
+    char text[DRAWS * WIDTH] = { 0 };
+    BeamRng rng;
+    beam_rng_seed(&rng, 20261125u);
+    const BeamError e = beam_model_sample(m, DRAWS, 0u, &rng, text, NULL);
+    if (e == BEAM_OK)
+        for (int i = 0; i < DRAWS * WIDTH; ++i) out[i] = (double)text[i];
+    return e;
+}
+static BeamError probe_mixture_by_length(const BeamModel *m, double *out) {
+    const BeamModel *both[2] = { m, m };
+    return beam_mixture_log_inner_product_by_length(both, 2u, out, out + 16);
+}
+static BeamError probe_mixture_gram(const BeamModel *m, double *out) {
+    const BeamModel *both[2] = { m, m };
+    return beam_mixture_gram(both, 2u, out);
+}
+static BeamError probe_mixture_pairs(const BeamModel *m, double *out) {
+    const BeamModel *both[2] = { m, m };
+    static const uint32_t pairs[4] = { 0u, 1u, 1u, 1u };
+    return beam_mixture_power_pairs(both, 2u, 0.5, pairs, 2u, out);
+}
+
+static void test_a_sweep_that_runs_out_of_memory_is_never_a_silent_answer(void) {
+    /*
+     * From the Nth allocation of a call onwards, every allocation fails, for
+     * every N the call reaches. Each time the call must either refuse or
+     * return exactly what it returns undisturbed -- some allocations are for
+     * a cache the answer does not need. What it may never do is return
+     * `BEAM_OK` and a different number.
+     *
+     * The caches are dropped before every call, so each one does the whole of
+     * its work and the Nth allocation is the same one each time. One thread,
+     * for the same reason, and because the wrapper's counter is not atomic.
+     * That leaves the concurrent branch of `beam_model_spectra_by_length`
+     * unreached: on one thread it takes its serial one.
+     *
+     * "At least one N refused" per analytic is what stops this passing
+     * vacuously if the wrapper is ever disconnected or a probe stops
+     * allocating.
+     */
+    static const struct { const char *name; SweepProbe call; } PROBES[] = {
+        { "entropy",                    probe_entropy },
+        { "hill_number",                probe_hill },
+        { "path_count_total",           probe_path_count },
+        { "accumulator_max",            probe_accumulator_max },
+        { "surprisal_range",            probe_surprisal_range },
+        { "length_marginals",           probe_length_marginals },
+        { "surprisal_moments",          probe_surprisal_moments },
+        { "length_derivatives",         probe_length_derivatives },
+        { "surprisal_tilt",             probe_surprisal_tilt },
+        { "surprisal_by_depth",         probe_surprisal_by_depth },
+        { "spectra_by_length",          probe_spectra_by_length },
+        { "log_mellin_many",            probe_log_mellin_many },
+        { "log_mellin_complex",         probe_log_mellin_complex },
+        { "log_mellin_line",            probe_log_mellin_line },
+        { "sample",                     probe_sample },
+        { "mixture inner product by length", probe_mixture_by_length },
+        { "mixture gram",               probe_mixture_gram },
+        { "mixture power pairs",        probe_mixture_pairs },
+    };
+    enum { N_PROBES = (int)(sizeof PROBES / sizeof PROBES[0]), MOST = 100000 };
+
+    const int before_threads = beam_model_threads();
+    beam_model_set_threads(1);
+    static char why[256];
+    why[0] = '\0';
+
+    for (int sparse = 0; sparse < 2 && !why[0]; ++sparse) {
+        BeamModel *m = build_small(sparse != 0);
+        if (!m) { snprintf(why, sizeof why, "the model did not build"); break; }
+        for (int p = 0; p < N_PROBES && !why[0]; ++p) {
+            double want[SWEEP_OUT] = { 0 }, got[SWEEP_OUT];
+            beam_model_drop_caches(m);
+            if (PROBES[p].call(m, want) != BEAM_OK) {
+                snprintf(why, sizeof why, "%s refused before anything was "
+                         "made to fail", PROBES[p].name);
+                break;
+            }
+            long refusals = 0, n = 0;
+            for (; n < MOST; ++n) {
+                beam_model_drop_caches(m);
+                memset(got, 0, sizeof got);
+                g_alloc_refused = 0;
+                g_alloc_fail_at = n;
+                const BeamError e = PROBES[p].call(m, got);
+                g_alloc_fail_at = -1;
+                if (g_alloc_refused == 0) break;   /* the call ended first */
+                if (e != BEAM_OK) {
+                    refusals++;
+                    if (!beam_model_error_is_reported()) {
+                        snprintf(why, sizeof why, "%s refused at allocation "
+                                 "%ld without saying what ran out",
+                                 PROBES[p].name, n);
+                        break;
+                    }
+                } else if (memcmp(got, want, sizeof want) != 0) {
+                    snprintf(why, sizeof why, "%s (%s) lost allocation %ld and "
+                             "returned BEAM_OK with a different answer",
+                             PROBES[p].name, sparse ? "sparse" : "dense", n);
+                    break;
+                }
+            }
+            if (!why[0] && n == MOST)
+                snprintf(why, sizeof why, "%s never finished allocating",
+                         PROBES[p].name);
+            if (!why[0] && refusals == 0)
+                snprintf(why, sizeof why, "no failed allocation made %s "
+                         "refuse, so this proves nothing about it",
+                         PROBES[p].name);
+            /* And it answers again afterwards. */
+            if (!why[0]) {
+                beam_model_drop_caches(m);
+                memset(got, 0, sizeof got);
+                if (PROBES[p].call(m, got) != BEAM_OK
+                    || memcmp(got, want, sizeof want) != 0)
+                    snprintf(why, sizeof why, "%s does not answer as before "
+                             "once allocation works again", PROBES[p].name);
+            }
+        }
+        beam_model_destroy(m);
+    }
+    beam_model_set_threads(before_threads);
+    ASSERT_MSG(why[0] == '\0', why);
     PASS();
 }
 
@@ -3720,6 +3914,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_posterior_shrinks_towards_the_prior);
     RUN_TEST(test_posterior_of_a_model_with_itself_keeps_its_scores);
     RUN_TEST(test_finalize_rolls_back_on_allocation_failure);
+    RUN_TEST(test_a_sweep_that_runs_out_of_memory_is_never_a_silent_answer);
     RUN_TEST(test_clamped_marginals_survive_a_wide_dynamic_range);
     RUN_TEST(test_a_negative_tilt_does_not_overflow_the_sweeps);
     RUN_TEST(test_a_zero_forward_weight_leaves_no_nan_edge_weights);

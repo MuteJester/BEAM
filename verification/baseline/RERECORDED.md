@@ -4155,3 +4155,90 @@ Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
 37 suites, 0 with races, `test_check` among them.
 
 Previous version kept as `c_cases.precheck.txt`.
+
+# Why the C test inventory was re-recorded for the loops' kept error
+
+Re-recorded 2026-11-25. The seventeen parallel loops that run one sweep per
+length, or per pair of models, each kept the error of a failed sweep in a
+hand-written `int` with a cast on the way in and out. They now share
+`BeamWorst`, `beam_worst_of` and `beam_worst_error`
+(`src/native/internal/beam/error_macros.h`).
+
+### `c_cases.txt`: 483 -> 484
+
+One test added to `tests/native/test_model.c`, replacing nothing:
+
+- `test_a_sweep_that_runs_out_of_memory_is_never_a_silent_answer`
+
+`diff c_cases.preworst.txt c_cases.txt` shows that line and no other. **No
+recorded number changed.**
+
+Why a test, for a change that was meant to move nothing. The first thing
+tried against the new helper was to make it drop every error it is handed.
+All 483 tests passed. So did the 130 Python tests of the files that exercise
+refusals (`test_error_contract.py`, `test_memory_budget.py`,
+`test_sample_budget.py`, `test_spectrum.py`, `mixture/test_errors.py`,
+`model/test_error_reporting.py`, `test_dynamic_programming.py`,
+`test_binding_guards.py`). No test, before this change or after, made a sweep
+fail inside one of these loops, and what such a loop hides when it loses the
+error is a length left out of a sum and returned as the answer.
+
+The test uses the `malloc` wrapper `test_model` already links: from the Nth
+allocation of a call onwards every allocation fails, for every N the call
+reaches, and each time the call must refuse or return exactly what it
+returns undisturbed. Eighteen entry points, on dense and on sparse storage:
+entropy, a Hill number, the path count, the accumulator's maximum, the
+surprisal range, the length marginals, the surprisal moments, the length
+derivatives, the tilt, the surprisal by depth, the spectra by length, the
+Mellin transform at real orders, at complex ones and on a line, sampling,
+and the mixture's inner product by length, Gram matrix and named pairs.
+Each must refuse at least once, or the test fails as proving nothing.
+
+It passes on the previous commit's library too, built with this test added:
+the behaviour it pins is the one the hand-written loops had.
+
+Mutated against the real build, each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| the helper drops every error | the new test: "entropy (dense) lost allocation 1 and returned BEAM_OK with a different answer" |
+| the loop's code is read back as `BEAM_OK` | the new test, same line |
+| the helper keeps the lower code | the new test, same line |
+| `beam_model_entropy` alone drops its error | the new test, same line |
+| the serial branch of `beam_model_spectra_by_length` drops its error | the new test: "spectra_by_length (dense) lost allocation 116 ..." |
+
+Two mutants are NOT caught and are recorded as such. The two loops in
+`mellin.c` that run on one thread and stop at their first failure can drop
+it unnoticed: the one way their sweep fails is not getting its live
+frontier, and the call builds every frontier into the cache before the loop
+starts, so no failed allocation reaches it. And a helper that keeps the last
+error instead of the highest passes, because every failure this test can
+inject is the same code.
+
+One branch is not reached at all: the test runs on one thread, where
+`beam_model_spectra_by_length` takes its serial branch, so its concurrent
+one is exercised only by the tests that do not make it fail.
+
+Object code, compiled with the same flags before and after: 76 of the
+library's 78 objects have identical code and read-only data. In `mellin.o`
+three functions differ (`real_terms`, by the operand order of one compare;
+`beam_model_log_mellin_line` and the outlined loop of
+`beam_model_log_mellin_complex`, by register allocation) and in `spectrum.o`
+one (`beam_model_spectra_by_length`). All four are the loops that call the
+sweeps; none contains a vector instruction, and the sweeps they call are
+unchanged. Two of them, the complex Mellin loop and the spectra's serial
+branch, wrote their test as one condition, `e != BEAM_OK && (int)e > failed`,
+where the shared spelling is the two nested conditions the other sites
+used. The other two are the serial loops in `mellin.c`, whose accumulator
+went from `int` to `BeamError`.
+
+Under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer
+`test_model` reports nothing, the new test included: a call that fails
+part-way through releases what it had taken.
+`make checked`: 484 tests, 484 passed, no invariant reported.
+The Python suite: 1243 passed, 2 skipped.
+Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
+37 suites, 0 with races. `test_model` is not among them; it links the
+`malloc` wrapper, which the sanitiser replaces.
+
+Previous version kept as `c_cases.preworst.txt`.

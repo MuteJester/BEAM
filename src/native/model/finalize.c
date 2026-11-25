@@ -834,20 +834,20 @@ static BeamError finalize_tables(BeamModel *st) {
             }
         }
 
-        int failed = BEAM_OK;
+        BeamWorst failed = BEAM_OK;
         if (group) {
             /* `work` is descending, so a group is a run of it spanning fewer
              * than `group` values: the span a ring of `group` depths shares
              * completely. */
             double *z = (double *)malloc((size_t)group * sizeof(double));
-            if (!z) failed = (int)BEAM_EALLOC("the per-group partition "
-                                              "functions");
+            if (!z) failed = BEAM_EALLOC("the per-group partition "
+                                         "functions");
             for (uint32_t a = 0; a < nw && failed == BEAM_OK; ) {
                 uint32_t b = a + 1u;
                 while (b < nw && work[a] - work[b] < group) ++b;
                 const BeamError e = beam_compute_log_z_many(
                     st, work + a, b - a, group, conc, z);
-                if (e != BEAM_OK) { failed = (int)e; break; }
+                if (e != BEAM_OK) { failed = e; break; }
                 for (uint32_t k = a; k < b; ++k) st->log_z[work[k]] = z[k - a];
                 a = b;
             }
@@ -860,14 +860,14 @@ static BeamError finalize_tables(BeamModel *st) {
             for (int64_t k = 0; k < (int64_t)nw; ++k) {
                 double z = 0.0;
                 const BeamError e = beam_compute_log_z(st, work[k], &z, NULL);
-                if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; }
+                if (e != BEAM_OK) failed = beam_worst_of(failed, e);
                 else st->log_z[work[k]] = z;
             }
         }
         beam_row_scratch_drop(st);
         free(work);
         if (failed != BEAM_OK)
-            return BEAM_FAIL((BeamError)failed,
+            return BEAM_FAIL(beam_worst_error(failed),
                             "finalize: a partition function could not be "
                             "computed");
     }

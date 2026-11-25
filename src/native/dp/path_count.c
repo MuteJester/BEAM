@@ -211,19 +211,18 @@ double beam_model_path_count_total(const BeamModel *m) {
      * back its OWN error immediately after its own call; `max` over the codes
      * then reduces them, BEAM_OK being zero.
      */
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc)
 #endif
     for (int64_t k = 0; k < (int64_t)nw; ++k) {
         per[work[k]] = beam_model_path_count(m, work[k]);
-        const int e = (int)beam_last_error();
-        if (e > failed) failed = e;
+        failed = beam_worst_of(failed, beam_last_error());
     }
     if (failed != BEAM_OK) {
         free(work); free(per);
-        (void)BEAM_FAIL((BeamError)failed,
+        (void)BEAM_FAIL(beam_worst_error(failed),
                        "path_count_total: a per-length sweep failed, so the "
                        "total would be short; the per-length message is lost "
                        "to the worker thread that raised it");
