@@ -54,6 +54,13 @@ exceptions are listed under Changed.
   (3.8 s against 7.4 s). On a 5,000-sequence amino-acid model at order 4,
   about 1.2 times faster on one thread. `live_cache_bytes` now includes the
   index, 37 MB on that nucleotide model, and `drop_caches()` releases it.
+- **Development only:** the C core's invariants can be checked. A statement
+  the code makes about itself -- a row is addressed inside its table, a
+  frontier's states ascend -- is written as `BEAM_INVARIANT` and, in a build
+  made with `make checked` or `BEAM_CHECKED=1`, aborts with the statement and
+  the place when it does not hold. A normal build, and every wheel, compiles
+  the checks to nothing: the machine code of every existing source file is
+  byte-identical to the previous build's.
 - **Development only:** the `dev` extra now requires `pytest>=9`. The test
   suite's configuration lives in `tests/pytest.ini` and relies on
   `strict_markers` and `strict_config` being ini options, which earlier

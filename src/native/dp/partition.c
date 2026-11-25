@@ -345,6 +345,32 @@ static double logz_weigh_log(const BeamModel *m, const LogzSweep *z,
  * caller that passes them. Without them the layer reads the rows it needs.
  * The same sum either way.
  */
+/*
+ * Whether the grouping `z` holds is the grouping of the frontier it holds:
+ * what `logz_regroup` would write now. `seen` is `SK` words of scratch.
+ *
+ * The check on keeping a grouping across layers. A grouping kept across a
+ * frontier that moved sums the wrong sources into the right targets, and
+ * the total is a plausible number.
+ */
+static inline bool logz_grouping_is_current(const LogzSweep *z, uint32_t SK,
+                                            uint32_t *seen) {
+    uint32_t nrest = 0;
+    for (uint32_t r = 0; r < SK; ++r) seen[r] = 0u;
+    for (uint32_t j = 0; j < z->nsrc; ++j) {
+        const uint32_t r = z->src[j] % SK;
+        const uint32_t at = z->off[r] + seen[r]++;
+        if (at >= z->off[r + 1u] || z->by_rest[at] != z->src[j] / SK)
+            return false;
+    }
+    for (uint32_t r = 0; r < SK; ++r) {
+        if (seen[r] != z->off[r + 1u] - z->off[r]) return false;
+        if (seen[r] != 0u && (nrest >= z->nrest || z->rests[nrest++] != r))
+            return false;
+    }
+    return nrest == z->nrest && z->off[SK] == z->nsrc;
+}
+
 static void logz_layer(const BeamModel *m, LogzSweep *z, uint32_t i,
                        LogzScratch *k, const double *fwd, const double *bwd,
                        double *layer_logmass) {
@@ -357,6 +383,9 @@ static void logz_layer(const BeamModel *m, LogzSweep *z, uint32_t i,
     const uint32_t nsrc = z->nsrc;
 
     if (!z->grouped) logz_regroup(z, SK, k->pos);
+    BEAM_INVARIANT(logz_grouping_is_current(z, SK, k->pos),
+                   "a sweep's grouping by target is the grouping of the "
+                   "frontier it is about to read");
     const uint32_t *const by_rest = z->by_rest, *const off = z->off;
     const uint32_t *const rests = z->rests;
     const uint32_t nrest = z->nrest;

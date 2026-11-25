@@ -4083,3 +4083,75 @@ Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
 36 suites, 0 with races, `test_rows_view` among them.
 
 Previous version kept as `c_cases.prehomes.txt`.
+
+# Why the C test inventory was re-recorded for the checked invariants
+
+Re-recorded 2026-11-25. The C core gained `BEAM_INVARIANT`
+(`src/native/internal/beam/check.h`, `src/native/core/check.c`): a statement
+the code makes about itself, tested where it is made in a checked build
+(`make checked`, or `BEAM_CHECKED=1` for the extension) and compiled to
+nothing in every other. Seven statements are checked to begin with.
+
+### `c_cases.txt`: 476 -> 483
+
+Seven tests added, in a new file `tests/native/test_check.c`, replacing
+nothing:
+
+- `test_the_library_and_the_test_agree_on_the_build`
+- `test_a_condition_is_evaluated_only_when_checked`
+- `test_a_row_past_the_table_is_reported`
+- `test_a_view_handed_to_a_mutator_is_reported`
+- `test_a_home_of_no_level_is_reported`
+- `test_ordinary_work_breaks_no_invariant`
+- `test_unheard_a_broken_invariant_aborts`
+
+`diff c_cases.precheck.txt c_cases.txt` shows those lines and no other. **No
+recorded number changed, and none could have.** Compiled with the same flags
+at the previous commit and at this one, all 77 objects that existed before
+have identical code and read-only data, section for section (`.text*`,
+`.rodata*`, and the disassembly). The one new object is `check.o`, which
+nothing calls unless the build is checked. The shipping extension contains
+none of the invariants' text; the checked one does.
+
+Each test has a verdict in both builds, because the contract has two halves
+and either is easy to lose. Checked: a broken invariant is reported from a
+header's inline function and from inside the library, and aborts with the
+report on stderr when nobody is listening. Unchecked: the same call reports
+nothing and does not evaluate its condition.
+
+What a checked build says, measured by putting four defects back, each
+restored afterwards:
+
+| defect | unchecked build | checked build |
+|---|---|---|
+| a sweep keeps its grouping when only the frontier's size is unchanged | one test fails, the one written for it two commits ago | "a sweep's grouping by target is the grouping of the frontier it is about to read", at the layer that read it |
+| a frontier is left unsorted | one test fails | "a frontier's reached and live states are listed in strictly ascending order", where the frontier is built |
+| a home entry names the level above its own | every suite tried dies of a segmentation fault | "a row's home names a level of this model's hierarchy" |
+| the backward depth is one too deep | every suite tried dies of a segmentation fault | "a row is addressed inside its table" |
+
+The third found a gap while it was being run. The linear rows decode a home
+entry at a second place, which had no check, and the crash came from there
+before the report. Both places now read the level through `beam_home_level`.
+
+The fourth found one in the test file. A handler that leaves by `longjmp`
+cannot do so from an OpenMP worker thread, and the first version tried. A
+handler now returns when it is called where it cannot leave from, and the
+library prints the report and aborts.
+
+Across everything the suites do, no invariant fires:
+
+- `make checked`: 483 tests, 483 passed.
+- The Python suite against a checked extension built out of the tree: 1241
+  passed, 4 skipped, no report in the log. The shipping build: 1243 passed,
+  2 skipped. The two further skips are the two tests that read C sources
+  beside the package (`test_error_contract.py:252`,
+  `test_configuration.py:359`), which a copy of the package outside the tree
+  does not have.
+
+Under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer
+`test_check`, `test_rows_view` and `test_live_alias` report nothing, checked
+and unchecked.
+Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
+37 suites, 0 with races, `test_check` among them.
+
+Previous version kept as `c_cases.precheck.txt`.

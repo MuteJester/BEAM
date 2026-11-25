@@ -189,6 +189,12 @@ else:
     COMPILE_ARGS, LINK_ARGS = platform_flags()
     LIBRARY_DIRS, OMP_DLL, MACROS, LIBRARIES = [], None, [], ["m"]
 
+# BEAM_CHECKED=1 compiles the C core's invariants in (see
+# src/native/internal/beam/check.h): a development build that aborts where a
+# statement the code makes about itself does not hold. Never set for a wheel.
+if os.environ.get("BEAM_CHECKED") == "1":
+    MACROS.append(("BEAM_CHECKED", "1"))
+
 
 # LLVM's OpenMP runtime, bundled into Windows and macOS wheels, is under the
 # Apache License 2.0 with LLVM Exceptions; a copy travels with it.

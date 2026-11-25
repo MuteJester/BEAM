@@ -74,7 +74,14 @@ static BeamLiveCache *live_cache_ensure(BeamModel *mm) {
 }
 
 void beam_live_cache_drop(BeamModel *m) {
-    if (!m || !m->live_cache) return;
+    if (!m) return;
+    /* Only something that changes the model drops its cache, and a view is
+     * a reader's: dropping through one would free what the model still
+     * points at. */
+    BEAM_INVARIANT(!m->row_home_borrowed,
+                   "a reader's view of a model is never handed to something "
+                   "that changes the model");
+    if (!m->live_cache) return;
     BeamLiveCache *c = m->live_cache;
     /* Unhook first, so a caller that somehow re-enters sees no cache rather
      * than half of one. */
@@ -111,6 +118,8 @@ static uint64_t live_cache_cap(void) {
 const BeamLive *beam_live_cache_lookup(const BeamModel *m, uint32_t len) {
     BeamModel *mm = (BeamModel *)m;      /* the cache is state a const model keeps */
     const BeamLive *hit = NULL;
+    BEAM_INVARIANT(len < m->n_len_slots,
+                   "the cache is asked about a length the model has a slot for");
 #ifdef _OPENMP
     #pragma omp critical(beam_live_cache)
 #endif
@@ -127,6 +136,8 @@ const BeamLive *beam_live_cache_publish(const BeamModel *m, uint32_t len,
     BeamModel *mm = (BeamModel *)m;
     const BeamLive *hit = NULL, *moved = NULL;
     *took_ownership = false;
+    BEAM_INVARIANT(len < m->n_len_slots,
+                   "the cache is offered a length the model has a slot for");
 #ifdef _OPENMP
     #pragma omp critical(beam_live_cache)
 #endif

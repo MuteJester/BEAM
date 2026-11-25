@@ -111,6 +111,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: make -j"$(nproc)" test
+      # The same suite with the library's invariants compiled in
+      # (src/native/internal/beam/check.h): a statement the code makes about
+      # itself that does not hold aborts the suite that reached it, naming
+      # the statement and the place. A build of its own, in build-checked/.
+      - name: C unit tests, invariants checked
+        run: make -j"$(nproc)" checked
 
   verification:
     # The only check here that compares this build against RECORDED numbers

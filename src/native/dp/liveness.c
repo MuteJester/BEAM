@@ -135,6 +135,23 @@ static void sort_low_digit(const uint32_t *in, uint32_t n, uint32_t sk,
     for (uint32_t k = 0; k < n; ++k) out[cnt[in[k] % sk]++] = k;
 }
 
+/* Whether `v[0..n)` strictly ascends. */
+static inline bool live_ascends(const uint32_t *v, uint32_t n) {
+    for (uint32_t k = 1; k < n; ++k)
+        if (v[k - 1u] >= v[k]) return false;
+    return true;
+}
+
+/* Whether every index list of `L` strictly ascends: what every consumer
+ * relies on to accumulate in the order the dense loops did. */
+static inline bool live_lists_ascend(const BeamLive *L) {
+    for (uint32_t i = 0; i <= L->len; ++i)
+        if (!live_ascends(L->reached[i], L->n_reached[i])
+            || !live_ascends(L->live[i], L->n_live[i]))
+            return false;
+    return true;
+}
+
 static BeamError trim_frontier(const BeamModel *m, uint32_t len, BeamLive *L) {
     const uint32_t A  = m->n_alphabet;
     const uint32_t R  = m->n_residues;
@@ -303,6 +320,9 @@ static BeamError trim_frontier(const BeamModel *m, uint32_t len, BeamLive *L) {
 #undef BEAM_FRONTIER_FAIL
 
     free(seen); free(buf); free(row); free(order_buf); free(bucket);
+    BEAM_INVARIANT(live_lists_ascend(L),
+                   "a frontier's reached and live states are listed in "
+                   "strictly ascending order");
     return BEAM_OK;
 }
 

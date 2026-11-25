@@ -11,6 +11,7 @@
 #define BEAM_INTERNAL_SPARSE_ROWS_H
 
 #include "beam/model.h"
+#include "beam/check.h"
 
 /* ── Sparse per-residue row storage ─────────────────────────── */
 
@@ -361,6 +362,7 @@ static inline void beam_log_row_into(const BeamLogRow *r, uint32_t stride,
 /** Residue `x` of `r`, or `-INFINITY` when this row never emitted it. */
 static inline double beam_log_cell(const BeamLogRow *r, uint32_t x) {
     if (r->dense) return r->dense[(size_t)x * r->step];
+    BEAM_INVARIANT(x < 32u, "a residue has a bit in a packed row's mask");
     if (!((r->mask >> x) & 1u)) return -INFINITY;
     return r->dict[r->index[__builtin_popcount(r->mask & ((1u << x) - 1u))]];
 }

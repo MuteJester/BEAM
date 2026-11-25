@@ -90,10 +90,21 @@ static BeamLogRow beam_lp_ancestor(const BeamModel *m, uint32_t dir,
 _Static_assert(BEAM_MAX_ORDER < BEAM_HOME_UNIFORM,
                "a prior level must fit the home entry's level field");
 
+/* The level a home entry names. Every reader of an entry takes it from
+ * here, so that an entry naming a table the model does not have is caught
+ * where it is read rather than as an index past the model. */
+BEAM_INLINE uint32_t beam_home_level(const BeamModel *m, uint32_t home) {
+    const uint32_t level = home >> BEAM_HOME_LEVEL_SHIFT;
+    BEAM_INVARIANT(level == BEAM_HOME_UNIFORM || level <= m->order,
+                   "a row's home names a level of this model's hierarchy, "
+                   "or the uniform row");
+    return level;
+}
+
 /* The row a home entry names. The same bytes the walk would hand back. */
 BEAM_INLINE BeamLogRow beam_lp_row_at_home(const BeamModel *m, uint32_t dir,
                                            uint32_t home) {
-    const uint32_t level = home >> BEAM_HOME_LEVEL_SHIFT;
+    const uint32_t level = beam_home_level(m, home);
     if (level == BEAM_HOME_UNIFORM) {
         BeamLogRow u = { .dense = m->base_row, .step = 1u, .present = true };
         return u;
@@ -190,7 +201,7 @@ BEAM_INLINE const double *beam_lin_row(const BeamModel *m, uint32_t dir,
         if (!m->cfg.sparse)
             return m->row_lin_store[dir] + (size_t)row * m->n_residues;
         const uint32_t home = m->row_home[dir][row];
-        return m->row_lin[dir][home >> BEAM_HOME_LEVEL_SHIFT]
+        return m->row_lin[dir][beam_home_level(m, home)]
              + (size_t)(home & BEAM_HOME_SLOT_MAX) * m->n_residues;
     }
     const BeamLogRow r = beam_lp_row(m, dir, depth, ctx);
