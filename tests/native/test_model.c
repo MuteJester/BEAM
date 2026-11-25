@@ -2085,12 +2085,16 @@ static void test_live_frontier_invariants_hold_at_every_order(void) {
         BeamModel *m = build_tiny(order, 6, SEQ, NULL, 6);
         ASSERT_MSG(m != NULL, "build");
         for (uint32_t L = 1; L <= 6; ++L) {
-            /* -1 for a length the prior left dead, which it may not do. */
-            const int rc = beam_length_live(m, L) ? beam_live_selfcheck(m, L)
-                                                  : -1;
-            if (rc != 0) {
-                printf("FAIL: order %u length %u: selfcheck %d\n",
-                       (unsigned)order, (unsigned)L, rc);
+            /* The prior may not leave a length dead; one it did has no
+             * frontier to check and fails here without a verdict. */
+            const bool live = beam_length_live(m, L);
+            const BeamLiveCheck rc = live ? beam_live_selfcheck(m, L)
+                                          : BEAM_LIVE_OK;
+            if (!live || rc != BEAM_LIVE_OK) {
+                printf("FAIL: order %u length %u: %s\n",
+                       (unsigned)order, (unsigned)L,
+                       live ? beam_live_check_name(rc)
+                            : "the prior left the length dead");
                 fail_count++;
                 beam_model_destroy(m);
                 return;

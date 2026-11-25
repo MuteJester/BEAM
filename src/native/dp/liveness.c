@@ -387,16 +387,16 @@ BeamError beam_live_acquire(const BeamModel *m, uint32_t len,
 
 /**
  * Re-derive everything `trim_frontier` claims and report the first claim that
- * does not hold. See `edge_model_internal.h` for the codes.
+ * does not hold. See `beam/live_frontier.h` for the verdicts.
  *
- * The expensive one is code 5: for EVERY reached state of EVERY layer it
- * rebuilds the weights the frontier distilled its mask from and checks the
- * twenty bits one at a time. That is the single new invariant R2 introduces,
- * and it is the one that cannot be inferred from a matching answer -- a wrong
- * bit on a state nothing else reaches would leave every published number
- * unchanged until the day a model reached it.
+ * The expensive one is `BEAM_LIVE_SELFCHECK_BITS`: for EVERY reached state
+ * of EVERY layer it rebuilds the weights the frontier distilled its mask
+ * from and checks the twenty bits one at a time. That is the single new
+ * invariant R2 introduces, and it is the one that cannot be inferred from a
+ * matching answer -- a wrong bit on a state nothing else reaches would leave
+ * every published number unchanged until the day a model reached it.
  */
-int beam_live_selfcheck(const BeamModel *m, uint32_t len) {
+BeamLiveCheck beam_live_selfcheck(const BeamModel *m, uint32_t len) {
     if (!m || !m->finalized) return BEAM_LIVE_SELFCHECK_BUILD;
     const uint32_t R  = m->n_residues;
     const uint32_t S  = m->n_states;
@@ -406,7 +406,7 @@ int beam_live_selfcheck(const BeamModel *m, uint32_t len) {
     if (trim_frontier(m, len, &L) != BEAM_OK)
         return BEAM_LIVE_SELFCHECK_BUILD;
 
-    int rc = 0;
+    BeamLiveCheck rc = BEAM_LIVE_OK;
     double *row = (double *)malloc((size_t)R * sizeof(double));
     if (!row) { beam_live_free(&L); return BEAM_LIVE_SELFCHECK_BUILD; }
 

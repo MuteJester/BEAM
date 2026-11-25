@@ -256,9 +256,10 @@ static void test_the_byte_count_drops_by_the_aliased_lists(void) {
 /**
  * The frontier's own invariants still hold on an aliased cache.
  *
- * Self-check code 4 is `live` not strictly ascending and code 6 is a live
- * state that was never reached; an alias satisfies both trivially, which is
- * the point -- this asserts the checker was not silently skipped.
+ * `BEAM_LIVE_SELFCHECK_LIVE_ORDER` is `live` not strictly ascending and
+ * `BEAM_LIVE_SELFCHECK_SUBSET` is a live state that was never reached; an
+ * alias satisfies both trivially, which is the point -- this asserts the
+ * checker was not silently skipped.
  *
  * Run on sparse and dense storage, where every layer aliases, and on the
  * model with dead states, which is the only one that takes the branch where
@@ -270,10 +271,10 @@ static void test_the_selfcheck_passes_on_an_aliased_cache(void) {
         BeamModel *m = kind == 2 ? build_with_dead_states() : build(kind == 0);
         ASSERT_MSG(m != NULL, "model did not build");
         for (uint32_t len = 1; len <= MAX_LEN; ++len) {
-            const int rc = beam_live_selfcheck(m, len);
-            if (rc != 0) {
-                printf("FAIL: %s len=%u selfcheck code %d\n",
-                       kinds[kind], len, rc);
+            const BeamLiveCheck rc = beam_live_selfcheck(m, len);
+            if (rc != BEAM_LIVE_OK) {
+                printf("FAIL: %s len=%u selfcheck %d: %s\n",
+                       kinds[kind], len, (int)rc, beam_live_check_name(rc));
                 fail_count++;
                 beam_model_destroy(m);
                 return;

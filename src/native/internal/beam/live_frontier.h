@@ -49,24 +49,50 @@
 /* ── Live-structure test hooks ───────────────────────────────── */
 
 /*
- * `beam_live_selfcheck` returns 0 when every claim the frontier makes
- * about one length holds, and otherwise the first one that does not.
+ * `beam_live_selfcheck` returns `BEAM_LIVE_OK` when every claim the frontier
+ * makes about one length holds, and otherwise the first one that does not.
  *
  * These are not diagnostics for callers; they exist because the invariants
  * they check are INVISIBLE in the published answers. A wrong residue bit on a
  * state that happens to carry no mass, or an index list that is a permutation
  * rather than an ascending run, changes nothing today and changes a Hill
  * number tomorrow.
+ *
+ * The numbers are the ones the claims had as bare constants, with 0 for
+ * "holds", so a verdict printed by an older build still reads the same.
  */
-#define BEAM_LIVE_SELFCHECK_BUILD        1  /* the frontier would not build */
-#define BEAM_LIVE_SELFCHECK_ROOT         2  /* layer 0 is not just the root */
-#define BEAM_LIVE_SELFCHECK_REACH_ORDER  3  /* `reached` not strictly ascending */
-#define BEAM_LIVE_SELFCHECK_LIVE_ORDER   4  /* `live` not strictly ascending */
-#define BEAM_LIVE_SELFCHECK_MASK         5  /* mask and `live` disagree */
-#define BEAM_LIVE_SELFCHECK_SUBSET       6  /* a live state was never reached */
-#define BEAM_LIVE_SELFCHECK_BITS         7  /* an edge bit is not the weight */
+typedef enum {
+    BEAM_LIVE_OK                    = 0,  /* every claim holds */
+    BEAM_LIVE_SELFCHECK_BUILD       = 1,  /* the frontier would not build */
+    BEAM_LIVE_SELFCHECK_ROOT        = 2,  /* layer 0 is not just the root */
+    BEAM_LIVE_SELFCHECK_REACH_ORDER = 3,  /* `reached` not strictly ascending */
+    BEAM_LIVE_SELFCHECK_LIVE_ORDER  = 4,  /* `live` not strictly ascending */
+    BEAM_LIVE_SELFCHECK_MASK        = 5,  /* mask and `live` disagree */
+    BEAM_LIVE_SELFCHECK_SUBSET      = 6,  /* a live state was never reached */
+    BEAM_LIVE_SELFCHECK_BITS        = 7   /* an edge bit is not the weight */
+} BeamLiveCheck;
 
-int beam_live_selfcheck(const BeamModel *m, uint32_t len);
+BeamLiveCheck beam_live_selfcheck(const BeamModel *m, uint32_t len);
+
+/*
+ * What a verdict says, for the line a failing test prints. Never NULL.
+ *
+ * A switch with no `default`, so a verdict added above without a line here
+ * is a compiler warning (-Wswitch) rather than a test that prints a number.
+ */
+static inline const char *beam_live_check_name(BeamLiveCheck verdict) {
+    switch (verdict) {
+    case BEAM_LIVE_OK:                    return "every claim holds";
+    case BEAM_LIVE_SELFCHECK_BUILD:       return "the frontier would not build";
+    case BEAM_LIVE_SELFCHECK_ROOT:        return "layer 0 is not just the root";
+    case BEAM_LIVE_SELFCHECK_REACH_ORDER: return "`reached` is not strictly ascending";
+    case BEAM_LIVE_SELFCHECK_LIVE_ORDER:  return "`live` is not strictly ascending";
+    case BEAM_LIVE_SELFCHECK_MASK:        return "the mask and `live` disagree";
+    case BEAM_LIVE_SELFCHECK_SUBSET:      return "a live state was never reached";
+    case BEAM_LIVE_SELFCHECK_BITS:        return "an edge bit is not the weight";
+    }
+    return "not a verdict of the self-check";
+}
 
 /** Bytes the live cache currently holds; 0 when it holds nothing. */
 
