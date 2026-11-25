@@ -835,6 +835,10 @@ class BeamModel:
         default. Measured: 15.1 MB on a per-repertoire model whose tables are
         13.8 MB, and 382.1 MB on a foundation whose tables are 806.7 MB.
 
+        Also counts an index of where each table row is stored, which the
+        analytics that sweep every length build once and share: 37 MB on a
+        nucleotide model at order 6 and ``max_length=100``.
+
         Zero before the first analytic, and after :meth:`drop_caches`.
         """
         return int(_c.live_cache_bytes(self._g))

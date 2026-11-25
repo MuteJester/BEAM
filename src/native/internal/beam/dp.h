@@ -275,8 +275,33 @@ uint64_t beam_row_home_bytes(const BeamModel *m);
  */
 bool beam_row_home_install(BeamModel *m);
 
-/** Release what `beam_row_home_install` installed. Safe when nothing was. */
+/** Release what `beam_row_home_install` installed. Safe when nothing was,
+ * and when the homes are a view's, which are the cache's to free. */
 void beam_row_home_drop(BeamModel *m);
+
+/**
+ * `m` as a reader should sweep it: a shallow copy in `*view` that carries the
+ * rows' homes, held by the model's cache and built on the first call.
+ *
+ * Returns `view`, or `m` itself when there is nothing to carry -- a dense
+ * model, one that already carries them, or a cache with no room. Either is
+ * read the same way and gives the same rows. Nothing is released by the
+ * caller: the homes live until the cache is dropped, which every change to
+ * the tables does first. The view must not outlive the call that made it.
+ *
+ * For a reader that sweeps every length. The first call resolves every top
+ * row, which one short query would not repay: on a nucleotide model at order
+ * 6 and length 100 that is 0.2 s on one thread, and it saves a single
+ * length's sweep 0.04 s.
+ */
+const BeamModel *beam_rows_view(const BeamModel *m, BeamModel *view);
+
+/**
+ * As `beam_rows_view`, but never the one that resolves them: the view if an
+ * earlier reader left the homes in the cache, and `m` itself otherwise. For
+ * a reader too short to repay them.
+ */
+const BeamModel *beam_rows_view_if_held(const BeamModel *m, BeamModel *view);
 
 /**
  * Bytes `beam_row_lin_install` allocates for `m`: one double per cell of

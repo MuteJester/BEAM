@@ -44,6 +44,16 @@ exceptions are listed under Changed.
   5,000-sequence amino-acid model at order 4 in 4.8 s where it took 17 s.
   Results do not depend on the thread count or on the memory budget, as
   before.
+- **Entropy, Hill numbers, path counts, the surprisal range and sampling are
+  faster on nucleotide models**, and a little faster on amino-acid ones, with
+  results identical to the bit. Each sweeps every length over the same table
+  rows, and they now find those rows through an index built by the first of
+  them and kept in the model's cache. On one 100-base sequence at order 6 and
+  `max_length=100`: `entropy()` in 16 s where it took 42 s (2.6 s against
+  4.4 s on sixteen threads) and `sample(1000)` in 24 s where it took 66 s
+  (3.8 s against 7.4 s). On a 5,000-sequence amino-acid model at order 4,
+  about 1.2 times faster on one thread. `live_cache_bytes` now includes the
+  index, 37 MB on that nucleotide model, and `drop_caches()` releases it.
 - **Development only:** the `dev` extra now requires `pytest>=9`. The test
   suite's configuration lives in `tests/pytest.ini` and relies on
   `strict_markers` and `strict_config` being ini options, which earlier

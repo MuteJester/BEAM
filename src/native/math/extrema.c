@@ -265,6 +265,9 @@ BeamError beam_model_surprisal_range(const BeamModel *m,
                                         double *out_min, double *out_max) {
     if (!m) return BEAM_ENULL("model");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
     uint32_t *work = (uint32_t *)malloc((size_t)m->n_len_slots * sizeof(uint32_t));
     if (!work) return BEAM_EALLOC("the per-length work list");
     const uint32_t nw = beam_live_lengths_desc(m, work);

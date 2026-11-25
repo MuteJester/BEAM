@@ -275,6 +275,9 @@ out:
 BeamError beam_model_entropy(const BeamModel *m, double *out) {
     if (!m || !out) return BEAM_ENULL(!m ? "model" : "output buffer");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
     const uint32_t n = m->n_len_slots;
     uint32_t *work = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
     double *per = (double *)calloc(n, sizeof(double));
@@ -334,6 +337,9 @@ BeamError beam_model_hill_number(const BeamModel *m, double alpha,
                                     double *out) {
     if (!m || !out) return BEAM_ENULL(!m ? "model" : "output buffer");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     if (fabs(alpha - 1.0) < 1e-12) {
         double h = 0.0;

@@ -20,6 +20,7 @@
  * 3.05x slower without it.
  */
 #include "beam/internal.h"
+#include "beam/memory.h"
 
 uint64_t beam_row_home_bytes(const BeamModel *m) {
     if (!m || !m->cfg.sparse) return 0u;
@@ -44,13 +45,11 @@ static inline uint32_t row_home_of(const BeamModel *m, uint32_t dir,
     return (level << BEAM_HOME_LEVEL_SHIFT) | (slot & BEAM_HOME_SLOT_MAX);
 }
 
-bool beam_row_home_install(BeamModel *m) {
-    if (!m || !m->cfg.sparse || !m->finalized) return false;
-    if (m->row_home[BEAM_FWD] || m->row_home[BEAM_BWD]) return true;
-
+/* Resolve every top row of `m`, into two arrays allocated here. False, and
+ * nothing left allocated, if memory ran out or a slot does not fit an entry. */
+static bool row_home_build(const BeamModel *m, uint32_t *home[BEAM_DIRS]) {
     const uint32_t nc = m->n_ctx;
     const size_t n_rows = (size_t)m->max_len * nc;
-    uint32_t *home[BEAM_DIRS] = { NULL };
     bool ok = true;
     for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
         home[d] = (uint32_t *)malloc(n_rows * sizeof(uint32_t));
@@ -72,19 +71,82 @@ bool beam_row_home_install(BeamModel *m) {
         if (too_large) ok = false;
     }
     if (!ok) {
-        for (uint32_t d = 0; d < BEAM_DIRS; ++d) free(home[d]);
-        return false;
+        for (uint32_t d = 0; d < BEAM_DIRS; ++d) { free(home[d]); home[d] = NULL; }
     }
+    return ok;
+}
+
+bool beam_row_home_install(BeamModel *m) {
+    if (!m || !m->cfg.sparse || !m->finalized) return false;
+    if (m->row_home[BEAM_FWD] || m->row_home[BEAM_BWD]) return true;
+
+    uint32_t *home[BEAM_DIRS] = { NULL };
+    if (!row_home_build(m, home)) return false;
     for (uint32_t d = 0; d < BEAM_DIRS; ++d) m->row_home[d] = home[d];
+    m->row_home_borrowed = false;
     return true;
 }
 
 void beam_row_home_drop(BeamModel *m) {
     if (!m) return;
     for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
-        free((void *)m->row_home[d]);
+        if (!m->row_home_borrowed) free((void *)m->row_home[d]);
         m->row_home[d] = NULL;
     }
+    m->row_home_borrowed = false;
+}
+
+/*
+ * The same homes, for a reader.
+ *
+ * Finalize is not the only caller that asks for every row once per length.
+ * Entropy, the Hill numbers, the surprisal range and sampling each run one
+ * sweep per length over the same tables, and each read walked the hierarchy
+ * again: 37% of an entropy on a one-sequence nucleotide model at order 6.
+ *
+ * A reader cannot install anything on the model, which may have other
+ * readers. So the homes are kept where the live sets are -- the model's
+ * cache, published once under its lock, counted against its bound and
+ * dropped by everything that changes the tables -- and the reader is handed
+ * a shallow copy of the model that carries them. Every lookup made through
+ * the copy takes the one-load path; the model itself is never written.
+ */
+static const BeamModel *rows_view(const BeamModel *m, BeamModel *view,
+                                  bool build) {
+    if (!m || !view || !m->cfg.sparse || !m->finalized) return m;
+    if (m->row_home[BEAM_FWD] && m->row_home[BEAM_BWD]) return m;
+
+    const uint64_t bytes = beam_row_home_bytes(m);
+    const uint32_t *held[BEAM_DIRS] = { NULL };
+    bool room = false;
+    if (!beam_live_cache_homes(m, bytes, held, &room)) {
+        /* No room is not an error: the caller reads through the model and
+         * every lookup walks, to the same rows. Nothing is built to find
+         * that out. */
+        if (!room || !build) return m;
+        uint32_t *built[BEAM_DIRS] = { NULL };
+        if (!row_home_build(m, built)) return m;
+        bool adopted = false;
+        const bool have = beam_live_cache_homes_publish(m, built, bytes, held,
+                                                        &adopted);
+        if (!adopted)
+            for (uint32_t d = 0; d < BEAM_DIRS; ++d) free(built[d]);
+        if (!have) return m;
+    }
+    /* After the cache exists, so the copy shares it rather than growing one
+     * of its own that nothing would ever drop. */
+    *view = *m;
+    for (uint32_t d = 0; d < BEAM_DIRS; ++d) view->row_home[d] = held[d];
+    view->row_home_borrowed = true;
+    return view;
+}
+
+const BeamModel *beam_rows_view(const BeamModel *m, BeamModel *view) {
+    return rows_view(m, view, true);
+}
+
+const BeamModel *beam_rows_view_if_held(const BeamModel *m, BeamModel *view) {
+    return rows_view(m, view, false);
 }
 
 

@@ -4006,3 +4006,80 @@ hold under a sanitizer that replaces the allocator. Under ThreadSanitizer
 with Archer (`make tsan`, `tools/qa/run c --tsan`): 35 suites, 0 with races.
 
 Previous version kept as `c_cases.prefrontier.txt`.
+
+# Why the C test inventory was re-recorded for the rows' homes in the cache
+
+Re-recorded 2026-11-25. The whole-model analytics -- entropy, the Hill
+numbers, the path count, the surprisal range and sampling -- now read table
+rows through the rows' homes, the index finalize already used, which the
+first of them resolves and the model's cache keeps (`beam_rows_view`,
+`src/native/dp/row_home.c`; storage in `src/native/memory/live_cache.c`).
+
+### `c_cases.txt`: 468 -> 476
+
+Eight tests added, in a new file `tests/native/test_rows_view.c`, replacing
+nothing:
+
+- `test_an_analytic_leaves_the_homes_in_the_cache`
+- `test_every_answer_is_the_one_read_without_them`
+- `test_without_room_the_model_is_read_as_it_is`
+- `test_a_view_borrows_what_the_cache_holds`
+- `test_a_dense_model_is_read_as_it_is`
+- `test_changing_the_tables_drops_the_homes`
+- `test_readers_arriving_together_share_one_copy`
+- `test_a_short_draw_does_not_pay_for_the_homes`
+
+`diff c_cases.prehomes.txt c_cases.txt` shows those lines and no other. **No
+recorded number changed**: `numeric`, `math values` (58 quantities,
+bit-identical), `saved-model bytes`, `thread independence` and the 416
+`exact against enumeration` quantities were OK in the run that failed on the
+inventory alone, before anything was re-recorded. Outside the gate, 22,386
+values on nine models (log partition functions, scores, entropies, Hill
+numbers, path counts, surprisal ranges, tempered models) and 18,000 seeded
+samples dump to a file identical to the previous commit's.
+
+Why eight tests, when nothing moved. The homes used to live for the length
+of one finalize, on a private copy. They are now held by a cache, borrowed by
+readers and shared between threads, so what can go wrong is ownership and
+staleness, neither of which shows in an answer until it is a crash or a
+number from a model that no longer exists. Mutated against the real build,
+each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| dropping a view's scratch frees the homes it borrowed | the file crashes (segfault); under ASan, heap-use-after-free in `test_a_view_borrows_what_the_cache_holds` |
+| the view is copied before the cache exists, so it grows a cache of its own | `test_an_analytic_leaves_the_homes_in_the_cache`, `test_a_view_borrows_what_the_cache_holds` |
+| the cache's bound is ignored (lookup and publish) | `test_every_answer_is_the_one_read_without_them`, `test_without_room_the_model_is_read_as_it_is` |
+| the homes are not counted in the cache's bytes | `test_readers_arriving_together_share_one_copy` |
+| the view carries the two directions' homes swapped | the file crashes (segfault) |
+| a second publisher overwrites the first | `test_readers_arriving_together_share_one_copy` |
+| the view is not marked as borrowing | `test_a_view_borrows_what_the_cache_holds` |
+| dropping the cache does not free the homes | LeakSanitizer only; no test fails under a plain allocator |
+| sampling always resolves the homes | `test_a_short_draw_does_not_pay_for_the_homes` |
+| sampling never resolves them | `test_a_short_draw_does_not_pay_for_the_homes` |
+| the variant that must not resolve them does | `test_a_short_draw_does_not_pay_for_the_homes` |
+
+Two mutants are NOT caught and are recorded as such. Ignoring the bound in
+the publish alone changes nothing, because the lookup has already refused.
+Ignoring it in the lookup alone resolves homes that the publish then
+declines: time is wasted and no result or byte count changes, and no test
+measures that waste.
+
+`test_every_answer_is_the_one_read_without_them` gets its reference from the
+same library with the memory budget set so the cache has no room, and
+asserts which path each run took. Its amino-acid model is order 2 because
+that budget is four times the homes, which grow with the length, and the
+sweeps must still fit under it: at order 3 and length 12 sampling is
+refused, and the test would compare an error with an answer.
+
+`live_cache_bytes` now includes the homes: 37 MB on a nucleotide model at
+order 6 and length 100, 42 MB on an amino-acid model at order 4. They take
+their room from the cache's quarter of the budget, so on a budget small
+enough that the live sets alone nearly fill it, fewer live sets are kept.
+
+Under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer
+`test_rows_view` and `test_live_alias` report nothing.
+Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
+36 suites, 0 with races, `test_rows_view` among them.
+
+Previous version kept as `c_cases.prehomes.txt`.

@@ -171,6 +171,9 @@ double beam_model_path_count_total(const BeamModel *m) {
         return 0.0;
     }
     beam_clear_error();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
     const uint32_t n = m->n_len_slots;
     uint32_t *work = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
     double *per = (double *)calloc(n, sizeof(double));

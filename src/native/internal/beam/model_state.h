@@ -141,11 +141,16 @@ struct BeamModel_ {
      *
      * SCRATCH, not model state. It is installed for the duration of a
      * by-length driver that reads the same rows once per length, and dropped
-     * before that driver returns; it is never saved, never copied and NULL
-     * everywhere else. A lookup made while it is NULL walks the hierarchy
-     * and returns the same row.
+     * before that driver returns; it is never saved and NULL on the model
+     * itself. A lookup made while it is NULL walks the hierarchy and returns
+     * the same row.
+     *
+     * A reader's VIEW of the model (`beam_rows_view`) carries the copy the
+     * model's cache holds instead, and `row_home_borrowed` says so: what is
+     * borrowed is the cache's to free, never the view's.
      */
     const uint32_t *row_home[BEAM_DIRS];
+    bool row_home_borrowed;
 
     /**
      * The finalized rows again, as LINEAR weights, or NULL.

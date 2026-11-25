@@ -38,8 +38,8 @@
  * It is never serialised. A saved model stores counts, so loading re-finalizes
  * and the reader builds its own.
  *
- * `beam_live_cache_drop` releases every cached live set and resets the
- * accounting. Safe on a model that never built one, and safe to call twice.
+ * `beam_live_cache_drop` releases every cached live set, and the rows' homes
+ * the cache holds beside them (`beam_rows_view`), and resets the accounting. Safe on a model that never built one, and safe to call twice.
  * NOT safe to call while another thread is inside an analytic on the same
  * model, which is the same rule the rest of the library follows for mutation.
  */
