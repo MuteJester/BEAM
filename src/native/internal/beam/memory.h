@@ -146,11 +146,24 @@ bool beam_live_cache_homes_publish(const BeamModel *m,
                                    const uint32_t *home[BEAM_DIRS],
                                    bool *took_ownership);
 
+/**
+ * The least log cell of `m`'s finalized tables, if the cache knows it.
+ *
+ * False until `beam_live_cache_least_cell_publish` has been called since the
+ * cache was last dropped. What the number is, and what it is for, is
+ * `beam_rows_least_cell` in dp.h.
+ */
+bool beam_live_cache_least_cell(const BeamModel *m, double *least);
+
+/** Tell the cache the least cell of `m`'s tables. Kept until the next drop;
+ * does nothing if the cache cannot be made. */
+void beam_live_cache_least_cell_publish(const BeamModel *m, double least);
+
 /** Whether the cache holds the rows' homes, for the tests that assert it. */
 bool beam_live_cache_holds_homes(const BeamModel *m);
 
-/** Release every cached live set and the rows' homes. Safe on a model that
- * never built any. */
+/** Release every cached live set, the rows' homes and the least cell. Safe
+ * on a model that never built any. */
 void beam_live_cache_drop(BeamModel *m);
 
 /** What the published entries hold. Zero when there is no cache. */

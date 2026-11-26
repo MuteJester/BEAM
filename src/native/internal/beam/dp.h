@@ -258,6 +258,19 @@ BeamError jet_sweep(const BeamModel *m, uint32_t len, double q,
                           double *out_log_z);
 
 /**
+ * The least log cell any row of `m`'s finalized tables holds: the smallest
+ * value a lookup can return, whichever (depth, context, residue) it is for.
+ *
+ * `-INFINITY` as soon as one cell is dead, which is the question it exists
+ * to answer -- see `beam_live_edges_all_finite`. A cell that is not a number
+ * is passed over: it is not below anything.
+ *
+ * One pass over the stored rows -- every table of the hierarchy and the
+ * uniform row, or the two dense tables -- and nothing is allocated.
+ */
+double beam_rows_least_cell(const BeamModel *m);
+
+/**
  * Bytes `beam_row_home_install` allocates for `m`: one entry per top row,
  * per direction. 0 for a dense model, which has no rows to resolve.
  */

@@ -137,6 +137,14 @@ BeamError beam_live_acquire(const BeamModel *m, uint32_t len,
                             LiveHandle *h);
 void beam_live_release(LiveHandle *h);
 
+/**
+ * Whether no edge of `m`'s trellis is dead, on any layer of any length, so
+ * that a frontier can be listed without reading a weight. Decided from the
+ * least cell of the finalized tables, which the model's cache keeps; see
+ * dp/liveness.c for the argument.
+ */
+bool beam_live_edges_all_finite(const BeamModel *m);
+
 /** Producible lengths, longest first. Returns how many were written. */
 uint32_t beam_live_lengths_desc(const BeamModel *m, uint32_t *out);
 

@@ -4242,3 +4242,117 @@ Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
 `malloc` wrapper, which the sanitiser replaces.
 
 Previous version kept as `c_cases.preworst.txt`.
+
+# Why the C test inventory was re-recorded for a frontier's edges
+
+Re-recorded 2026-11-26. A frontier no longer builds a state's weights to
+learn which of its edges are finite. The first frontier built on a model
+finds the least cell of its finalized tables (`beam_rows_least_cell`,
+`src/native/dp/row_home.c`), the model's cache keeps it, and where that cell
+gives a finite weight every edge bit is set without a lookup
+(`beam_live_edges_all_finite`, `src/native/dp/liveness.c`).
+
+### `c_cases.txt`: 484 -> 490
+
+Six tests added in a new file, `tests/native/test_frontier_edges.c`,
+replacing nothing:
+
+- `test_a_built_model_has_no_dead_edge`
+- `test_a_dead_cell_anywhere_is_found`
+- `test_a_weight_that_overflows_is_not_trusted`
+- `test_the_least_cell_goes_with_the_cache`
+- `test_a_wrong_least_cell_is_caught`
+- `test_readers_arriving_together_agree`
+
+`diff c_cases.preedges.txt c_cases.txt` shows those six lines and no other.
+**No recorded number changed.**
+
+Why tests of their own. A frontier is the same bytes with the shortcut or
+without it, so nothing that compares an answer can tell whether the shortcut
+was taken, or whether it was right to take it. Each test puts one thing in
+front of the decision and asks what was decided, and whether the frontier
+built on that decision passes `beam_live_selfcheck`, which reads every
+weight of every reached state.
+
+No finalized model has a dead cell: a prior strength must be positive
+(`alpha = 0` is refused) and the tables are formed in logs, so a model built
+with `alpha = 5e-324` at every level still has -2984 as its least cell. The
+dead cells here are therefore made by hand, as `test_live_alias.c` makes its
+dead states.
+
+Mutated against the real build, each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| the decision is always yes | `test_a_dead_cell_anywhere_is_found`, `test_a_weight_that_overflows_is_not_trusted`, `test_the_least_cell_goes_with_the_cache`; and in `test_live_alias` the self-check, "dead states len=5 selfcheck 7: an edge bit is not the weight" |
+| the decision is always no | `test_a_built_model_has_no_dead_edge` and the other five of the new file |
+| the scan skips the backward tables | `test_a_dead_cell_anywhere_is_found`: "a dead cell at place 0 direction 1 was not found" |
+| the scan skips the lower levels | same test: "place 1 direction 0" |
+| the scan skips the top table | same test: "place 0 direction 0"; and `test_a_built_model_has_no_dead_edge`: "a lookup returned less than the least cell" |
+| the scan skips the uniform row | same test: "place 4 direction 0" |
+| the scan reads the uniform row's first cell only | same test: "place 4 direction 0" |
+| the dense scan reads the forward table only | same test: "place 5 direction 1"; and `test_the_least_cell_goes_with_the_cache` |
+| the scan reads the first cell of each stored row only | same test: "place 0 direction 0" -- see below |
+| only the forward term is tested for overflow | `test_a_weight_that_overflows_is_not_trusted`: "a backward weight that overflows was trusted" |
+| the weights are not required to be non-negative | same test: "a negative weight and a large cell was trusted" |
+| the bits set are one residue short | ten suites, the values they compare having lost a residue |
+| the cache keeps the least cell across a drop | `test_the_least_cell_goes_with_the_cache`: "the least cell survived the cache it was kept in"; and `test_a_dead_cell_anywhere_is_found` |
+
+The mutant that reads only the first cell of each stored row passed the
+first version of these tests. The cell they killed in a sparse table was the
+first of its row, so a scan of first cells found it. A packed row's cells
+are positions in a dictionary other rows share, so killing the last cell of
+a row is not enough either: the same value may be some other row's first.
+`kill_a_stored_cell` now picks a value that no row of the dictionary uses
+for residue 0, and the mutant fails.
+
+One mutant is NOT caught and is recorded as such. The shortcut is refused
+for a length the model has no slot for, where the weights would be read from
+depths the tables do not have. `beam_live_acquire` builds a frontier for
+such a length rather than trusting its callers, and no caller passes one;
+with the refusal removed all 490 tests pass.
+
+Also not established by a test: that the bound is tight. A table with a
+finite least cell and weights that keep it finite has no dead edge, which is
+the direction the frontier relies on. The converse is not claimed, and a
+model on which the decision is no is listed by its weights exactly as
+before.
+
+A checked build holds each layer listed this way to the weights
+(`BEAM_INVARIANT` in `trim_frontier`). `test_a_wrong_least_cell_is_caught`
+tells the cache that a model with dead states has none: an unchecked build
+must then fail its self-check with "an edge bit is not the weight", and a
+checked build must abort from the first layer whose weights say otherwise,
+naming the least cell and `liveness.c`.
+
+Object code, compiled with the same flags before and after: 75 of the
+library's 78 objects have identical code and read-only data. In `liveness.o`
+`trim_frontier` changed and `beam_live_edges_all_finite` is new. In
+`row_home.o` `beam_rows_least_cell` is new and `beam_row_lin_install` differs
+by the displacements to its own outlined loops and the padding between them.
+In `live_cache.o` the two functions that read and publish the least cell are
+new, and `beam_live_cache_publish` and `beam_live_cache_homes_publish` differ
+by one constant, the size of the cache's struct, 40 bytes before and 56
+after.
+
+Results: 22,386 values on nine models and 18,000 seeded samples dump to a
+file identical to the previous commit's.
+
+One timing was looked into rather than averaged away. A repeated
+`path_count()` on a 5,000-sequence amino-acid model at order 4, one thread,
+frontiers cached, runs none of the code changed here and is about 5% slower:
+1.08 to 1.12 s before, 1.12 to 1.18 s after, in six rounds of seven. The
+previous commit rebuilt with 320 bytes of padding appended to `liveness.c`
+puts `beam_model_path_count._omp_fn.0` at the address it has after this
+change and alters nothing else; it takes 1.15 to 1.22 s. The difference is
+where the loop landed in the shared object.
+
+Under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer
+`test_frontier_edges` reports nothing in a checked build or an unchecked
+one, and neither do `test_live_alias` and `test_rows_view`.
+`make checked`: 490 tests, 490 passed, no invariant reported.
+The Python suite: 1243 passed, 2 skipped.
+Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
+38 suites, 0 with races.
+
+Previous version kept as `c_cases.preedges.txt`.

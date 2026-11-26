@@ -45,6 +45,10 @@
  * a projection of the finalized tables, counted against the same bound,
  * skipped when it does not fit and released by the same drop.
  *
+ * AND THE LEAST CELL of those tables, which is what lets a frontier be listed
+ * without reading a weight (dp/liveness.c). One number, found by one pass
+ * over the stored rows the first time a frontier is built.
+ *
  * THREAD SAFETY. Entries are immutable once published, so concurrent readers
  * need no lock; only the publish is serialised, and it happens at most once
  * per length. Two threads racing on the same length both build, one publishes
@@ -59,6 +63,11 @@ struct BeamLiveCache {
     /* The rows' homes (dp/row_home.c), or NULL. Held on the same terms as a
      * live set: immutable once published, counted in `bytes`. */
     uint32_t  *home[BEAM_DIRS];
+    /* The least log cell the tables hold (dp/row_home.c), once a frontier
+     * has asked. A fact about the same tables, so it lives and dies with
+     * what else is here; one double, so there are no bytes to count. */
+    double     least_cell;
+    bool       least_known;
 };
 
 /* The cache of `mm`, made if there is none. Call with the lock held. */
@@ -208,6 +217,31 @@ bool beam_live_cache_homes_publish(const BeamModel *m,
         }
     }
     return held;
+}
+
+bool beam_live_cache_least_cell(const BeamModel *m, double *least) {
+    bool known = false;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        const BeamLiveCache *c = m->live_cache;
+        if (c && c->least_known) { *least = c->least_cell; known = true; }
+    }
+    return known;
+}
+
+void beam_live_cache_least_cell_publish(const BeamModel *m, double least) {
+    BeamModel *mm = (BeamModel *)m;      /* the cache is state a const model keeps */
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        BeamLiveCache *c = live_cache_ensure(mm);
+        /* Two readers that both scanned read the same tables and bring the
+         * same number, so whichever arrives second changes nothing. */
+        if (c && !c->least_known) { c->least_cell = least; c->least_known = true; }
+    }
 }
 
 bool beam_live_cache_holds_homes(const BeamModel *m) {

@@ -194,6 +194,39 @@ static inline uint64_t lin_n_slots(const BeamSparseRows *t) {
     return beam_sparse_n_rows(t);
 }
 
+double beam_rows_least_cell(const BeamModel *m) {
+    const uint32_t R = m->n_residues;
+    double least = INFINITY;
+    if (!m->cfg.sparse) {
+        const size_t cells = (size_t)m->max_len * m->n_ctx * R;
+        for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
+            const double *lp = m->lp[d];
+            for (size_t q = 0; q < cells; ++q)
+                if (lp[q] < least) least = lp[q];
+        }
+        return least;
+    }
+    /* Every row a lookup can resolve to is one of these: a stored row of
+     * the top table, a stored row of a lower level, or the uniform row. */
+    for (uint32_t x = 0; x < R; ++x)
+        if (m->base_row[x] < least) least = m->base_row[x];
+    for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
+        for (uint32_t level = 0; level <= m->order; ++level) {
+            const BeamSparseRows *t = lin_table(m, d, level);
+            const uint64_t n = lin_n_slots(t);
+            for (uint64_t slot = 0; slot < n; ++slot) {
+                const BeamLogRow r = beam_sparse_log_slot(t, (uint32_t)slot);
+                if (!r.present) return -INFINITY;
+                double v[BEAM_MAX_RESIDUES];
+                beam_log_row_into(&r, R, v);
+                for (uint32_t x = 0; x < R; ++x)
+                    if (v[x] < least) least = v[x];
+            }
+        }
+    }
+    return least;
+}
+
 uint64_t beam_row_lin_bytes(const BeamModel *m) {
     if (!m) return 0u;
     const uint64_t row = (uint64_t)m->n_residues * sizeof(double);

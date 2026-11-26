@@ -56,10 +56,12 @@ exceptions are listed under Changed.
   index, 37 MB on that nucleotide model, and `drop_caches()` releases it.
 - **The first analytic asked of a model is faster**, with results identical
   to the bit. It is the one that finds which states each length can reach,
-  and that list is now written in order rather than sorted: on a freshly
-  built model `path_count()` takes about a fifth less time,
-  `surprisal_range()` about a tenth less and `entropy()` 6 to 9% less.
-  Later calls reuse the list and are unchanged.
+  and it now does so without reading a table: the model's tables are checked
+  once for a cell of probability zero, which no built model has, and the
+  list is written in order rather than sorted. On a freshly built model
+  `path_count()` takes between a quarter and two fifths of the time it did,
+  `surprisal_range()` about three fifths and `entropy()` about three
+  quarters. Later calls reuse the list and are unchanged.
 - **Development only:** the C core's invariants can be checked. A statement
   the code makes about itself -- a row is addressed inside its table, a
   frontier's states ascend -- is written as `BEAM_INVARIANT` and, in a build
