@@ -54,6 +54,12 @@ exceptions are listed under Changed.
   (3.8 s against 7.4 s). On a 5,000-sequence amino-acid model at order 4,
   about 1.2 times faster on one thread. `live_cache_bytes` now includes the
   index, 37 MB on that nucleotide model, and `drop_caches()` releases it.
+- **The first analytic asked of a model is faster**, with results identical
+  to the bit. It is the one that finds which states each length can reach,
+  and that list is now written in order rather than sorted: on a freshly
+  built model `path_count()` takes about a fifth less time,
+  `surprisal_range()` about a tenth less and `entropy()` 6 to 9% less.
+  Later calls reuse the list and are unchanged.
 - **Development only:** the C core's invariants can be checked. A statement
   the code makes about itself -- a row is addressed inside its table, a
   frontier's states ascend -- is written as `BEAM_INVARIANT` and, in a build

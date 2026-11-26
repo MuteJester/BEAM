@@ -69,7 +69,9 @@ typedef enum {
     BEAM_LIVE_SELFCHECK_LIVE_ORDER  = 4,  /* `live` not strictly ascending */
     BEAM_LIVE_SELFCHECK_MASK        = 5,  /* mask and `live` disagree */
     BEAM_LIVE_SELFCHECK_SUBSET      = 6,  /* a live state was never reached */
-    BEAM_LIVE_SELFCHECK_BITS        = 7   /* an edge bit is not the weight */
+    BEAM_LIVE_SELFCHECK_BITS        = 7,  /* an edge bit is not the weight */
+    BEAM_LIVE_SELFCHECK_REACH_SET   = 8   /* a layer is not what the one
+                                             before it leads to */
 } BeamLiveCheck;
 
 BeamLiveCheck beam_live_selfcheck(const BeamModel *m, uint32_t len);
@@ -90,6 +92,7 @@ static inline const char *beam_live_check_name(BeamLiveCheck verdict) {
     case BEAM_LIVE_SELFCHECK_MASK:        return "the mask and `live` disagree";
     case BEAM_LIVE_SELFCHECK_SUBSET:      return "a live state was never reached";
     case BEAM_LIVE_SELFCHECK_BITS:        return "an edge bit is not the weight";
+    case BEAM_LIVE_SELFCHECK_REACH_SET:   return "a layer is not what the layer before it leads to";
     }
     return "not a verdict of the self-check";
 }
