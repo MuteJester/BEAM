@@ -82,8 +82,11 @@ static bool beam_model_error_is_reported(void) {
 void *__real_malloc(size_t n);
 static long g_alloc_fail_at = -1;      /* -1 = never fail */
 static long g_alloc_refused = 0;       /* how many calls it has failed */
+static bool g_alloc_counting = false;  /* sum what is asked for, when set */
+static unsigned long long g_alloc_asked = 0;
 
 void *__wrap_malloc(size_t n) {
+    if (g_alloc_counting) g_alloc_asked += n;
     if (g_alloc_fail_at >= 0) {
         if (g_alloc_fail_at == 0) { g_alloc_refused++; return NULL; }
         g_alloc_fail_at--;
@@ -2470,6 +2473,106 @@ static bool op_answer(const BeamModel *m, OpAnswer *a) {
     return beam_model_depth_occupancy(m, a->rows, a->cells) == BEAM_OK;
 }
 
+/* ── Expanding a frozen count table ──────────────────────────── */
+
+/* Sequences random enough to put hundreds of contexts at every depth. */
+static BeamModel *build_many_rows(void) {
+    enum { N = 400, LMAX = 12 };
+    static char text[N][LMAX + 1];
+    static const char *seqs[N];
+    static const char AAS[] = "ACDEFGHIKLMNPQRSTVWY";
+    BeamRng rng;
+    beam_rng_seed(&rng, 20261128u);
+    for (int i = 0; i < N; ++i) {
+        const uint32_t len = 6u + (uint32_t)(beam_rng_next(&rng) % 7u);
+        for (uint32_t j = 0; j < len; ++j)
+            text[i][j] = AAS[beam_rng_next(&rng) % 20u];
+        text[i][len] = '\0';
+        seqs[i] = text[i];
+    }
+    return build_tiny(2, LMAX, seqs, NULL, N);
+}
+
+/**
+ * A thaw allocates each partition once, at its size.
+ *
+ * A frozen table knows how many rows it holds, and one pass over its row ids
+ * says how many fall in each partition. Thawing used to ignore that: it
+ * inserted row by row into partitions that started at eight rows and doubled,
+ * copying what they held at every doubling, and then copied each once more
+ * to trim the slack. On the foundation model that was 1.3 gigabytes asked of
+ * the allocator, and copied, to build a 427 MB table, twice per load.
+ *
+ * What is asked for must be the table, its directory, and small change. And
+ * the table must be the one the row-by-row insertion builds: the same rows
+ * in the same slots, bit for bit.
+ */
+static void test_a_thaw_allocates_each_partition_once_at_its_size(void) {
+    BeamModel *m = build_many_rows();
+    ASSERT_MSG(m != NULL, "build");
+    ASSERT_MSG(m->counts_frozen, "a finished model's counts are frozen");
+    uint32_t wrong = 0;
+    uint64_t largest = 0;
+    for (int dir = 0; dir < 2; ++dir) {
+        BeamSparseRows t;
+        g_alloc_asked = 0;
+        g_alloc_counting = true;
+        const BeamError e = beam_model_thaw_count_table(m, (BeamDir)dir, &t);
+        g_alloc_counting = false;
+        const unsigned long long asked = g_alloc_asked;
+        ASSERT_MSG(e == BEAM_OK, beam_error_message());
+
+        /* The reference: every row inserted as it comes, nothing reserved. */
+        BeamSparseRows ref;
+        ASSERT_MSG(beam_sparse_init(&ref, t.n_dense_rows, t.n_parts, t.stride,
+                                    true) == BEAM_OK, "reference table");
+        BeamFrozenCursor c;
+        beam_frozen_cursor_init(&c, &m->frz[dir]);
+        double row[BEAM_MAX_RESIDUES];
+        uint32_t id = 0;
+        bool built = true;
+        while (beam_frozen_cursor_next(&c, &id, row)) {
+            double *dst = beam_sparse_row_mut(&ref, id, id / m->n_ctx, true);
+            if (!dst) { built = false; break; }
+            memcpy(dst, row, (size_t)t.stride * sizeof *row);
+        }
+
+        uint64_t table = 0;
+        bool exact = true, same = built;
+        for (uint32_t p = 0; p < t.n_parts; ++p) {
+            const uint32_t n = t.size[p];
+            if (n > largest) largest = n;
+            table += (uint64_t)n * (t.stride * sizeof(double) + sizeof(uint32_t));
+            exact = exact && t.capacity[p] == n;
+            same = same && ref.size[p] == n
+                && (n == 0u
+                    || (memcmp(t.row_ids[p], ref.row_ids[p],
+                               (size_t)n * sizeof(uint32_t)) == 0
+                        && memcmp(t.values[p], ref.values[p],
+                                  (size_t)n * t.stride * sizeof(double)) == 0));
+        }
+        same = same && memcmp(t.index, ref.index,
+                              (size_t)t.n_dense_rows * sizeof(uint32_t)) == 0;
+        const uint64_t directory = (uint64_t)t.n_dense_rows * sizeof(uint32_t);
+        if (!exact || !same || asked > table + directory + 4096u) {
+            printf("    direction %d: asked %llu bytes for a table of %llu and "
+                   "a directory of %llu; exact=%d same=%d\n", dir, asked,
+                   (unsigned long long)table, (unsigned long long)directory,
+                   exact, same);
+            wrong++;
+        }
+        beam_sparse_destroy(&ref);
+        beam_sparse_destroy(&t);
+    }
+    beam_model_destroy(m);
+    ASSERT_MSG(largest > 100u, "no partition outgrew its first allocation by "
+                               "much, so there was no growth to save and this "
+                               "proves nothing");
+    ASSERT_MSG(wrong == 0, "a thaw asked for more than the table it built, or "
+                           "built another table than row-by-row insertion");
+    PASS();
+}
+
 /**
  * The model that is read is left as it was.
  *
@@ -4199,6 +4302,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_live_frontier_invariants_hold_at_every_order);
     RUN_TEST(test_live_cache_returns_identical_answers);
     RUN_TEST(test_live_cache_is_dropped_by_every_mutation);
+    RUN_TEST(test_a_thaw_allocates_each_partition_once_at_its_size);
     RUN_TEST(test_an_operand_is_left_frozen_and_no_larger);
     RUN_TEST(test_a_frozen_operand_gives_what_a_thawed_one_gives);
     RUN_TEST(test_a_copy_is_finalized_under_its_sources_strengths);

@@ -4993,3 +4993,38 @@ Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
 skipped. The gate passes with nothing else re-recorded.
 
 Previous version kept as `c_cases.preweights.txt`.
+
+# Why the C test inventory was re-recorded for the thaw's reserved partitions
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_a_thaw_allocates_each_partition_once_at_its_size            (test_model)
+
+A model on disk holds its counts frozen, and loading it expands one count
+table per direction to smooth from. `beam_frozen_thaw` inserted the rows one
+at a time into partitions that started at eight rows and doubled, copying
+what they held at every doubling, and then copied each partition once more to
+trim the slack. The frozen form knows its rows, and its cursor walks their
+ids without decoding a value, so the thaw now counts the rows of each
+partition first and reserves it at that size. Nothing grows and the trim has
+nothing to do.
+
+The test sums what the thaw asks the allocator for, through the `malloc`
+wrapper `test_model.c` already links, and requires it to be the table, its
+directory and small change: before the change it asked for 1,155,880 bytes to
+build a table of 318,488. It also requires the table to be the one row-by-row
+insertion builds -- the same rows in the same slots, bit for bit -- which it
+is before and after. Counting only every other row, and reserving half as
+much again, each fail it.
+
+On the foundation model the two tables come out with unchanged digests, and
+thawing them takes 0.30 s each where it took 0.68 and 0.70; a load goes from
+6.4 s to 5.6 s (eight threads). `test_model`, `test_frozen_counts` and
+`test_lazy_thaw` report nothing under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer.
+
+`make test` and `make checked`: 516 tests, 516 passed. The Python suite: 1245
+passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The gate
+passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.prethaw.txt`.
