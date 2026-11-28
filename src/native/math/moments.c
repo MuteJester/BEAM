@@ -17,6 +17,9 @@ BeamError beam_model_surprisal_moments(const BeamModel *m, double q,
         return BEAM_ERANGE("%s: moment order %u exceeds the supported "
                                "maximum of %u", __func__, (unsigned)order,
                                (unsigned)BEAM_MAX_MOMENT);
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     const uint32_t NM = order + 1u;
     double bc[BEAM_MAX_MOMENT + 1][BEAM_MAX_MOMENT + 1];
@@ -131,6 +134,9 @@ BeamError beam_model_length_derivatives(const BeamModel *m, double q,
         return BEAM_ERANGE("%s: moment order %u exceeds the supported "
                                "maximum of %u", __func__, (unsigned)order,
                                (unsigned)BEAM_MAX_MOMENT);
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     const uint32_t n  = m->n_len_slots;
     const uint32_t NM = order + 1u;

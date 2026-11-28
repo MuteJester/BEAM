@@ -177,6 +177,9 @@ BeamError beam_mellin_terms(const BeamModel *m, double q, double *terms,
 BeamError beam_model_log_mellin(const BeamModel *m, double q, double *out) {
     if (!m || !out) return BEAM_ENULL(!m ? "model" : "output buffer");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     double *terms = (double *)malloc(m->n_len_slots * sizeof(double));
     if (!terms) return BEAM_EALLOC("the per-length Mellin terms");
@@ -217,6 +220,9 @@ BeamError beam_model_log_mellin_many(const BeamModel *m, const double *qs,
     if (nq > UINT32_MAX)
         return BEAM_ERANGE("%s: %zu orders in one call; the limit is %u",
                            __func__, nq, (unsigned)UINT32_MAX);
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     const uint32_t n = m->n_len_slots;
     double *terms = (double *)malloc(nq * n * sizeof(double));
@@ -256,6 +262,9 @@ BeamError beam_model_log_mellin_complex(const BeamModel *m, const double *q_re,
     if (nq > UINT32_MAX)
         return BEAM_ERANGE("%s: %zu orders in one call; the limit is %u",
                            __func__, nq, (unsigned)UINT32_MAX);
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
     for (size_t j = 0; j < nq; ++j)
         if (!isfinite(q_re[j]) || !isfinite(q_im[j]))
             return BEAM_ERANGE("%s: order %zu is %g%+gi; orders must be finite",
@@ -427,6 +436,9 @@ BeamError beam_model_log_mellin_line(const BeamModel *m, double re, double im0,
     if (nq > UINT32_MAX)
         return BEAM_ERANGE("%s: %zu orders in one call; the limit is %u",
                            __func__, nq, (unsigned)UINT32_MAX);
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     const uint32_t n = m->n_len_slots;
     const uint32_t N = (uint32_t)nq;

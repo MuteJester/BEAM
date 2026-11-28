@@ -15,6 +15,9 @@ BeamError beam_model_length_marginals(const BeamModel *m,
                                          double *var_surprisal) {
     if (!m) return BEAM_ENULL("model");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     for (uint32_t L = 0; L < m->n_len_slots; ++L) {
         if (counting)       counting[L] = 0.0;

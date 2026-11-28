@@ -4422,3 +4422,54 @@ fresh process per call, the smallest of four alternating runs:
 1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
 
 Previous version kept as `c_cases.prevlt.txt`.
+
+# Why the C test inventory was re-recorded for the homes in ten more analytics
+
+Re-recorded 2026-11-28. Two lines added, none removed or renamed:
+
+    + test_the_mellin_and_moment_analytics_resolve_the_homes               (test_rows_view)
+    + test_the_mellin_and_moment_answers_are_the_ones_read_without_them    (test_rows_view)
+
+Entropy, the Hill numbers, the path count, the surprisal range and sampling
+read rows through the homes kept in the model's cache. Ten other analytics
+that run one sweep per length over the same tables did not, and found every
+row by walking the hierarchy: `log_mellin`, `log_mellin_many`,
+`log_mellin_complex`, `log_mellin_line`, `surprisal_tilt`,
+`surprisal_moments`, `length_derivatives`, `length_marginals`,
+`surprisal_by_depth` and `accumulator_max`. Each now takes `beam_rows_view`
+where it starts, after its argument checks.
+
+The first test asks each of the ten, one at a time on a model whose cache is
+empty, and requires the homes to be in the cache afterwards; before the
+change all ten fail it. The second compares each one's answer, byte for
+byte, with the same call made under a budget that leaves the cache no room
+for the homes, which is the path every one of them took before, and asserts
+which path each run was on. The line sweep needs megabytes of scratch on any
+model, more than four times the homes of the models this file already had,
+so it is compared on two longer ones. With one analytic made to compute
+something else on the homed path the second test fails for that analytic on
+both models.
+
+Results: the gate's 58 math values and 78 numeric keys pass bit for bit with
+nothing re-recorded.
+
+Wall seconds, eight threads, fresh process per call, smallest of three
+alternating runs:
+
+                          aa order 4, 5,000 seqs    nt order 6, 2,000 seqs
+    log_mellin(0.5)          8.09 ->  8.31            1.95 -> 1.60
+    cgf_jet(0.5)             4.10 ->  3.76            0.94 -> 0.71
+    surprisal_moments       14.01 -> 13.32            2.97 -> 2.50
+    length_marginals         4.35 ->  4.03            1.01 -> 0.76
+    surprisal_by_depth      17.09 -> 16.06            5.83 -> 3.76
+    accumulator_max          1.71 ->  1.41            0.54 -> 0.32
+
+The first amino-acid line is within the spread of its own runs (8.09 to 8.72
+before, 8.31 to 8.4 after): no change there. Each call that resolves the
+homes holds them in the cache afterwards, 40 MB on the amino-acid model and
+21 MB on the nucleotide one, counted against the cache's bound as before.
+
+`make test` and `make checked`: 494 tests, 494 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
+
+Previous version kept as `c_cases.previewall.txt`.

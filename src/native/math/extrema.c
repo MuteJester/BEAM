@@ -138,6 +138,9 @@ double beam_model_accumulator_max(const BeamModel *m) {
         return 0.0;
     }
     beam_clear_error();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
     uint32_t *work = (uint32_t *)malloc((size_t)m->n_len_slots * sizeof(uint32_t));
     if (!work) { (void)BEAM_EALLOC("the per-length work list"); return 0.0; }
     const uint32_t nw = beam_live_lengths_desc(m, work);

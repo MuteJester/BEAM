@@ -14,6 +14,9 @@ BeamError beam_model_surprisal_tilt(const BeamModel *m, double q,
                                        double *out_mean, double *out_var) {
     if (!m) return BEAM_ENULL("model");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     double *terms = (double *)malloc(m->n_len_slots * sizeof(double));
     double *m1    = (double *)calloc(m->n_len_slots, sizeof(double));

@@ -195,6 +195,9 @@ BeamError beam_model_surprisal_by_depth(const BeamModel *m, double q,
                                            double *out_length_constant) {
     if (!m || !out) return BEAM_ENULL(!m ? "model" : "output buffer");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel view;
+    m = beam_rows_view(m, &view);
 
     const uint32_t n = m->n_len_slots;
     const uint32_t W = m->max_len;
