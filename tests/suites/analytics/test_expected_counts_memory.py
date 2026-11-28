@@ -1,23 +1,19 @@
 """What `expected_counts` holds, and what it says about it.
 
-This analytic was the largest unbudgeted allocation left in the library. Six
-hash maps accumulate one row per `(depth, context)` the trellis reaches, and on
+This analytic was the largest unbudgeted allocation left in the library. Hash
+maps accumulated one row per `(depth, context)` the trellis reaches, and on
 the published foundation model they measured 896 MB against an 806 MB model,
 peaking at 1,566 MB while the answer was copied out of them. No budget saw any
 of it and no returned value mentioned it, so the only way to discover the
 figure was to watch the machine.
 
-It could not be bounded the way every other sweep here is. `positional_
-marginals` multiplies `(L + 1) * n_states` and refuses before it starts; the
-accumulators have no such expression, because their size is a property of the
-ANSWER -- which cells the model actually uses -- and the only shape-derived
-bound is the dense table, 148 million cells at order 4. A guard built on that
-would refuse every call.
-
-So the size is measured instead, charged as it is taken, and reported as
-``working_set_bytes``. What is pinned here is that the figure is real: it moves
-with the work, it covers the answer it came back with, and it does not move
-when the budget does.
+The maps are gone: under the hierarchical prior the rows of the answer follow
+from the model's shape, so the answer is laid out before the sweep starts and
+the sweep adds straight into it. What the call holds is the answer and the
+backward values of one length, charged before anything is allocated and
+reported as ``working_set_bytes``. What is pinned here is that the figure is
+real: it moves with the work, it covers the answer it came back with, and it
+does not move when the budget does.
 
 The refusal itself is pinned in `test_memory_budget.py`, where
 ``expected_counts`` now sits alongside every other heavy entry point.

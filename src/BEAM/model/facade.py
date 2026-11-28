@@ -2289,11 +2289,9 @@ class BeamModel:
         count tables. The finalized C-anchored wide table is repacked
         nearest-first for cache reasons; these are counts, so they are not.
 
-        ``working_set_bytes`` is the most scratch the C sweep held at once,
-        MEASURED rather than estimated, and it is reported because it cannot
-        be predicted: the accumulators are keyed on the ``(depth, context)``
-        pairs the trellis actually reaches, so their size is a property of the
-        answer, not of the model's shape. On the published foundation model it
+        ``working_set_bytes`` is the most scratch the C sweep held at once:
+        the answer itself, which is laid out before the sweep starts, plus the
+        backward values of one length. On the published foundation model it
         is over a gigabyte -- larger than the model. It is charged against
         :func:`BEAM.set_memory_budget`, so a call that would exceed the budget
         raises :class:`BudgetExceeded` instead of taking the machine down.

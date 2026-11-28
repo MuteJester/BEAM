@@ -1266,14 +1266,13 @@ typedef struct {
     /**
      * The most scratch the call held at once, in bytes, this struct included.
      *
-     * Reported because it cannot be predicted. The accumulators are keyed on
-     * the `(depth, context)` pairs the trellis actually reaches, so their size
-     * is a property of the answer rather than of the model's shape, and the
-     * only bound derivable in advance is the dense table -- 148 million cells
-     * at order 4, which is what the sparse accumulator exists to avoid. On the
-     * published foundation model this figure is over a gigabyte, larger than
-     * the model. A caller sizing a job around this analytic needs the
-     * measurement, and there is nowhere else to get it.
+     * It is the answer plus one backward field: the two blocks are laid out
+     * before the sweep starts, one row per `(depth, context)` the trellis
+     * can form below the longest length swept, and the sweep adds straight
+     * into them. The whole figure is charged against the memory budget
+     * before anything is allocated. On the published foundation model it is
+     * over a gigabyte, larger than the model, so a caller sizing a job around
+     * this analytic needs the number, and this is where to read it.
      */
     uint64_t working_set_bytes;
 } BeamExpectedCounts;

@@ -4716,3 +4716,84 @@ The Python suite: 1245 passed, 2 skipped. `make test` and `make checked`:
 extension is byte-identical to the previous commit's.
 
 Previous version kept as `pytest_cases.preprofile.txt`.
+
+# Why the C test inventory was re-recorded for the expected counts' layout
+
+Re-recorded 2026-11-28. Three lines added, one removed, two renamed:
+
+    + test_every_cell_is_the_sum_the_serial_sweep_makes                (test_expected_counts_cells)
+    + test_the_answer_does_not_depend_on_the_thread_count              (test_expected_counts_cells)
+    + test_a_row_no_mass_reaches_is_left_out                           (test_expected_counts_cells)
+    - test_the_doubling_paths_refuse_too                               (test_expected_counts_budget)
+    + test_the_call_holds_the_answer_and_one_field_and_nothing_else    (test_expected_counts_budget)
+    ~ test_the_accumulators_refuse_and_say_it_was_the_budget
+        -> test_the_answer_is_refused_and_says_it_was_the_budget       (test_expected_counts_budget)
+    ~ test_the_sweep_and_the_accumulators_share_one_budget
+        -> test_the_sweep_and_the_answer_share_one_budget              (test_expected_counts_budget)
+
+`beam_model_expected_counts` added every edge's posterior into two hash maps
+keyed by table row, serially, with two probes per edge, and copied the maps
+out sorted at the end. The maps existed because the rows of the answer were
+taken to be a property of the corpus. Under the hierarchical prior they are a
+property of the model's shape -- `R^min(depth, order)` rows per depth, which
+`test_expected_counts_budget.c` had already written down as `reachable_rows`
+-- so the two blocks are now allocated at that size before the sweep starts
+and the sweep adds straight into them. A context's place among its depth's
+rows is its real digits read in base `R`.
+
+Within one length every cell an edge settles receives exactly one edge, so a
+layer's edges can be added in any order and the layer is swept in parallel,
+by the state's low digits, so that a thread owns every row it writes. The
+lengths are still taken in ascending order and the sink is still summed
+serially over states, so every cell receives the terms it always did in the
+order it always did.
+
+That is what the new suite holds it to. Its reference is the old serial
+sweep written into a table the shape of the model's own, addressing every
+cell through `beam_row` and `beam_ctx_backward_counts_from_state`; the
+library's answer has to be the reference's row for row and bit for bit, over
+both alphabets, for one length below, at and above the order and for the
+pooled answer. All three tests pass on the code before the change, which is
+what shows the reference to be the old function. A row that no mass reaches
+(every edge through it underflows to zero) was never created by the maps and
+is left out of the new blocks; the third test builds a model where some of
+the rows the trellis can form are like that, and requires that there be some.
+
+The removed test pinned that a map's doubling was charged; nothing doubles
+now. What replaces it is stronger: the call holds its answer and the
+backward field of one length and nothing else, to the byte, a budget of
+exactly that admits the call and one byte less refuses it. Before the change
+the same call held 2,134,004 bytes against 1,446,000. Making the figure
+exact exposed one allocation that had never been charged, the backward
+field's table of layer pointers (104 bytes here), which the slack in the
+maps' figure had been covering; `beam_fb_alloc` charges it now.
+
+Seven deliberate breakages each fail a test: the backward context packed
+nearest-first; the forward row ignoring the state's oldest residue; rows of
+zeros kept; lengths taken in descending order; the sink summed in descending
+state order; the answer not charged; the pointer table not charged.
+
+Digests of both blocks, the pooled answer unless a length is given, are
+unchanged on every model tried, here and on a 24-core AVX-512 machine with
+an older compiler and libm (ig05; gcc 11.5, glibc 2.34). Wall seconds and
+peak resident memory added by the call, eight threads here:
+
+                                       seconds          peak added      held by the C call
+    foundation (994 MB)             122.8 -> 12.4    2,012 -> 1,800 MB   2,017 -> 1,229 MB
+    aa order 4, 5,000 seqs          117.3 -> 12.2    2,012 -> 1,800 MB   2,017 -> 1,229 MB
+    aa order 4, one length (15)       5.5 ->  1.0      993 ->   863 MB     997 ->   611 MB
+    nt order 6, 2,000 seqs           13.9 ->  3.9      153 ->   122 MB     156 ->    96 MB
+    foundation, ig05, 24 threads     75.8 ->  5.6    2,006 -> 1,793 MB
+
+What is left of the peak is the Python side's copy of the answer while the C
+blocks are handed over.
+
+Both suites report nothing under AddressSanitizer, UndefinedBehaviorSanitizer
+and LeakSanitizer with the invariants on, and the race detector reports
+nothing over the 39 suites it runs.
+
+`make test` and `make checked`: 507 tests, 507 passed, here and on ig05. The
+Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
+skipped. The gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.preexpected.txt`.

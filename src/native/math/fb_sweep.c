@@ -155,7 +155,11 @@ BeamError beam_fb_alloc(const BeamModel *m, uint32_t len, BeamFBWork *k,
      * 6.6 GB on a nucleotide model at the alphabet's ceiling order -- so the
      * bound is a real one at the top of the range rather than a formality.
      */
+    /* The table of layer pointers is a hundred bytes and is charged with the
+     * rest, because the figure a caller is told has to cover every allocation
+     * and `test_expected_counts_accounting.c` checks that it does. */
     const uint64_t need = ((uint64_t)len + 1u) * S * sizeof(double)
+                        + ((uint64_t)len + 1u) * sizeof(double *)
                         + (uint64_t)S * (R + 3u) * sizeof(double);
     if (!beam_account_take(pool, need)) {
         const char *nu, *bu;
