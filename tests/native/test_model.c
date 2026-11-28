@@ -2493,6 +2493,28 @@ static BeamModel *build_many_rows(void) {
     return build_tiny(2, LMAX, seqs, NULL, N);
 }
 
+/* The same kind of corpus under clone sizes: weights that repeat, as counts
+ * do, and some that are not whole numbers. */
+static BeamModel *build_many_rows_weighted(void) {
+    enum { N = 400, LMAX = 12 };
+    static char text[N][LMAX + 1];
+    static const char *seqs[N];
+    static double w[N];
+    static const char AAS[] = "ACDEFGHIKLMNPQRSTVWY";
+    BeamRng rng;
+    beam_rng_seed(&rng, 20261129u);
+    for (int i = 0; i < N; ++i) {
+        const uint32_t len = 6u + (uint32_t)(beam_rng_next(&rng) % 7u);
+        for (uint32_t j = 0; j < len; ++j)
+            text[i][j] = AAS[beam_rng_next(&rng) % 20u];
+        text[i][len] = '\0';
+        seqs[i] = text[i];
+        const uint32_t r = (uint32_t)(beam_rng_next(&rng) % 16u);
+        w[i] = r < 9u ? 1.0 : r < 12u ? 2.0 : r < 14u ? 7.0 : r == 14u ? 2.5 : 131.0;
+    }
+    return build_tiny(2, LMAX, seqs, w, N);
+}
+
 /**
  * A thaw allocates each partition once, at its size.
  *
@@ -2570,6 +2592,62 @@ static void test_a_thaw_allocates_each_partition_once_at_its_size(void) {
                                "proves nothing");
     ASSERT_MSG(wrong == 0, "a thaw asked for more than the table it built, or "
                            "built another table than row-by-row insertion");
+    PASS();
+}
+
+/**
+ * The strengths do not depend on how a row's term of the evidence is taken.
+ *
+ * The fit evaluates the evidence about ninety times per level, and a row's
+ * term in it depends on the row only through its total. The totals repeat --
+ * most rows of a repertoire hold one, two or three observations -- so the
+ * term is computed once per distinct total and read back for each row. That
+ * must change nothing: the same function of the same numbers, added in the
+ * same order. One model is built each way, with whole and with fractional
+ * weights, and the strengths, the partition functions and every finalized
+ * row have to be the same bytes.
+ */
+static void test_the_strengths_do_not_depend_on_sharing_a_rows_term(void) {
+    uint32_t wrong = 0;
+    for (int weighted = 0; weighted < 2; ++weighted) {
+        BeamModel *built[2] = { NULL, NULL };
+        for (int share = 0; share < 2; ++share) {
+            beam_finalize_share_row_terms(share == 1);
+            built[share] = weighted ? build_many_rows_weighted()
+                                    : build_many_rows();
+        }
+        beam_finalize_share_row_terms(true);
+        ASSERT_MSG(built[0] && built[1], "build");
+        const BeamModel *a = built[0], *b = built[1];
+        ASSERT_MSG(a->cfg.alpha_auto, "the strengths were not fitted, so this "
+                                      "proves nothing");
+        const uint32_t nres = a->n_residues;
+        if (memcmp(a->cfg.alpha, b->cfg.alpha, sizeof a->cfg.alpha) != 0
+            || memcmp(&a->cfg.alpha_length, &b->cfg.alpha_length, sizeof(double)) != 0
+            || memcmp(a->log_z, b->log_z, a->n_len_slots * sizeof(double)) != 0
+            || memcmp(a->log_pi, b->log_pi, a->n_len_slots * sizeof(double)) != 0) {
+            printf("    %s weights: strengths per row", weighted ? "fractional" : "whole");
+            for (uint32_t k = 0; k <= a->order; ++k) printf(" %.17g", a->cfg.alpha[k]);
+            printf(", shared");
+            for (uint32_t k = 0; k <= b->order; ++k) printf(" %.17g", b->cfg.alpha[k]);
+            printf("\n");
+            wrong++;
+        }
+        for (int dir = 0; dir < 2; ++dir)
+            for (uint32_t d = 0; d < a->max_len; ++d)
+                for (uint32_t c = 0; c < a->n_ctx; ++c) {
+                    const BeamLogRow ra = beam_lp_row(a, (BeamDir)dir, d, c);
+                    const BeamLogRow rb = beam_lp_row(b, (BeamDir)dir, d, c);
+                    double va[BEAM_MAX_RESIDUES], vb[BEAM_MAX_RESIDUES];
+                    beam_log_row_into(&ra, nres, va);
+                    beam_log_row_into(&rb, nres, vb);
+                    if (memcmp(va, vb, (size_t)nres * sizeof(double)) != 0) wrong++;
+                }
+        beam_model_destroy(built[0]);
+        beam_model_destroy(built[1]);
+    }
+    ASSERT_MSG(wrong == 0, "a strength or a finalized row changed with how a "
+                           "row's term of the evidence was computed");
     PASS();
 }
 
@@ -4362,6 +4440,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_live_cache_returns_identical_answers);
     RUN_TEST(test_live_cache_is_dropped_by_every_mutation);
     RUN_TEST(test_a_thaw_allocates_each_partition_once_at_its_size);
+    RUN_TEST(test_the_strengths_do_not_depend_on_sharing_a_rows_term);
     RUN_TEST(test_finalized_tables_do_not_depend_on_the_thread_count);
     RUN_TEST(test_an_operand_is_left_frozen_and_no_larger);
     RUN_TEST(test_a_frozen_operand_gives_what_a_thawed_one_gives);

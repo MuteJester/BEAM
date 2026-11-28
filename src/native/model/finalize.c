@@ -480,11 +480,81 @@ typedef struct {
     double   *cell_n;         /* [n_cells] a positive count             */
     double   *cell_m;         /* [n_cells] its parent's probability     */
     uint64_t  n_rows, n_cells, cap_rows, cap_cells;
+    /* The distinct row totals, and which of them each row has. See
+     * `evidence_index_totals`. NULL until indexed, or if that ran out of
+     * memory, and then every row's term is computed where it is needed. */
+    double   *total;          /* [n_totals] in order of first appearance */
+    uint32_t *row_total;      /* [n_rows]  index into `total`            */
+    uint32_t  n_totals;
 } Evidence;
 
 static void evidence_free(Evidence *e) {
     free(e->row_n); free(e->cell_n); free(e->cell_m);
+    free(e->total); free(e->row_total);
     memset(e, 0, sizeof *e);
+}
+
+/**
+ * Find the distinct row totals, once the rows are all in.
+ *
+ * A row's term of the evidence, `lnG(a) - lnG(n + a)`, depends on the row
+ * only through its total `n`, and the totals repeat: a donor's top level is
+ * 280 thousand rows over 1,700 different totals, most of them 1, 2 or 3. The
+ * strength is fitted by evaluating the evidence about ninety times, and each
+ * evaluation computed the term again for every row.
+ *
+ * With this index an evaluation computes it once per distinct total and reads
+ * it back for each row. What a row adds is the same double it added before --
+ * the same function of the same two numbers -- and the rows are still summed
+ * in their own order, so the evidence, the strength fitted to it and every
+ * table after it are unchanged to the bit.
+ *
+ * Totals are matched by their bytes. Open addressing; an optimisation only,
+ * so running out of memory leaves the index absent and nothing else changed.
+ */
+static bool g_share_row_terms = true;
+void beam_finalize_share_row_terms(bool share) { g_share_row_terms = share; }
+
+static void evidence_index_totals(Evidence *e) {
+    free(e->total); free(e->row_total);
+    e->total = NULL; e->row_total = NULL; e->n_totals = 0;
+    if (!g_share_row_terms) return;
+    if (e->n_rows < 2u || e->n_rows > UINT32_MAX / 4u) return;
+
+    size_t slots = 1u;
+    while (slots < (size_t)e->n_rows * 2u) slots <<= 1;
+    uint32_t *ht = (uint32_t *)malloc(slots * sizeof *ht);
+    uint32_t *of = (uint32_t *)malloc((size_t)e->n_rows * sizeof *of);
+    double *total = (double *)malloc((size_t)e->n_rows * sizeof *total);
+    if (!ht || !of || !total) { free(ht); free(of); free(total); return; }
+    memset(ht, 0xFF, slots * sizeof *ht);
+
+    uint32_t n = 0;
+    for (uint64_t i = 0; i < e->n_rows; ++i) {
+        uint64_t bits;
+        memcpy(&bits, &e->row_n[i], sizeof bits);
+        bits ^= bits >> 33; bits *= 0xff51afd7ed558ccdULL; bits ^= bits >> 33;
+        size_t j = (size_t)bits & (slots - 1u);
+        for (;;) {
+            const uint32_t held = ht[j];
+            if (held == UINT32_MAX) {
+                total[n] = e->row_n[i];
+                ht[j] = n;
+                of[i] = n++;
+                break;
+            }
+            if (memcmp(&total[held], &e->row_n[i], sizeof(double)) == 0) {
+                of[i] = held;
+                break;
+            }
+            j = (j + 1u) & (slots - 1u);
+        }
+    }
+    free(ht);
+    double *fit = (double *)realloc(total, (size_t)n * sizeof *total);
+    e->total = fit ? fit : total;
+    e->row_total = of;
+    e->n_totals = n;
 }
 
 /* One observed row: its counts and, as logs, its parent's prediction. */
@@ -527,6 +597,18 @@ static double evidence_at(const Evidence *e, double a) {
     const uint64_t n_chunks = n_rc + n_cc;
     double *part = (double *)calloc(n_chunks ? n_chunks : 1u, sizeof(double));
     if (!part) return NAN;
+
+    /* Each distinct total's term, once. Without the index, or without the
+     * memory for this, a row's term is computed in the loop as it was. */
+    double *term = e->row_total
+        ? (double *)malloc((size_t)e->n_totals * sizeof *term) : NULL;
+    if (term) {
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(static) num_threads(beam_threads())
+#endif
+        for (int64_t u = 0; u < (int64_t)e->n_totals; ++u)
+            term[u] = ln_gamma_diff(a, e->total[u]);
+    }
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) num_threads(beam_threads())
 #endif
@@ -536,8 +618,11 @@ static double evidence_at(const Evidence *e, double a) {
             const uint64_t lo = (uint64_t)c * EVIDENCE_CHUNK;
             const uint64_t hi = lo + EVIDENCE_CHUNK < e->n_rows ? lo + EVIDENCE_CHUNK
                                                                 : e->n_rows;
-            for (uint64_t i = lo; i < hi; ++i)
-                s -= ln_gamma_diff(a, e->row_n[i]);
+            if (term)
+                for (uint64_t i = lo; i < hi; ++i) s -= term[e->row_total[i]];
+            else
+                for (uint64_t i = lo; i < hi; ++i)
+                    s -= ln_gamma_diff(a, e->row_n[i]);
         } else {
             const uint64_t lo = ((uint64_t)c - n_rc) * EVIDENCE_CHUNK;
             const uint64_t hi = lo + EVIDENCE_CHUNK < e->n_cells ? lo + EVIDENCE_CHUNK
@@ -550,6 +635,7 @@ static double evidence_at(const Evidence *e, double a) {
     double total = 0.0;
     for (uint64_t c = 0; c < n_chunks; ++c) total += part[c];
     free(part);
+    free(term);
     return total;
 }
 
@@ -687,7 +773,10 @@ static BeamError estimate_prior(BeamModel *st) {
                 err = BEAM_FAIL(BEAM_ERR_EMPTY_INPUT, "finalize: level %u of the "
                                 "prior has no observed row to fit a strength "
                                 "to", (unsigned)k);
-            if (err == BEAM_OK) st->cfg.alpha[k] = evidence_argmax(&e);
+            if (err == BEAM_OK) {
+                evidence_index_totals(&e);
+                st->cfg.alpha[k] = evidence_argmax(&e);
+            }
             evidence_free(&e);
             if (err != BEAM_OK) return err;
         }

@@ -5078,3 +5078,52 @@ Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
 skipped. The gate passes with nothing else re-recorded.
 
 Previous version kept as `c_cases.preblend.txt`.
+
+# Why the C test inventory was re-recorded for the evidence's shared row terms
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_the_strengths_do_not_depend_on_sharing_a_rows_term          (test_model)
+
+Building a model fits each level's prior strength by maximising the evidence,
+which is evaluated about ninety times per level: a grid of sixty-one
+strengths and a golden section inside the best cell. On real repertoires that
+fit is 43% of a single-threaded build at 23 thousand sequences and 66% at 293
+thousand.
+
+The evidence is a term per observed row and a term per positive cell. A row's
+term, `lnG(a) - lnG(n + a)`, depends on the row only through its total `n`,
+and the totals repeat: the top level of the first repertoire is 66,757 rows
+over 530 distinct totals, of the second 283,848 rows over 1,680. Each
+evaluation computed the term again for every row. It now computes it once
+per distinct total and reads it back for each row
+(`evidence_index_totals`). What a row adds is the same double it added
+before -- the same function of the same two numbers -- and the rows are
+summed in the same order and the same chunks, so the evidence, the strength
+fitted to it and every table after it are unchanged to the bit. The cells'
+terms are left alone: their arguments are different for nearly every cell.
+
+On the two repertoires the five strengths, the partition functions and a
+digest of every finalized row are unchanged at one thread and at eight.
+Finalize, best of three, seconds:
+
+                               one thread        eight threads
+    23,164 sequences          3.49 -> 3.08       1.26 -> 1.21
+    293,183 sequences        10.20 -> 8.92       3.20 -> 2.96
+
+The test builds one corpus each way, through a switch that exists for it
+(`beam_finalize_share_row_terms`), with whole and with fractional weights,
+and requires the strengths, the partition functions and every finalized row
+to be the same bytes. No C test saw this before: indexing a row to the wrong
+total passed all 517, and only one Python test
+(`test_the_estimated_strengths_maximise_the_evidence`) failed. The new test
+fails on that and on a term computed for the wrong total.
+
+`test_model` reports nothing under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer.
+
+`make test` and `make checked`: 518 tests, 518 passed. The Python suite: 1245
+passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The gate
+passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.preterms.txt`.

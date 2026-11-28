@@ -82,4 +82,13 @@ void beam_free_counts(BeamModel *m);
 /** Release the finalized log-probability tables, dense or sparse. */
 void beam_free_tables(BeamModel *m);
 
+/**
+ * Whether the prior-strength fit computes a row's term of the evidence once
+ * per distinct row total (the default) or once per row. The two give the
+ * same strengths to the bit; this exists so that a test can build one model
+ * each way and require exactly that. Process-wide and not synchronised:
+ * for tests only.
+ */
+void beam_finalize_share_row_terms(bool share);
+
 #endif /* BEAM_INTERNAL_MODEL_BUILD_H */
