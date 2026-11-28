@@ -317,6 +317,156 @@ static void test_dropping_an_aliased_cache_frees_each_list_once(void) {
     PASS();
 }
 
+/* ── One copy of a list that several layers have in common ───── */
+
+/* A membership mask's size in bytes: one bit per state, in 64-bit words, and
+ * one word of padding. Restated here because it is private to the frontier's
+ * source file. */
+#define MASK_BYTES(S) (((((size_t)(S)) + 63u) / 64u + 1u) * sizeof(uint64_t))
+
+/** Whether layers `i - 1` and `i` hold the same list, by content. */
+static bool same_list(const uint32_t *a, uint32_t na, const uint32_t *b,
+                      uint32_t nb) {
+    if (!a || !b) return a == b && na == nb;
+    return na == nb && memcmp(a, b, (size_t)na * sizeof(uint32_t)) == 0;
+}
+
+/**
+ * Past the order, every layer of a real model is the layer before it.
+ *
+ * A state holds the last `order` residues, so once `order` residues have been
+ * read every layer reaches the same `R^order` states, and with every edge
+ * finite every one of them has the same edge bits and the same membership
+ * mask. Those were stored again for each layer of each length: on a model
+ * with 160,000 such states, 1.3 MB a layer and 400 MB for the lengths of one
+ * model. A layer whose list is the list before it must point at that list.
+ */
+static void test_layers_with_the_same_lists_share_one_copy(void) {
+    BeamModel *m = build(true);
+    ASSERT_MSG(m != NULL, "model did not build");
+    const size_t mask_bytes = MASK_BYTES(m->n_states);
+    uint32_t shared_reached = 0, shared_bits = 0, shared_mask = 0, unshared = 0;
+    for (uint32_t len = ORDER + 3u; len <= MAX_LEN; ++len) {
+        LiveHandle h;
+        if (beam_live_acquire(m, len, &h) != BEAM_OK) {
+            beam_model_destroy(m);
+            ASSERT_MSG(false, "a frontier would not build");
+        }
+        const BeamLive *L = h.L;
+        for (uint32_t i = 1; i <= len; ++i) {
+            const bool same_r = same_list(L->reached[i], L->n_reached[i],
+                                          L->reached[i - 1], L->n_reached[i - 1]);
+            const bool same_b = i < len && L->edge_bits[i] && L->edge_bits[i - 1]
+                && same_list(L->edge_bits[i], L->n_reached[i],
+                             L->edge_bits[i - 1], L->n_reached[i - 1]);
+            const bool same_m = memcmp(L->mask[i], L->mask[i - 1], mask_bytes) == 0;
+            if (same_r) shared_reached += L->reached[i] == L->reached[i - 1];
+            if (same_b) shared_bits += L->edge_bits[i] == L->edge_bits[i - 1];
+            if (same_m) shared_mask += L->mask[i] == L->mask[i - 1];
+            if ((same_r && L->reached[i] != L->reached[i - 1])
+                || (same_b && L->edge_bits[i] != L->edge_bits[i - 1])
+                || (same_m && L->mask[i] != L->mask[i - 1]))
+                unshared++;
+            /* Layers up to the order grow by a factor of R each: never equal. */
+            if (i <= ORDER && same_r) unshared += 1000u;
+        }
+        beam_live_release(&h);
+    }
+    beam_model_destroy(m);
+    if (unshared)
+        printf("    %u equal lists held twice (shared: %u reached, %u edge "
+               "bits, %u masks)\n", unshared, shared_reached, shared_bits,
+               shared_mask);
+    ASSERT_MSG(unshared == 0u, "two layers hold the same list in two copies");
+    ASSERT_MSG(shared_reached > 0u && shared_bits > 0u && shared_mask > 0u,
+               "nothing was shared: the model was meant to have equal layers");
+    PASS();
+}
+
+/**
+ * A list is shared exactly when it is the same list.
+ *
+ * On the model with dead states one layer's edge bits and mask differ from
+ * its neighbours', and the layer after it reaches fewer states. Two layers
+ * that point at one list must have the same count; two that do not must
+ * differ somewhere. Sharing decided by anything but the contents -- the
+ * depth, the count alone -- fails here.
+ */
+static void test_a_list_is_shared_exactly_when_it_is_the_same_list(void) {
+    BeamModel *m = build_with_dead_states();
+    ASSERT_MSG(m != NULL, "model did not build");
+    const size_t mask_bytes = MASK_BYTES(m->n_states);
+    uint32_t wrong = 0, distinct_bits = 0;
+    for (uint32_t len = DEAD_DEPTH + 2u; len <= MAX_LEN; ++len) {
+        LiveHandle h;
+        if (beam_live_acquire(m, len, &h) != BEAM_OK) continue;
+        const BeamLive *L = h.L;
+        for (uint32_t i = 1; i <= len; ++i) {
+            const bool same_r = same_list(L->reached[i], L->n_reached[i],
+                                          L->reached[i - 1], L->n_reached[i - 1]);
+            if ((L->reached[i] == L->reached[i - 1]) != same_r) wrong++;
+            if (i < len && L->edge_bits[i] && L->edge_bits[i - 1]) {
+                const bool same_b = same_list(L->edge_bits[i], L->n_reached[i],
+                                              L->edge_bits[i - 1], L->n_reached[i - 1]);
+                if ((L->edge_bits[i] == L->edge_bits[i - 1]) != same_b) wrong++;
+                if (!same_b && i > ORDER) distinct_bits++;
+            }
+            const bool same_m = memcmp(L->mask[i], L->mask[i - 1], mask_bytes) == 0;
+            if ((L->mask[i] == L->mask[i - 1]) != same_m) wrong++;
+            if (L->live[i] != L->reached[i] && L->live[i] && L->live[i - 1]) {
+                const bool same_l = same_list(L->live[i], L->n_live[i],
+                                              L->live[i - 1], L->n_live[i - 1]);
+                if ((L->live[i] == L->live[i - 1]) != same_l) wrong++;
+            }
+        }
+        beam_live_release(&h);
+    }
+    beam_model_destroy(m);
+    ASSERT_MSG(wrong == 0u, "a list was shared that differs, or kept twice "
+                            "though it is the same");
+    ASSERT_MSG(distinct_bits > 0u, "the dead layer was meant to differ from "
+                                   "its neighbours past the order");
+    PASS();
+}
+
+/**
+ * The cache charges itself for a shared list once.
+ *
+ * What it reports must be what the lists it owns occupy: for each kind, a
+ * layer's bytes are counted only when the layer does not point at the layer
+ * before it.
+ */
+static void test_the_byte_count_counts_a_shared_list_once(void) {
+    BeamModel *m = build(true);
+    ASSERT_MSG(m != NULL, "model did not build");
+    const uint64_t mask_bytes = MASK_BYTES(m->n_states);
+    uint64_t every_layer = 0, owned = 0;
+    for (uint32_t len = 1; len <= MAX_LEN; ++len) {
+        LiveHandle h;
+        if (beam_live_acquire(m, len, &h) != BEAM_OK) continue;
+        const BeamLive *L = h.L;
+        for (uint32_t i = 0; i <= L->len; ++i) {
+            const uint64_t list = (uint64_t)L->n_reached[i] * sizeof(uint32_t);
+            every_layer += mask_bytes + list + (L->edge_bits[i] ? list : 0u);
+            if (i == 0 || L->mask[i] != L->mask[i - 1]) owned += mask_bytes;
+            if (i == 0 || L->reached[i] != L->reached[i - 1]) owned += list;
+            if (L->edge_bits[i] && (i == 0 || L->edge_bits[i] != L->edge_bits[i - 1]))
+                owned += list;
+        }
+        beam_live_release(&h);
+    }
+    const uint64_t reported = beam_live_cache_bytes(m);
+    beam_model_destroy(m);
+    /* The fixed part of each entry (the struct and its pointer arrays) is in
+     * `reported` and in neither sum, and is small beside the lists. */
+    ASSERT_MSG(reported >= owned, "the cache reports less than its lists occupy");
+    ASSERT_MSG(reported - owned < every_layer - owned,
+               "the cache still charges for lists it shares");
+    ASSERT_MSG(owned * 2u < every_layer,
+               "less than half was shared: the model was meant to share more");
+    PASS();
+}
+
 int main(int argc, char **argv) {
     beam_test_init(argc, argv);
     printf("\nlive/reached aliasing\n");
@@ -324,6 +474,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_the_alias_is_taken_exactly_when_the_lists_agree);
     RUN_TEST(test_the_byte_count_drops_by_the_aliased_lists);
     RUN_TEST(test_the_selfcheck_passes_on_an_aliased_cache);
+    RUN_TEST(test_layers_with_the_same_lists_share_one_copy);
+    RUN_TEST(test_a_list_is_shared_exactly_when_it_is_the_same_list);
+    RUN_TEST(test_the_byte_count_counts_a_shared_list_once);
     RUN_TEST(test_dropping_an_aliased_cache_frees_each_list_once);
 
     return beam_test_finish();

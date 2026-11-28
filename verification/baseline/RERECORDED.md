@@ -4473,3 +4473,68 @@ homes holds them in the cache afterwards, 40 MB on the amino-acid model and
 1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
 
 Previous version kept as `c_cases.previewall.txt`.
+
+# Why the C test inventory was re-recorded for the frontier's shared layers
+
+Re-recorded 2026-11-28. Three lines added, none removed or renamed:
+
+    + test_layers_with_the_same_lists_share_one_copy              (test_live_alias)
+    + test_a_list_is_shared_exactly_when_it_is_the_same_list      (test_live_alias)
+    + test_the_byte_count_counts_a_shared_list_once               (test_live_alias)
+
+A frontier keeps, for each layer of a length, the states reached, their edge
+bits and a membership mask. A state holds the last `order` residues, so
+from layer `order` on every layer reaches the same states, and where no
+edge is dead -- every model under the hierarchical prior -- carries the same
+bits and the same mask. Each layer of each length held its own copy. The
+cache for one model's lengths was 402.6 MB on an amino-acid model at order 4
+and 213.9 MB on a nucleotide model at order 6, whatever the model's own
+size: 13 MB and 994 MB amino-acid models held the same 402.6 MB.
+
+`live_share_equal_layers` (dp/liveness.c) runs once a frontier is complete
+and, for each of the four kinds of list, points a layer at the layer before
+it when the two have the same contents. The decision is made by comparing
+the lists, so nothing about the model has to hold for it to be right, and a
+layer that differs keeps its own. `beam_live_free` and `live_bytes` treat
+"is the pointer before it" as "not mine", the way they already treat
+`live[i] == reached[i]`. Readers only read through these pointers.
+
+Bytes the cache holds after a path count over every length:
+
+    aa order 4,  5,000 sequences      402.6 MB ->  73.3 MB
+    aa order 4,  foundation           402.6 MB ->  73.3 MB
+    nt order 6,  2,000 sequences      213.9 MB ->  31.8 MB
+
+Peak resident memory a call adds in a fresh process, eight threads:
+
+                          aa order 4, 5,000 seqs    nt order 6, 2,000 seqs
+    path_count()              431 ->  255 MB           217 ->  70 MB
+    entropy()                 688 ->  358 MB           235 ->  94 MB
+    hill_number(2)            662 ->  333 MB
+    surprisal_range()         654 ->  344 MB
+    log_mellin(0.5)           455 ->  253 MB
+    spectrum(bins=1024)      1699 -> 1370 MB
+    sample(5000)              514 ->  519 MB           199 -> 199 MB
+
+Times are unchanged: each of the ten calls timed is within 1% of itself
+before, in three alternating runs, except the two sub-second path counts
+(0.31 against 0.33 s and 0.11 against 0.10 s). No number moves: the gate's
+math values and numeric keys pass bit for bit with nothing re-recorded.
+
+The first test fails before the change with eighteen equal lists held twice
+on its model. The second runs on the model with dead states, where one
+layer's bits and mask differ from its neighbours' and the next layer
+reaches fewer states, and requires a pointer to be shared exactly when the
+contents agree; with the edge bits shared on their count alone it fails, and
+so does the existing self-check ("an edge bit is not the weight"). The third
+recomputes what the lists the cache owns occupy and requires the reported
+bytes to stop charging for the shared ones. With a shared list freed by
+every layer that points at it, AddressSanitizer reports the double free in
+`beam_live_free`; as committed, `test_live_alias` and `test_rows_view`
+report nothing under AddressSanitizer, UndefinedBehaviorSanitizer and
+LeakSanitizer.
+
+`make test` and `make checked`: 497 tests, 497 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
+
+Previous version kept as `c_cases.preshare.txt`.
