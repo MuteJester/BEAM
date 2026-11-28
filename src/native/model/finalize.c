@@ -240,6 +240,15 @@ static void blend_top(const BeamModel *m, const HierScratch *h, uint32_t c,
         lp[x] = prior_cell_log(counts[x], a, log_a, par[x], log_z);
 }
 
+/* One observed top row waiting to be blended: where its counts are, where
+ * its logs go, its total and its counts-packed context. */
+typedef struct {
+    const double *counts;
+    double       *lp;
+    double        tot;
+    uint32_t      c;
+} TopBlend;
+
 static BeamError finalize_sparse_hier(BeamModel *st, BeamDir dir,
                                       const BeamSparseRows *cnt) {
     const uint32_t R = st->n_residues;
@@ -261,6 +270,22 @@ static BeamError finalize_sparse_hier(BeamModel *st, BeamDir dir,
     err = hier_scratch_alloc(&h, st);
     if (err != BEAM_OK) { free(rows); return err; }
 
+    /* One depth's rows to blend, sized for the fullest depth. */
+    uint32_t widest = 0;
+    for (uint32_t a = 0; a < n_rows; ) {
+        const uint32_t d = rows[a] / st->n_ctx;
+        uint32_t b = a;
+        while (b < n_rows && rows[b] / st->n_ctx == d) ++b;
+        if (b - a > widest) widest = b - a;
+        a = b;
+    }
+    TopBlend *todo = (TopBlend *)malloc((widest ? widest : 1u) * sizeof *todo);
+    if (!todo) {
+        hier_scratch_free(&h, st->order);
+        free(rows);
+        return BEAM_EALLOC("a depth's rows to blend");
+    }
+
     for (uint32_t a = 0; a < n_rows && err == BEAM_OK; ) {
         const uint32_t d = rows[a] / st->n_ctx;
         uint32_t b = a;
@@ -275,6 +300,17 @@ static BeamError finalize_sparse_hier(BeamModel *st, BeamDir dir,
         }
         hier_solve(&h, st, st->order);
         err = hier_emit_lower(&h, st, dir, d);
+        /*
+         * The rows' places first, serially and in destination order, because
+         * a slot is the next free one and the order rows are created in IS
+         * the table's layout. Then the cells, every row at once: a row is
+         * blended from its own counts and its parent, which the solve above
+         * has finished, into its own place, so the rows of a depth share
+         * nothing but things they only read. The table was reserved at its
+         * final size before the first depth, so no place moves while another
+         * row is being written.
+         */
+        uint32_t n_todo = 0;
         for (uint32_t i = a; i < b && err == BEAM_OK; ++i) {
             uint32_t c;
             const double *counts = top_counts(st, dir, cnt, rows[i], &c);
@@ -283,10 +319,19 @@ static BeamError finalize_sparse_hier(BeamModel *st, BeamDir dir,
             if (!(tot > 0.0)) continue;
             double *lp = beam_sparse_row_mut(&st->sp_lp[dir], rows[i], 0u, true);
             if (!lp) { err = BEAM_EALLOC("a sparse probability row"); break; }
-            blend_top(st, &h, c, counts, tot, lp);
+            todo[n_todo++] = (TopBlend){ counts, lp, tot, c };
+        }
+        if (err == BEAM_OK) {
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(static) num_threads(beam_threads())
+#endif
+            for (int64_t j = 0; j < (int64_t)n_todo; ++j)
+                blend_top(st, &h, todo[j].c, todo[j].counts, todo[j].tot,
+                          todo[j].lp);
         }
         a = b;
     }
+    free(todo);
     hier_scratch_free(&h, st->order);
     free(rows);
     if (err != BEAM_OK) return err;

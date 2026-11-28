@@ -2574,6 +2574,65 @@ static void test_a_thaw_allocates_each_partition_once_at_its_size(void) {
 }
 
 /**
+ * A finalized table does not depend on how many threads built it.
+ *
+ * Smoothing blends every observed row with its parent, and the rows of one
+ * depth are blended at once. Each row is its own arithmetic, so the team
+ * cannot change a bit of it -- but the rows are written into slots handed
+ * out beforehand, and a row written to another's slot, or blended against
+ * another depth's parents, is exactly what this would show. Every row of
+ * every depth is read back, in both directions, with the strengths and the
+ * partition functions that were computed from them.
+ */
+static void test_finalized_tables_do_not_depend_on_the_thread_count(void) {
+    const int before = beam_model_threads();
+    static const int TEAMS[3] = { 1, 4, 7 };
+    BeamModel *built[3] = { NULL, NULL, NULL };
+    for (int t = 0; t < 3; ++t) {
+        beam_model_set_threads(TEAMS[t]);
+        built[t] = build_many_rows();
+    }
+    beam_model_set_threads(before);
+    ASSERT_MSG(built[0] && built[1] && built[2], "build");
+
+    const BeamModel *ref = built[0];
+    const uint32_t nres = ref->n_residues;
+    uint32_t wrong = 0, rows = 0, present = 0;
+    for (int t = 1; t < 3; ++t) {
+        const BeamModel *m = built[t];
+        if (memcmp(ref->cfg.alpha, m->cfg.alpha, sizeof ref->cfg.alpha) != 0
+            || memcmp(ref->log_z, m->log_z, ref->n_len_slots * sizeof(double)) != 0
+            || memcmp(ref->log_pi, m->log_pi, ref->n_len_slots * sizeof(double)) != 0)
+            wrong++;
+        for (int dir = 0; dir < 2; ++dir)
+            for (uint32_t d = 0; d < ref->max_len; ++d)
+                for (uint32_t c = 0; c < ref->n_ctx; ++c) {
+                    const BeamLogRow a = beam_lp_row(ref, (BeamDir)dir, d, c);
+                    const BeamLogRow b = beam_lp_row(m, (BeamDir)dir, d, c);
+                    double va[BEAM_MAX_RESIDUES], vb[BEAM_MAX_RESIDUES];
+                    beam_log_row_into(&a, nres, va);
+                    beam_log_row_into(&b, nres, vb);
+                    rows++;
+                    if (a.present != b.present
+                        || memcmp(va, vb, (size_t)nres * sizeof(double)) != 0)
+                        wrong++;
+                }
+    }
+    /* Observed rows, which are the ones that are blended. */
+    uint64_t occ_rows[2 * 12], occ_cells[2 * 12];
+    if (ref->max_len <= 12u
+        && beam_model_depth_occupancy(ref, occ_rows, occ_cells) == BEAM_OK)
+        for (uint32_t k = 0; k < 2u * ref->max_len; ++k)
+            present += (uint32_t)occ_rows[k];
+    for (int t = 0; t < 3; ++t) beam_model_destroy(built[t]);
+    ASSERT_MSG(rows > 0u && present > 2000u,
+               "too few observed rows were compared to mean anything");
+    ASSERT_MSG(wrong == 0, "a finalized row, a strength or a partition "
+                           "function changed with the thread count");
+    PASS();
+}
+
+/**
  * The model that is read is left as it was.
  *
  * `add`, `subtract` and `posterior` take the other model as `const`, and
@@ -4303,6 +4362,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_live_cache_returns_identical_answers);
     RUN_TEST(test_live_cache_is_dropped_by_every_mutation);
     RUN_TEST(test_a_thaw_allocates_each_partition_once_at_its_size);
+    RUN_TEST(test_finalized_tables_do_not_depend_on_the_thread_count);
     RUN_TEST(test_an_operand_is_left_frozen_and_no_larger);
     RUN_TEST(test_a_frozen_operand_gives_what_a_thawed_one_gives);
     RUN_TEST(test_a_copy_is_finalized_under_its_sources_strengths);

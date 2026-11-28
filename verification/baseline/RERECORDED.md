@@ -5028,3 +5028,53 @@ passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The gate
 passes with nothing else re-recorded.
 
 Previous version kept as `c_cases.prethaw.txt`.
+
+# Why the C test inventory was re-recorded for the blend of a depth's rows
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_finalized_tables_do_not_depend_on_the_thread_count          (test_model)
+
+Smoothing a direction (`finalize_sparse_hier`) goes depth by depth: it sums
+the depth's observed rows into the lower levels, solves those bottom-up, and
+then blends every observed top row with its parent, a logarithm and an
+exponential per positive cell. On the foundation model that last loop is 2.6
+million rows per direction and was the largest single-threaded piece of a
+load.
+
+The rows of a depth are now blended at once. Their places are still handed
+out serially and in destination order, because a slot is the next free one
+and that order is the table's layout; the table is reserved at its final size
+before the first depth, so no place moves afterwards. Each row is then
+written from its own counts and its parent, which the solve has finished,
+into its own place. Nothing about a row's arithmetic changed and no row
+depends on another.
+
+A digest of every row of both finalized tables, read back through
+`beam_lp_row`, with every `log_z` and `log_pi`, is unchanged on the
+foundation model and on the two small ones, at three, eight and twenty-four
+threads, here and on ig05 -- and is the same number on both machines.
+
+The new test builds one model at one, four and seven threads and requires
+every row of every depth in both directions, the strengths and the partition
+functions to be the same bytes. It passes before the change; it is there for
+what a parallel loop adds, a row written to another's place. Having one
+thread write its rows to the next row's place fails it. A mistake that is
+the same on every team cannot show in such a test and does not need to:
+blending each row from its neighbour's counts fails 21 of the existing tests
+that hold finalized cells to their definition.
+
+Loading the foundation model, seconds, with the thaw change of the previous
+section: 5.6 -> 5.0 here at eight threads; on ig05 5.6 -> 4.1 at eight
+threads and 5.3 -> 3.7 at twenty-four for the two changes together.
+
+`test_model`, `test_lazy_thaw` and `test_interning` report nothing under
+AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer, and the race
+detector reports nothing over the suites it runs, every one of which
+finalizes a model.
+
+`make test` and `make checked`: 517 tests, 517 passed, here and on ig05. The
+Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
+skipped. The gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.preblend.txt`.
