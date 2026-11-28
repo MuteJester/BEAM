@@ -62,6 +62,20 @@ const char *beam_config_invalid_reason(const BeamModelConfig *c,
 /** `beam_config_invalid_reason` with the sentence discarded. */
 bool beam_config_valid(const BeamModelConfig *c);
 
+/**
+ * `beam_model_add` and then `beam_model_finalize`: what a caller that adds
+ * wants next, as one step.
+ *
+ * WHEN `m` HOLDS NOTHING and is configured as `o` is, the sum is a copy of
+ * `o`, and the prior strengths `o` estimated are the estimates for exactly
+ * these counts. The finalize then runs under them instead of deriving them
+ * again -- which is what loading a saved model does, and for the same
+ * reason: the same numbers, at a sixth of the time. The auto flags are left
+ * as they were, so a later change to the counts is estimated as it would
+ * have been. In every other case this is the two calls, unchanged.
+ */
+BeamError beam_model_add_finalized(BeamModel *m, const BeamModel *o);
+
 /** Release the count tables, dense or sparse. */
 void beam_free_counts(BeamModel *m);
 

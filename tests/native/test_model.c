@@ -2551,6 +2551,127 @@ static void test_a_frozen_operand_gives_what_a_thawed_one_gives(void) {
     PASS();
 }
 
+/* ── A copy: an empty model that another is added into ───────── */
+
+static BeamModel *blank_like(const BeamModel *o) {
+    BeamModelConfig cfg = o->cfg;
+    if (cfg.alpha_auto)
+        for (uint32_t k = 0; k <= BEAM_MAX_ORDER; ++k) cfg.alpha[k] = 1.0;
+    if (cfg.alpha_length_auto) cfg.alpha_length = 1.0;
+    return beam_model_new(&cfg);
+}
+
+/**
+ * A copy is finalized under the strengths its source estimated.
+ *
+ * Adding a finished model into an empty one configured the same gives a
+ * model with exactly the source's counts, so the strengths the source
+ * estimated are the estimates for it too -- and estimating them is most of a
+ * finalize. The copy must carry the source's strengths rather than derive
+ * its own. Shown by making the two differ: the source's strengths are
+ * overwritten after its finalize, which no real model's are, and the copy
+ * must come out with the overwritten values, still flagged as estimated.
+ */
+static void test_a_copy_is_finalized_under_its_sources_strengths(void) {
+    BeamModel *src = build_tiny(3, 9, OP_A, OP_WA, 6);
+    ASSERT_MSG(src != NULL, "build");
+    ASSERT_MSG(src->cfg.alpha_auto && src->cfg.alpha_length_auto,
+               "the default is to estimate both");
+    BeamModel *copy = blank_like(src);
+    ASSERT_MSG(copy != NULL, "blank");
+    src->cfg.alpha[1] *= 1.5;
+    src->cfg.alpha_length *= 0.75;
+    ASSERT_MSG(beam_model_add_finalized(copy, src) == BEAM_OK, "copy");
+    bool same = copy->cfg.alpha_length == src->cfg.alpha_length;
+    for (uint32_t k = 0; k <= src->order; ++k)
+        same = same && copy->cfg.alpha[k] == src->cfg.alpha[k];
+    const bool flags = copy->cfg.alpha_auto && copy->cfg.alpha_length_auto;
+    const bool done = copy->finalized && src->counts_frozen;
+    beam_model_destroy(copy);
+    beam_model_destroy(src);
+    ASSERT_MSG(same, "the copy derived strengths of its own");
+    ASSERT_MSG(flags, "the copy lost the flags that say they are estimated");
+    ASSERT_MSG(done, "the copy is not finalized, or the source was thawed");
+    PASS();
+}
+
+/**
+ * And is, bitwise, the model the two separate calls build.
+ *
+ * `add` then `finalize` re-derives the strengths from the same counts and
+ * arrives at the same ones, so every number of the copy must be the number
+ * that route gives -- and the number the source itself has.
+ */
+static void test_a_copy_is_the_model_add_then_finalize_builds(void) {
+    BeamModel *src = build_tiny(3, 9, OP_A, OP_WA, 6);
+    ASSERT_MSG(src != NULL, "build");
+    BeamModel *fast = blank_like(src), *slow = blank_like(src);
+    ASSERT_MSG(fast && slow, "blank");
+    ASSERT_MSG(beam_model_add_finalized(fast, src) == BEAM_OK, "one step");
+    ASSERT_MSG(beam_model_add(slow, src) == BEAM_OK
+               && beam_model_finalize(slow) == BEAM_OK, "two steps");
+    OpAnswer a_src, a_fast, a_slow;
+    ASSERT_MSG(op_answer(src, &a_src) && op_answer(fast, &a_fast)
+               && op_answer(slow, &a_slow), "answers");
+    const bool as_slow = memcmp(&a_fast, &a_slow, sizeof a_fast) == 0;
+    const bool as_src  = memcmp(&a_fast, &a_src, sizeof a_fast) == 0;
+    beam_model_destroy(fast); beam_model_destroy(slow); beam_model_destroy(src);
+    ASSERT_MSG(as_slow, "the copy is not the model add then finalize builds");
+    ASSERT_MSG(as_src, "the copy is not its source");
+    PASS();
+}
+
+/**
+ * Only a copy takes them. Everything else estimates as it did.
+ *
+ * The source's strengths are the estimates for the SOURCE's counts. A target
+ * that already holds something, one given its own strengths, or a source
+ * whose strengths were given rather than estimated, is not a copy in the
+ * sense that matters, and must come out exactly as the two calls leave it.
+ */
+static void test_only_a_copy_takes_its_sources_strengths(void) {
+    uint32_t wrong = 0;
+    for (int which = 0; which < 3; ++which) {
+        BeamModel *src = build_tiny(3, 9, OP_A, OP_WA, 6);
+        ASSERT_MSG(src != NULL, "build");
+        BeamModel *one = NULL, *two = NULL;
+        if (which == 0) {                     /* the target holds something */
+            one = build_tiny(3, 9, OP_B, OP_WB, 4);
+            two = build_tiny(3, 9, OP_B, OP_WB, 4);
+        } else if (which == 1) {              /* the target has its own */
+            BeamModelConfig cfg = src->cfg;
+            cfg.alpha_auto = false; cfg.alpha_length_auto = false;
+            for (uint32_t k = 0; k <= BEAM_MAX_ORDER; ++k) cfg.alpha[k] = 2.0 + k;
+            cfg.alpha_length = 3.0;
+            one = beam_model_new(&cfg); two = beam_model_new(&cfg);
+        } else {                              /* the source's were given */
+            const double given[4] = {0.5, 4.0, 9.0, 30.0};
+            ASSERT_MSG(beam_model_set_prior(src, given, 4u, 2.5) == BEAM_OK,
+                       "explicit strengths on the source");
+            BeamModelConfig cfg = src->cfg;
+            cfg.alpha_auto = true; cfg.alpha_length_auto = true;
+            one = beam_model_new(&cfg); two = beam_model_new(&cfg);
+        }
+        ASSERT_MSG(one && two, "targets");
+        OpAnswer a1, a2;
+        const bool ok = beam_model_add_finalized(one, src) == BEAM_OK
+            && beam_model_add(two, src) == BEAM_OK
+            && beam_model_finalize(two) == BEAM_OK
+            && op_answer(one, &a1) && op_answer(two, &a2);
+        if (!ok || memcmp(&a1, &a2, sizeof a1) != 0
+            || one->cfg.alpha_auto != two->cfg.alpha_auto
+            || one->cfg.alpha_length_auto != two->cfg.alpha_length_auto) {
+            printf("    case %d: ok=%d, alpha[1] %a vs %a [%s]\n", which,
+                   (int)ok, a1.alpha[1], a2.alpha[1],
+                   ok ? "" : beam_error_message());
+            wrong++;
+        }
+        beam_model_destroy(one); beam_model_destroy(two); beam_model_destroy(src);
+    }
+    ASSERT_MSG(wrong == 0u, "a model that is not a copy took, or lost, strengths");
+    PASS();
+}
+
 static void test_live_cache_is_dropped_by_every_mutation(void) {
     static const char *A_SEQ[] = { "CASSLF", "CASSQF", "CASLAF" };
     static const char *B_SEQ[] = { "CTTGWF", "CASSLF" };
@@ -4080,6 +4201,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_live_cache_is_dropped_by_every_mutation);
     RUN_TEST(test_an_operand_is_left_frozen_and_no_larger);
     RUN_TEST(test_a_frozen_operand_gives_what_a_thawed_one_gives);
+    RUN_TEST(test_a_copy_is_finalized_under_its_sources_strengths);
+    RUN_TEST(test_a_copy_is_the_model_add_then_finalize_builds);
+    RUN_TEST(test_only_a_copy_takes_its_sources_strengths);
     RUN_TEST(test_live_cache_respects_the_memory_bound);
     RUN_TEST(test_hill_numbers);
 

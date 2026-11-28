@@ -183,3 +183,61 @@ BeamError beam_model_add(BeamModel *m, const BeamModel *o) {
     m->finalized = false;
     return BEAM_OK;
 }
+
+/**
+ * Whether `m` holds nothing at all: no sequence was ever observed into it and
+ * nothing was ever added or blended in. The length histogram answers for the
+ * count tables, because everything that puts a count in a table -- an
+ * observation, an add, a posterior -- puts its length in the histogram too.
+ */
+static bool model_is_blank(const BeamModel *m) {
+    if (m->n_observed != 0u || m->n_skipped != 0u || m->total_weight != 0.0)
+        return false;
+    for (uint32_t L = 0; L < m->n_len_slots; ++L)
+        if (m->cnt_length[L] != 0.0) return false;
+    return true;
+}
+
+BeamError beam_model_add_finalized(BeamModel *m, const BeamModel *o) {
+    /*
+     * Decided BEFORE the add, while `m` can still be seen to be empty.
+     *
+     * The strengths `o` holds are the estimates for `o`'s counts only if `o`
+     * is finalized and estimated them itself, and they are the estimates for
+     * `m` only if `m` is about to hold those counts and nothing else, in a
+     * model of the same shape that would itself have estimated. Each of the
+     * two kinds of strength -- the levels', the length prior's -- is carried
+     * on its own flag pair, since either may be given while the other is
+     * estimated.
+     */
+    const bool copy = m && o && m != o && o->finalized && !o->compacted
+        && !m->compacted && model_is_blank(m)
+        && m->cfg.alphabet == o->cfg.alphabet && m->order == o->order
+        && m->max_len == o->max_len;
+    const bool carry_levels = copy && m->cfg.alpha_auto && o->cfg.alpha_auto;
+    const bool carry_length = copy && m->cfg.alpha_length_auto
+                           && o->cfg.alpha_length_auto;
+
+    const BeamError e = beam_model_add(m, o);
+    if (e != BEAM_OK) return e;
+    if (!carry_levels && !carry_length) return beam_model_finalize(m);
+
+    /* As a load does it (io/model_file.c): finalize under the strengths, and
+     * put the flags back so that a later change to the counts is estimated
+     * as it would have been. */
+    const bool auto_levels = m->cfg.alpha_auto;
+    const bool auto_length = m->cfg.alpha_length_auto;
+    if (carry_levels) {
+        for (uint32_t k = 0; k <= BEAM_MAX_ORDER; ++k)
+            m->cfg.alpha[k] = o->cfg.alpha[k];
+        m->cfg.alpha_auto = false;
+    }
+    if (carry_length) {
+        m->cfg.alpha_length = o->cfg.alpha_length;
+        m->cfg.alpha_length_auto = false;
+    }
+    const BeamError fe = beam_model_finalize(m);
+    m->cfg.alpha_auto = auto_levels;
+    m->cfg.alpha_length_auto = auto_length;
+    return fe;
+}

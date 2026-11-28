@@ -4580,3 +4580,58 @@ frozen row dropped all three fail.
 gate passes with nothing else re-recorded.
 
 Previous version kept as `c_cases.prewalk.txt`.
+
+# Why the C test inventory was re-recorded for the copy's carried strengths
+
+Re-recorded 2026-11-28. Three lines added, none removed or renamed:
+
+    + test_a_copy_is_finalized_under_its_sources_strengths     (test_model)
+    + test_a_copy_is_the_model_add_then_finalize_builds        (test_model)
+    + test_only_a_copy_takes_its_sources_strengths             (test_model)
+
+`copy()` adds its source into an empty model of the same configuration and
+finalizes it. The finalize estimated the prior strengths again, from counts
+that are exactly the source's and for which the source already holds the
+estimates; on the foundation model that estimation is 38 of the copy's 45
+seconds. `beam_model_add_finalized` (model/algebra.c) is the add and the
+finalize as one step, and when the target holds nothing and both models
+estimate, it finalizes under the source's strengths and puts the auto flags
+back -- as `beam_model_load` has done since 2026-09-30 for a file written by
+a finalized model, and for the same reason. The Python `add` binding calls
+it, so `copy()`, and `tempered()`, `merged()`, `with_prior()` and
+`without()` through it, need no change of their own.
+
+Wall seconds and the digest of the result (configuration and strengths,
+3,300 scores, every length's partition function, the length distribution,
+the counters), before and after:
+
+                              copy()             tempered(2.0)       digests
+    foundation (994 MB)       45.2 ->  6.8 s     44.8 -> 7.8 s       unchanged
+    aa order 4, 5,000 seqs     0.8 ->  0.3 s      1.2 -> 0.7 s       unchanged
+    nt order 6, 2,000 seqs     0.8 ->  0.2 s      1.0 -> 0.3 s       unchanged
+
+In each case the copy's digest is also the source's.
+
+ONE THING THIS CAN CHANGE, and only across machines. A model loaded from a
+file carries the strengths estimated where the file was written. The old
+copy re-estimated them on the machine at hand, which gives the same doubles
+on the same libm and may differ in the last digits on another; the copy now
+has the source's strengths exactly. On the foundation model, written on
+another machine, the two agree anyway (the digests above).
+
+The first test overwrites the source's strengths after its finalize, which
+no real model's are, and requires the copy to come out with the overwritten
+values and still flagged as estimated; with the function written as the
+plain two calls it fails ("the copy derived strengths of its own"). The
+second requires the copy to be, bitwise, the model the two separate calls
+build, and its source. The third takes the three cases that are not copies
+-- a target that already holds something, a target given its own strengths,
+a source whose strengths were given -- and requires each to come out as the
+two calls leave it; it fails when the emptiness test is dropped and when a
+given strength is carried as if it were an estimate.
+
+`make test` and `make checked`: 502 tests, 502 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The
+gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.precopy.txt`.
