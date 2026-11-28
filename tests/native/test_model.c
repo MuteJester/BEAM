@@ -398,6 +398,70 @@ static void test_log_z_splits_across_its_layers(void) {
     PASS();
 }
 
+/*
+ * The same answer whichever way the counts are held.
+ *
+ * Frozen counts name their rows in one of two ways: a list of row ids when
+ * few rows are occupied, a bitmap of the dense table otherwise. The models
+ * above are three sequences and take the list. A production model takes the
+ * bitmap, and its depth occupancy is read by walking that bitmap -- which
+ * nothing here had ever done. So build a model dense enough to take it, ask
+ * the frozen counts, thaw them, and ask again: the thawed table is read by a
+ * different loop, and the two must agree at every depth in both directions.
+ */
+static void test_depth_occupancy_reads_a_bitmap_as_it_reads_thawed_counts(void) {
+    enum { N = 120, W = 12 };
+    static char buf[N][W + 1];
+    const char *s[N];
+    double w[N];
+    const char aa[] = "ACDEFGHIKLMNPQRSTVWY";
+    uint32_t x = 12345u;
+    for (uint32_t i = 0; i < N; ++i) {
+        x = x * 1664525u + 1013904223u;
+        const uint32_t len = 4u + (x >> 16) % (W - 3u);
+        for (uint32_t j = 0; j < len; ++j) {
+            x = x * 1664525u + 1013904223u;
+            buf[i][j] = aa[(x >> 16) % 20u];
+        }
+        buf[i][len] = '\0';
+        s[i] = buf[i]; w[i] = 1.0 + (double)(i % 3u);
+    }
+    BeamModelConfig c;
+    beam_model_config_default(&c);
+    c.max_length = W; c.order = 2u; c.sparse = true;
+    BeamModel *m = beam_model_new(&c);
+    ASSERT_MSG(m != NULL, "model did not build");
+    ASSERT_MSG(beam_model_observe(m, s, w, N) == BEAM_OK, "observe");
+    ASSERT_MSG(beam_model_finalize(m) == BEAM_OK, "finalize");
+
+    ASSERT_MSG(m->counts_frozen, "finalize leaves the counts frozen");
+    for (uint32_t d = 0; d < 2u; ++d) {
+        const BeamFrozenCounts *f = beam_model_frozen_table(m, (BeamDir)d);
+        ASSERT_MSG(f && f->row_id == NULL && f->present != NULL,
+                   "this model was meant to be dense enough for the bitmap");
+        ASSERT_MSG(f->n_rows > 64u,
+                   "and to span more than one word of it");
+    }
+
+    uint64_t fr[2u * W], fc[2u * W], tr[2u * W], tc[2u * W];
+    ASSERT_MSG(beam_model_depth_occupancy(m, fr, fc) == BEAM_OK,
+               "depth occupancy from frozen counts");
+    ASSERT_MSG(beam_model_thaw_counts(m) == BEAM_OK, "thaw");
+    ASSERT_MSG(!m->counts_frozen, "the counts are thawed");
+    ASSERT_MSG(beam_model_depth_occupancy(m, tr, tc) == BEAM_OK,
+               "depth occupancy from thawed counts");
+
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < 2u * W; ++i) {
+        ASSERT_MSG(fr[i] == tr[i], "rows per depth differ between the forms");
+        ASSERT_MSG(fc[i] == tc[i], "cells per depth differ between the forms");
+        total += fc[i];
+    }
+    ASSERT_MSG(total > 0, "the model observed something");
+    beam_model_destroy(m);
+    PASS();
+}
+
 static void test_depth_occupancy_sums_to_the_nonzero_cells(void) {
     const int before = fail_count;
     check_depth_occupancy(true);
@@ -3835,6 +3899,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_provenance_is_recorded_and_aggregated);
     RUN_TEST(test_log_z_splits_across_its_layers);
     RUN_TEST(test_depth_occupancy_sums_to_the_nonzero_cells);
+    RUN_TEST(test_depth_occupancy_reads_a_bitmap_as_it_reads_thawed_counts);
     RUN_TEST(test_a_compacted_model_cannot_report_depth_occupancy);
     RUN_TEST(test_single_anchor_weights_are_accepted);
     RUN_TEST(test_either_storage_layout_is_a_valid_configuration);

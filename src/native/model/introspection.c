@@ -230,8 +230,15 @@ BeamError beam_model_depth_occupancy(const BeamModel *m,
          */
         if (m->counts_frozen) {
             const BeamFrozenCounts *f = beam_model_frozen_table(m, d);
-            for (uint32_t k = 0; k < f->n_rows; ++k) {
-                const uint32_t row = beam_frozen_row_id(f, k);
+            /* Walked, not indexed: `beam_frozen_row_id` finds row k of a
+             * bitmap by counting set bits from the first word, so asking it
+             * for every k in turn is quadratic in the table -- 96 seconds on
+             * a model with 2.4 million rows a direction, for a loop the
+             * cursor does in one pass. */
+            BeamFrozenCursor cur;
+            beam_frozen_cursor_init(&cur, f);
+            uint32_t row = 0;
+            for (uint32_t k = 0; beam_frozen_cursor_next(&cur, &row, NULL); ++k) {
                 const uint32_t depth = row / nc;
                 if (depth >= W) continue;
                 const uint32_t live = (uint32_t)__builtin_popcount(

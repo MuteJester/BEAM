@@ -4356,3 +4356,30 @@ Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
 38 suites, 0 with races.
 
 Previous version kept as `c_cases.preedges.txt`.
+
+# Why the C test inventory was re-recorded for the depth census's walk
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_depth_occupancy_reads_a_bitmap_as_it_reads_thawed_counts   (test_model)
+
+`beam_model_depth_occupancy` read frozen counts by asking
+`beam_frozen_row_id(f, k)` for every row `k` in turn. On a table that names
+its rows with a bitmap that function counts set bits from the first word, so
+the loop was quadratic in the table: `metadata()` on a model with 2.4 million
+rows a direction took 95.9 s, and 0.00 s with `lengths=False`. It now walks
+the table once with the cursor and takes 0.03 s. The dictionary it returns
+is the same: a hash over the whole of it is unchanged on that model.
+
+The two existing tests of this function build three-sequence models, whose
+frozen counts take the list of row ids, so the bitmap had never been read
+by a test. The new one builds a model dense enough to take the bitmap,
+checks that it did, and compares the census from the frozen counts with the
+census after thawing, which a different loop computes. It passes before the
+change and after it. With the walk made to read the next row's mask it
+fails ("cells per depth differ between the forms").
+
+`make test` and `make checked`: 491 tests, 491 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
+
+Previous version kept as `c_cases.preoccupancy.txt`.
