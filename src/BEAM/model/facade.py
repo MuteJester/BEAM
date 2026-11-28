@@ -839,6 +839,13 @@ class BeamModel:
         analytics that sweep every length build once and share: 37 MB on a
         nucleotide model at order 6 and ``max_length=100``.
 
+        And the per-length moments of the tilts asked about most recently,
+        a few kilobytes each, which the surprisal summaries start from: once
+        one of :meth:`surprisal_stats`, :meth:`surprisal_distribution`,
+        :meth:`surprisal_pdf`, :meth:`surprisal_cdf`, :meth:`length_marginals`
+        or :meth:`cgf_jet` has run at a tilt, the others at that tilt do not
+        sweep the model again.
+
         Zero before the first analytic, and after :meth:`drop_caches`.
         """
         return int(_c.live_cache_bytes(self._g))

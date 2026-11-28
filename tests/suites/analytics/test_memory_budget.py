@@ -299,6 +299,12 @@ def test_a_refusal_can_be_repeated_without_growing(
     call = _refusing_calls(model)[name]
     if budget is None:
         budget = _moment_sweep_bytes(model) - 1
+    # The model is shared with the tests above, which have run these calls
+    # under the shipped budget, and a model remembers the per-length moments
+    # of a tilt it has swept: asked again it answers from them without a
+    # sweep, so there is nothing for the budget to refuse. A refusal needs a
+    # model that has not been here before.
+    model.drop_caches()
     BEAM.set_memory_budget(budget)
 
     first = None

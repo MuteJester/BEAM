@@ -57,36 +57,19 @@ BeamError beam_model_surprisal_moments(const BeamModel *m, double q,
     uint32_t nw = 0;
     for (uint32_t L = m->n_len_slots; L-- > 1; )
         if (terms[L] != -INFINITY) work[nw++] = L;
-    /* Concurrent sweeps DIVIDE the budget rather than multiplying it. A
-     * concurrency of 0 means one sweep does not fit at all, which jet_sweep
-     * refuses with the better message, so run one and report that. */
-    const uint32_t conc = beam_budget_concurrency(
-        beam_jet_sweep_bytes(m->n_states, m->n_residues, NM), nw ? nw : 1u);
-    if (nw && conc == 0u) {
-        const uint32_t at = work[0];
-        const uint64_t need = beam_jet_sweep_bytes(m->n_states,
-                                                   m->n_residues, NM);
-        free(mom); free(acc); free(terms); free(jets); free(work);
-        return beam_budget_refuse("a moment sweep", at, need);
+    /* Remembered on the model, so the cumulants, the per-length moments and
+     * a second call at this tilt do not sweep again: `beam_length_jets`. */
+    double *lz = (double *)calloc(m->n_len_slots, sizeof(double));
+    const BeamError swept = !lz
+        ? BEAM_EALLOC("the per-length jets")
+        : beam_length_jets(m, q, order, work, nw, "a moment sweep",
+                           "surprisal_moments: a per-length jet sweep failed",
+                           jets, lz);
+    free(lz); free(work);
+    if (swept != BEAM_OK) {
+        free(jets); free(mom); free(acc); free(terms);
+        return swept;
     }
-
-    BeamWorst failed = BEAM_OK;
-#ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
-            num_threads((int)conc)
-#endif
-    for (int64_t k = 0; k < (int64_t)nw; ++k) {
-        double lz = 0.0;
-        const BeamError je = jet_sweep(m, work[k], q, order,
-                                      jets + (size_t)work[k] * NM, &lz);
-        if (je != BEAM_OK) failed = beam_worst_of(failed, je);
-    }
-    if (failed != BEAM_OK) {
-        free(jets); free(work); free(mom); free(acc); free(terms);
-        return BEAM_FAIL(beam_worst_error(failed),
-                        "surprisal_moments: a per-length jet sweep failed");
-    }
-    free(work);
 
     for (uint32_t L = 1; L < m->n_len_slots; ++L) {
         if (terms[L] == -INFINITY) continue;
@@ -167,36 +150,18 @@ BeamError beam_model_length_derivatives(const BeamModel *m, double q,
     uint32_t nw = 0;
     for (uint32_t L = n; L-- > 1; ) if (terms[L] != -INFINITY) work[nw++] = L;
 
-    /* Concurrent sweeps DIVIDE the budget rather than multiplying it. A
-     * concurrency of 0 means one sweep does not fit at all, which jet_sweep
-     * refuses with the better message, so run one and report that. */
-    const uint32_t conc = beam_budget_concurrency(
-        beam_jet_sweep_bytes(m->n_states, m->n_residues, NM), nw ? nw : 1u);
-    if (nw && conc == 0u) {
-        const uint32_t at = work[0];
-        const uint64_t need = beam_jet_sweep_bytes(m->n_states,
-                                                   m->n_residues, NM);
-        free(terms); free(jets); free(work);
-        return beam_budget_refuse("a moment sweep", at, need);
+    /* The same jets the pooled form mixes, remembered on the model. */
+    double *lz = (double *)calloc(n, sizeof(double));
+    const BeamError swept = !lz
+        ? BEAM_EALLOC("the per-length moment buffers")
+        : beam_length_jets(m, q, order, work, nw, "a moment sweep",
+                           "length_derivatives: a per-length jet sweep failed",
+                           jets, lz);
+    free(lz); free(work);
+    if (swept != BEAM_OK) {
+        free(terms); free(jets);
+        return swept;
     }
-
-    BeamWorst failed = BEAM_OK;
-#ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
-            num_threads((int)conc)
-#endif
-    for (int64_t k = 0; k < (int64_t)nw; ++k) {
-        double lz = 0.0;
-        const BeamError je = jet_sweep(m, work[k], q, order,
-                                      jets + (size_t)work[k] * NM, &lz);
-        if (je != BEAM_OK) failed = beam_worst_of(failed, je);
-    }
-    if (failed != BEAM_OK) {
-        free(terms); free(jets); free(work);
-        return BEAM_FAIL(beam_worst_error(failed),
-                        "length_derivatives: a per-length jet sweep failed");
-    }
-    free(work);
 
     for (uint32_t L = 1; L < n; ++L) {
         if (terms[L] == -INFINITY) continue;

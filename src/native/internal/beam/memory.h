@@ -162,8 +162,8 @@ void beam_live_cache_least_cell_publish(const BeamModel *m, double least);
 /** Whether the cache holds the rows' homes, for the tests that assert it. */
 bool beam_live_cache_holds_homes(const BeamModel *m);
 
-/** Release every cached live set, the rows' homes and the least cell. Safe
- * on a model that never built any. */
+/** Release every cached live set, the rows' homes, the least cell and the
+ * remembered jets. Safe on a model that never built any. */
 void beam_live_cache_drop(BeamModel *m);
 
 /** What the published entries hold. Zero when there is no cache. */
@@ -171,6 +171,42 @@ uint64_t beam_live_cache_bytes(const BeamModel *m);
 
 /** How many lengths are published, for the tests that assert cache use. */
 uint32_t beam_live_cache_entries(const BeamModel *m);
+
+/* ── The per-length jets a model remembers ───────────────────── */
+
+/**
+ * Tilts whose jets a model keeps at once. A saddlepoint solve asks for a new
+ * tilt at every step, so the tilts asked about are unbounded and the jets
+ * kept cannot be; the least recently used goes first.
+ */
+#define BEAM_JET_MEMO_ENTRIES 16u
+
+/**
+ * Copy out what the model remembers of the jets at tilt `q`: for every
+ * length it has swept there at `order` or higher, the moments `0 .. order`
+ * into `jets[L * (order + 1) ..]`, the sweep's log mass into `lz[L]`, and a
+ * 1 into `have[L]`. Lengths it has not swept are left alone, `have` included,
+ * so the caller clears `have` first. Returns whether anything was copied.
+ *
+ * A jet of a higher order answers a lower one because the moments up to `j`
+ * are the same bits whichever was carried; `tests/native/test_jet_memo.c`
+ * pins that, and the copy is taken under the cache's lock.
+ */
+bool beam_live_cache_jets(const BeamModel *m, double q, uint32_t order,
+                          double *jets, double *lz, uint8_t *have);
+
+/**
+ * Remember the jets at tilt `q` and `order` for the lengths `have` marks, in
+ * the layout `beam_live_cache_jets` writes. Copies; the caller keeps its
+ * buffers. Skipped silently when the cache has no room, exactly as a live
+ * set is: the model stays correct and merely sweeps again.
+ */
+void beam_live_cache_jets_publish(const BeamModel *m, double q, uint32_t order,
+                                  const double *jets, const double *lz,
+                                  const uint8_t *have);
+
+/** Tilts whose jets are kept now, for the tests that assert they are. */
+uint32_t beam_live_cache_jet_entries(const BeamModel *m);
 
 /**
  * Free one live set's arrays. Implemented in dp/liveness.c, which builds

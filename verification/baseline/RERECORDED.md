@@ -4797,3 +4797,98 @@ Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
 skipped. The gate passes with nothing else re-recorded.
 
 Previous version kept as `c_cases.preexpected.txt`.
+
+# Why the C test inventory was re-recorded for the jets a model remembers
+
+Re-recorded 2026-11-28. Seven lines added, none removed or renamed:
+
+    + test_a_jet_does_not_depend_on_the_order_carried_or_the_threads   (test_jet_memo)
+    + test_every_answer_is_the_one_computed_with_nothing_remembered    (test_jet_memo)
+    + test_a_remembered_jet_is_answered_without_a_sweep                (test_jet_memo)
+    + test_a_changed_model_forgets_its_jets                            (test_jet_memo)
+    + test_the_jets_a_model_keeps_are_bounded                          (test_jet_memo)
+    + test_a_tilt_remembered_for_some_lengths_is_completed             (test_jet_memo)
+    + test_readers_on_several_threads_get_the_same_answers             (test_jet_memo)
+
+Four C entry points start by running `jet_sweep` once per length at a tilt:
+`beam_model_surprisal_tilt`, `beam_model_surprisal_moments`,
+`beam_model_length_derivatives` and `beam_model_length_marginals`. In Python
+that is ten methods -- `cgf_jet`, `saddlepoint`, `surprisal_moments`,
+`surprisal_cumulants`, `surprisal_stats`, `length_moments`,
+`length_marginals`, `surprisal_distribution`, `surprisal_pdf`,
+`surprisal_cdf` -- and each call swept every length again, at the same tilt,
+for the same numbers. A table of summaries at tilt 1 ran the same sweep nine
+times.
+
+The four loops are now one, `beam_length_jets` (dp/jet.c), and the jets it
+sweeps are kept in the model's cache (memory/live_cache.c) with the frontiers
+and the rows' homes: the sixteen tilts asked about most recently, a few
+kilobytes each, counted against the same bound and released by the same drop
+when the model changes. A call copies out the lengths the model holds, sweeps
+the rest and remembers them.
+
+A remembered jet is the jet the call would have computed, because a jet is a
+function of the model, the length, the tilt and the order and of nothing
+else. The first test pins the two parts of that which are not obvious: the
+bits do not move with the thread count, and the moments up to order `j` are
+the same bits whether the sweep carried `j` of them or more, so a jet
+remembered at order 4 answers a call at order 2. It passes before the change.
+So does the second, which requires every answer of all four entry points and
+of the cumulants, called twice in two different sequences on a warm model, to
+be byte for byte the answer computed with the cache dropped before every
+call; and the last, which has four threads race to remember the same jets.
+
+The other four fail before the change. A tilt already swept answers under a
+budget one byte too small for any sweep, including at a lower order than the
+one remembered, while a tilt not yet swept is refused under it. A model that
+has more sequences added gives what a model built in one step gives, and
+holds no jets after the change. Asked about forty-eight tilts it keeps
+sixteen, the last one asked among them and the first one not. And an entry
+that holds only some lengths is completed by sweeping the others, whose slots
+the test fills with a value no sweep returns.
+
+Eight deliberate breakages each fail a test: any tilt answering any tilt; a
+lower order answering a higher; a higher-order entry read at the lower
+order's stride; lengths not swept read as held; nothing remembered; a full
+memory taking no new tilt; the newest tilt being the one replaced; the log
+mass not remembered.
+
+One thing other than speed changes. A call whose jets are all remembered no
+longer needs a sweep's memory, so under a budget too small for a sweep it now
+answers where it was refused. One Python test met that:
+`test_a_refusal_can_be_repeated_without_growing[cgf_jet]` lowers the budget
+and requires fifty refusals, on a model the tests before it had already asked
+for the same tilt, and it was answered. The test now calls `drop_caches()`
+first, since a refusal needs a model that has not swept the tilt; its name
+and the other six of its cases are unchanged.
+
+Digests of every result of fourteen Python calls made in sequence in one
+process are unchanged on both models, here and on ig05 (24 threads, gcc
+11.5, glibc 2.34). Wall seconds, eight threads here, 5,000-sequence
+amino-acid model; the nucleotide model and ig05 move in the same proportion:
+
+    surprisal_stats                14.0 -> 14.2     (first call at the tilt)
+    surprisal_cumulants            14.5 ->  8.7
+    surprisal_moments              14.2 ->  8.7
+    length_moments                 14.2 ->  8.7
+    length_marginals                4.4 ->  0.25
+    surprisal_distribution          4.1 ->  0.26
+    surprisal_pdf                   4.1 ->  0.23
+    surprisal_cdf                   4.1 ->  0.26
+    cgf_jet(0)                      3.9 ->  0.00
+    saddlepoint, first              49.1 -> 45.3
+    saddlepoint, second             45.1 -> 33.2
+    all fourteen                   205.9 -> 153.6
+
+What is left of the moments is their other sweep, the length weights
+(`beam_mellin_terms`), which is not remembered yet.
+
+The suite reports nothing under AddressSanitizer, UndefinedBehaviorSanitizer
+and LeakSanitizer with the invariants on, and the race detector reports
+nothing over the 40 suites it runs.
+
+`make test` and `make checked`: 514 tests, 514 passed, here and on ig05. The
+Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
+skipped. The gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.prejets.txt`.

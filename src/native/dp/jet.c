@@ -219,6 +219,84 @@ BeamError jet_sweep(const BeamModel *m, uint32_t len, double q,
     return BEAM_OK;
 }
 
+/*
+ * Every length's jet at one tilt, remembered on the model.
+ *
+ * See the declaration in dp.h for the contract. The lengths are swept in the
+ * order `work` gives them -- callers pass the longest first, so the dynamic
+ * schedule hands the expensive ones out before the cheap -- and each writes
+ * its own slot, so the loop needs no reduction beyond the error.
+ *
+ * What is remembered is copied in after the loop, from this call's own
+ * buffers and under the cache's lock, never written by the sweeps
+ * themselves: two readers of one model may be here at once.
+ */
+BeamError beam_length_jets(const BeamModel *m, double q, uint32_t order,
+                           const uint32_t *work, uint32_t nw,
+                           const char *what, const char *failed_msg,
+                           double *jets, double *lz) {
+    const uint32_t n = m->n_len_slots;
+    const uint32_t NM = order + 1u;
+    if (nw == 0u) return BEAM_OK;
+
+    double   *kept_jets = (double *)malloc((size_t)n * NM * sizeof(double));
+    double   *kept_lz   = (double *)malloc((size_t)n * sizeof(double));
+    uint8_t  *have      = (uint8_t *)calloc(n, 1u);
+    uint32_t *todo      = (uint32_t *)malloc((size_t)nw * sizeof(uint32_t));
+    if (!kept_jets || !kept_lz || !have || !todo) {
+        free(kept_jets); free(kept_lz); free(have); free(todo);
+        return BEAM_EALLOC("the per-length jets");
+    }
+
+    uint32_t nt = 0;
+    (void)beam_live_cache_jets(m, q, order, kept_jets, kept_lz, have);
+    for (uint32_t k = 0; k < nw; ++k) {
+        const uint32_t L = work[k];
+        if (have[L]) {
+            memcpy(jets + (size_t)L * NM, kept_jets + (size_t)L * NM,
+                   (size_t)NM * sizeof(double));
+            lz[L] = kept_lz[L];
+        } else {
+            todo[nt++] = L;
+        }
+    }
+    free(kept_jets); free(kept_lz);
+    if (nt == 0u) { free(have); free(todo); return BEAM_OK; }
+
+    /* Concurrent sweeps DIVIDE the budget rather than multiplying it. A
+     * concurrency of 0 means one sweep does not fit at all. */
+    const uint64_t need = beam_jet_sweep_bytes(m->n_states, m->n_residues, NM);
+    const uint32_t conc = beam_budget_concurrency(need, nt);
+    if (conc == 0u) {
+        const uint32_t at = todo[0];
+        free(have); free(todo);
+        return beam_budget_refuse(what, at, need);
+    }
+
+    BeamWorst failed = BEAM_OK;
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
+            num_threads((int)conc)
+#endif
+    for (int64_t k = 0; k < (int64_t)nt; ++k) {
+        const uint32_t L = todo[k];
+        const BeamError e = jet_sweep(m, L, q, order,
+                                      jets + (size_t)L * NM, &lz[L]);
+        if (e != BEAM_OK) failed = beam_worst_of(failed, e);
+    }
+    if (failed != BEAM_OK) {
+        free(have); free(todo);
+        return BEAM_FAIL(beam_worst_error(failed), "%s", failed_msg);
+    }
+
+    memset(have, 0, n);
+    for (uint32_t k = 0; k < nt; ++k) have[todo[k]] = 1u;
+    beam_live_cache_jets_publish(m, q, order, jets, lz, have);
+    free(have); free(todo);
+    return BEAM_OK;
+}
+
+
 
 /* ── Many tilts in one pass ──────────────────────────────────── */
 

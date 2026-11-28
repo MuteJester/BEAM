@@ -258,6 +258,25 @@ BeamError jet_sweep(const BeamModel *m, uint32_t len, double q,
                           double *out_log_z);
 
 /**
+ * `jet_sweep` for every length in `work[0 .. nw)`, each written at its own
+ * slot: the moments into `jets[L * (order + 1) ..]` and the log mass into
+ * `lz[L]`. Slots of lengths not in `work` are left alone.
+ *
+ * The lengths the model already holds jets for at this tilt are copied out
+ * of its cache (memory/live_cache.c) and only the rest are swept, as many at
+ * once as the budget allows, and then remembered. A jet is a function of the
+ * model, the length, the tilt and the order, so which of the two happened
+ * does not show in a single bit of what is written.
+ *
+ * `what` names the sweep in a budget refusal and `failed` is the message
+ * when a sweep fails, both as the caller worded them before this existed.
+ */
+BeamError beam_length_jets(const BeamModel *m, double q, uint32_t order,
+                           const uint32_t *work, uint32_t nw,
+                           const char *what, const char *failed,
+                           double *jets, double *lz);
+
+/**
  * The least log cell any row of `m`'s finalized tables holds: the smallest
  * value a lookup can return, whichever (depth, context, residue) it is for.
  *

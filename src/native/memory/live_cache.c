@@ -49,6 +49,14 @@
  * without reading a weight (dp/liveness.c). One number, found by one pass
  * over the stored rows the first time a frontier is built.
  *
+ * AND THE JETS of the tilts it has been asked about (dp/jet.c): for each
+ * length, the moments one forward pass carries. Seven analytics start from
+ * them, and a jet is a function of the model, the length and the tilt, so
+ * the second analytic to ask is answered from what the first one swept.
+ * These are the one thing here that is copied in and out under the lock
+ * rather than published once and read freely, because an entry is filled
+ * in a length at a time and replaced when the tilts outnumber the room.
+ *
  * THREAD SAFETY. Entries are immutable once published, so concurrent readers
  * need no lock; only the publish is serialised, and it happens at most once
  * per length. Two threads racing on the same length both build, one publishes
@@ -56,6 +64,19 @@
  * while an analytic runs on it is unsupported here exactly as it is
  * everywhere else in the library.
  */
+/**
+ * The jets of one tilt at one order: per length, `order + 1` moments and the
+ * sweep's log mass, and which lengths have been swept so far.
+ */
+typedef struct {
+    double    q;        /* the tilt, matched by its bits                  */
+    uint32_t  order;
+    uint64_t  used;     /* when it was last read or written; 0 = empty    */
+    double   *jets;     /* [n_slots * (order + 1)]                        */
+    double   *lz;       /* [n_slots]                                      */
+    uint8_t  *have;     /* [n_slots]                                      */
+} JetMemo;
+
 struct BeamLiveCache {
     BeamLive **slot;     /* [n_slots], NULL until a length is first asked for */
     uint32_t   n_slots;
@@ -68,6 +89,9 @@ struct BeamLiveCache {
      * what else is here; one double, so there are no bytes to count. */
     double     least_cell;
     bool       least_known;
+    /* The jets of the tilts asked about most recently. See below. */
+    JetMemo    jet[BEAM_JET_MEMO_ENTRIES];
+    uint64_t   jet_clock;
 };
 
 /* The cache of `mm`, made if there is none. Call with the lock held. */
@@ -101,6 +125,9 @@ void beam_live_cache_drop(BeamModel *m) {
         free(c->slot[i]);
     }
     for (uint32_t d = 0; d < BEAM_DIRS; ++d) free(c->home[d]);
+    for (uint32_t k = 0; k < BEAM_JET_MEMO_ENTRIES; ++k) {
+        free(c->jet[k].jets); free(c->jet[k].lz); free(c->jet[k].have);
+    }
     free(c->slot);
     free(c);
 }
@@ -254,5 +281,119 @@ uint32_t beam_live_cache_entries(const BeamModel *m) {
     uint32_t n = 0;
     for (uint32_t i = 0; i < m->live_cache->n_slots; ++i)
         if (m->live_cache->slot[i]) n++;
+    return n;
+}
+
+/* ── The jets a model remembers ──────────────────────────────── */
+
+/** What one entry holds, for the bound. */
+static uint64_t jet_memo_bytes(uint32_t n_slots, uint32_t order) {
+    return (uint64_t)n_slots * ((order + 2u) * sizeof(double) + 1u);
+}
+
+/** The same tilt, bit for bit: -0.0 and 0.0 are different sweeps. */
+static bool same_tilt(double a, double b) {
+    return memcmp(&a, &b, sizeof a) == 0;
+}
+
+/** Empty an entry and give its bytes back. Call with the lock held. */
+static void jet_memo_clear(BeamLiveCache *c, JetMemo *e) {
+    if (e->used == 0u) return;
+    c->bytes -= jet_memo_bytes(c->n_slots, e->order);
+    free(e->jets); free(e->lz); free(e->have);
+    memset(e, 0, sizeof(*e));
+}
+
+bool beam_live_cache_jets(const BeamModel *m, double q, uint32_t order,
+                          double *jets, double *lz, uint8_t *have) {
+    BeamModel *mm = (BeamModel *)m;      /* the cache is state a const model keeps */
+    const uint32_t NM = order + 1u;
+    bool any = false;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        BeamLiveCache *c = mm->live_cache;
+        for (uint32_t k = 0; c && k < BEAM_JET_MEMO_ENTRIES; ++k) {
+            JetMemo *e = &c->jet[k];
+            if (e->used == 0u || e->order < order || !same_tilt(e->q, q))
+                continue;
+            for (uint32_t L = 0; L < c->n_slots; ++L) {
+                if (!e->have[L] || have[L]) continue;
+                memcpy(jets + (size_t)L * NM,
+                       e->jets + (size_t)L * (e->order + 1u),
+                       (size_t)NM * sizeof(double));
+                lz[L] = e->lz[L];
+                have[L] = 1u;
+                any = true;
+            }
+            e->used = ++c->jet_clock;
+        }
+    }
+    return any;
+}
+
+void beam_live_cache_jets_publish(const BeamModel *m, double q, uint32_t order,
+                                  const double *jets, const double *lz,
+                                  const uint8_t *have) {
+    BeamModel *mm = (BeamModel *)m;
+    const uint32_t NM = order + 1u;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        BeamLiveCache *c = live_cache_ensure(mm);
+        JetMemo *e = NULL;
+        for (uint32_t k = 0; c && k < BEAM_JET_MEMO_ENTRIES && !e; ++k)
+            if (c->jet[k].used != 0u && c->jet[k].order == order
+                && same_tilt(c->jet[k].q, q))
+                e = &c->jet[k];
+        if (c && !e) {
+            /* A new entry: an empty place, or the least recently used one. */
+            JetMemo *place = &c->jet[0];
+            for (uint32_t k = 1; k < BEAM_JET_MEMO_ENTRIES; ++k)
+                if (c->jet[k].used < place->used) place = &c->jet[k];
+            const uint64_t bytes = jet_memo_bytes(c->n_slots, order);
+            const uint64_t freed = place->used
+                ? jet_memo_bytes(c->n_slots, place->order) : 0u;
+            if (bytes <= live_cache_cap()
+                && c->bytes - freed <= live_cache_cap() - bytes) {
+                jet_memo_clear(c, place);
+                place->jets = (double *)malloc((size_t)c->n_slots * NM
+                                               * sizeof(double));
+                place->lz   = (double *)malloc((size_t)c->n_slots
+                                               * sizeof(double));
+                place->have = (uint8_t *)calloc(c->n_slots, 1u);
+                if (place->jets && place->lz && place->have) {
+                    place->q = q;
+                    place->order = order;
+                    c->bytes += bytes;
+                    e = place;
+                } else {
+                    free(place->jets); free(place->lz); free(place->have);
+                    memset(place, 0, sizeof(*place));
+                }
+            }
+        }
+        if (e) {
+            /* A length already held was swept by another reader and holds
+             * the same bits, so only the missing ones are written. */
+            for (uint32_t L = 0; L < c->n_slots; ++L) {
+                if (!have[L] || e->have[L]) continue;
+                memcpy(e->jets + (size_t)L * NM, jets + (size_t)L * NM,
+                       (size_t)NM * sizeof(double));
+                e->lz[L] = lz[L];
+                e->have[L] = 1u;
+            }
+            e->used = ++c->jet_clock;
+        }
+    }
+}
+
+uint32_t beam_live_cache_jet_entries(const BeamModel *m) {
+    if (!m || !m->live_cache) return 0u;
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < BEAM_JET_MEMO_ENTRIES; ++k)
+        if (m->live_cache->jet[k].used != 0u) n++;
     return n;
 }
