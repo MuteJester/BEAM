@@ -1792,7 +1792,9 @@ static inline void real_edge_body(double w, const double *restrict q,
         real_v8d qv, mv, cv, f, a;
         R8_LOAD(qv, q + j); R8_LOAD(mv, qmax + j); R8_LOAD(cv, c + j);
         const real_v8d raw = qv * w - mv;
-        const vm_v8d arg = REAL_SEL(raw > zero, zero, raw);
+        vm_v8i positive;                 /* raw > 0, as `vm_lt` decides it */
+        vm_lt(&zero, &raw, &positive);
+        const vm_v8d arg = REAL_SEL(positive, zero, raw);
         vm_exp8(&arg, &f);
         if (first) {
             a = f * cv;

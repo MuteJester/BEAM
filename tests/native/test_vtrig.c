@@ -160,6 +160,90 @@ static void test_exp_bits_do_not_depend_on_the_call_size(void) {
     PASS();
 }
 
+/* vm_exp8 one lane at a time, in scalar arithmetic: the same operations in
+ * the same order, with the two decisions written as the comparisons they are.
+ * This is the definition; the vector code is an implementation of it. */
+static double exp_one_lane(double x) {
+    const double lim = -708.3964185322641, toint = 6755399441055744.0;
+    const int under = x < lim;
+    const double xc = under ? lim : x;
+    const double kd = xc * 1.44269504088896338700e+00 + toint;
+    const double fn = kd - toint;
+    const double r = (xc - fn * 6.93147180369123816490e-01)
+                   - fn * 1.90821492927058770002e-10;
+    double p = r * (1.0 / 6227020800.0) + (1.0 / 479001600.0);
+    p = p * r + (1.0 / 39916800.0);
+    p = p * r + (1.0 / 3628800.0);
+    p = p * r + (1.0 / 362880.0);
+    p = p * r + (1.0 / 40320.0);
+    p = p * r + (1.0 / 5040.0);
+    p = p * r + (1.0 / 720.0);
+    p = p * r + (1.0 / 120.0);
+    p = p * r + (1.0 / 24.0);
+    p = p * r + (1.0 / 6.0);
+    p = p * r + 0.5;
+    p = p * r + 1.0;
+    p = p * r + 1.0;
+    int64_t kb, tb;
+    memcpy(&kb, &kd, sizeof kb); memcpy(&tb, &toint, sizeof tb);
+    const uint64_t two = (uint64_t)(kb - tb + 1023) << 52;
+    double two_n;
+    memcpy(&two_n, &two, sizeof two_n);
+    return under ? 0.0 : p * two_n;
+}
+
+static void test_exp_is_its_scalar_definition_in_every_lane(void) {
+    /* The inputs a comparison could get wrong: either side of the flush,
+     * the flush itself, both zeros, both infinities, and NaN with either
+     * sign -- which is below nothing, so it must come out NaN, not 0. */
+    const double lim = -708.3964185322641;
+    double neg_nan = NAN;
+    uint64_t nb;
+    memcpy(&nb, &neg_nan, sizeof nb);
+    nb |= 0x8000000000000000ull;
+    memcpy(&neg_nan, &nb, sizeof nb);
+    double pos_nan;
+    nb &= 0x7fffffffffffffffull;
+    memcpy(&pos_nan, &nb, sizeof nb);
+    const double special[] = {
+        lim, nextafter(lim, 0.0), nextafter(lim, -INFINITY), lim * 2.0,
+        0.0, -0.0, DBL_MIN, -DBL_MIN, 4.9e-324, -4.9e-324, 1.0, -1.0,
+        -INFINITY, INFINITY, pos_nan, neg_nan, -DBL_MAX, 700.0, -745.2,
+    };
+    enum { NS = sizeof special / sizeof special[0], N = 20000 + NS };
+    double *x = malloc(N * sizeof *x), *y = malloc(N * sizeof *y);
+    uint64_t st = 4242u;
+    for (size_t k = 0; k < N - NS; ++k) {
+        st = st * 6364136223846793005ull + 1442695040888963407ull;
+        x[k] = -((double)(st >> 11) / 9007199254740992.0) * 760.0 + 5.0;
+    }
+    /* The special values are spread over all eight lanes. */
+    for (size_t k = 0; k < NS; ++k) x[N - NS + k] = special[k];
+    beam_exp_many(x, y, N);
+    size_t bad = 0, flushed = 0, nans = 0;
+    for (size_t k = 0; k < N; ++k) {
+        const double want = exp_one_lane(x[k]);
+        if (isnan(want) || isnan(y[k])) {
+            nans += isnan(y[k]) ? 1u : 0u;
+            if (!(isnan(want) && isnan(y[k]))) {
+                if (!bad++) snprintf(msg, sizeof msg, "exp(%.17g): got %.17g, "
+                                     "the definition gives %.17g", x[k], y[k], want);
+            }
+            continue;
+        }
+        if (want == 0.0) flushed++;
+        if (memcmp(&want, &y[k], sizeof want) != 0 && !bad++)
+            snprintf(msg, sizeof msg, "exp(%.17g): got %a, the definition gives %a",
+                     x[k], y[k], want);
+    }
+    free(x); free(y);
+    if (bad) printf("    %zu lanes differ; first: %s\n", bad, msg);
+    ASSERT_MSG(bad == 0, "a lane is not what the scalar definition gives");
+    ASSERT_MSG(flushed > 100, "the inputs were meant to reach the flush");
+    ASSERT_MSG(nans >= 2, "and to carry a NaN of each sign through");
+    PASS();
+}
+
 int main(int argc, char **argv) {
     beam_test_init(argc, argv);
     printf("Vector sine and cosine for the line sweep\n");
@@ -171,5 +255,6 @@ int main(int argc, char **argv) {
     RUN_TEST(test_exp_within_two_ulp);
     RUN_TEST(test_exp_is_exact_at_zero_and_flushes_below_the_normals);
     RUN_TEST(test_exp_bits_do_not_depend_on_the_call_size);
+    RUN_TEST(test_exp_is_its_scalar_definition_in_every_lane);
     return beam_test_finish();
 }

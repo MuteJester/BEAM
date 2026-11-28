@@ -4383,3 +4383,42 @@ fails ("cells per depth differ between the forms").
 1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
 
 Previous version kept as `c_cases.preoccupancy.txt`.
+
+# Why the C test inventory was re-recorded for the comparison-free mask
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_exp_is_its_scalar_definition_in_every_lane   (test_vtrig)
+
+`vm_exp8` and the real-order sweep's edge body each decide one thing per
+lane with a vector comparison (`x < lim`, `raw > 0`). In every CPU-specific
+copy of those functions the compiler was making that decision one lane at a
+time: sixteen `vcomisd`, twenty-four conditional moves and eight `vpextrq`
+per eight-lane step, in the AVX2 copy and the AVX-512 copy alike, while the
+arithmetic around them ran at full width. `vm_lt` (beam/vmath.h) now reads
+the decision off the sign of the difference with integer operations; the
+copies contain no scalar comparison.
+
+No number moves. The gate's 58 math values and 78 numeric keys are compared
+bit for bit and pass with nothing re-recorded. The new test holds the vector
+code to its scalar definition -- the same operations in the same order with
+the two decisions written as comparisons -- over 20,000 inputs and the cases
+a comparison could get wrong: either side of the flush and the flush itself,
+both zeros, both infinities, and NaN with either sign. It passes on the old
+code and on the new. With the NaN mask left out of `vm_lt` it fails
+("exp(-nan): got 0, the definition gives -nan"): a negative NaN has its sign
+bit set and would be flushed to zero, where `<` leaves it NaN.
+
+Wall seconds, 5,000-sequence amino-acid model at order 4, eight threads,
+fresh process per call, the smallest of four alternating runs:
+
+    log_mellin(0.5)        10.62 ->  8.67
+    log_mellin_many(8)     11.05 ->  8.78
+    hill_profile(5)        13.89 -> 11.49
+    surprisal_moments      16.49 -> 14.32
+    surprisal_by_depth     20.67 -> 17.85
+
+`make test` and `make checked`: 492 tests, 492 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
+
+Previous version kept as `c_cases.prevlt.txt`.
