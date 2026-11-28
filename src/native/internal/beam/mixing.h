@@ -28,13 +28,13 @@
  * caller keeps against `0 * -inf` costs one comparison and stays: a row that
  * could not be resolved would be a bug, and it should read as dead.
  */
-static inline double beam_cell_dense(const BeamModel *m, uint32_t dir,
+static inline double beam_cell_dense(const BeamModel *m, BeamDir dir,
                                      uint32_t depth, uint32_t ctx,
                                      uint32_t x) {
     return m->lp[dir][beam_ix(m, depth, ctx, x)];
 }
 
-static inline double beam_cell_sparse(const BeamModel *m, uint32_t dir,
+static inline double beam_cell_sparse(const BeamModel *m, BeamDir dir,
                                       uint32_t depth, uint32_t ctx,
                                       uint32_t x) {
     const BeamLogRow r = beam_lp_row(m, dir, depth, ctx);

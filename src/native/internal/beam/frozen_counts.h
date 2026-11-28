@@ -8,6 +8,7 @@
 #define BEAM_INTERNAL_FROZEN_COUNTS_H
 
 #include "beam/model.h"
+#include "beam/direction.h"
 #include "beam/sparse_rows.h"
 
 /**
@@ -230,11 +231,11 @@ BeamError beam_model_thaw_counts(BeamModel *m);
  *
  * The caller owns `out` and must `beam_sparse_destroy` it.
  */
-BeamError beam_model_thaw_count_table(const BeamModel *m, uint32_t dir,
+BeamError beam_model_thaw_count_table(const BeamModel *m, BeamDir dir,
                                       BeamSparseRows *out);
 void      beam_model_release_frozen(BeamModel *m);
 uint64_t  beam_model_frozen_bytes(const BeamModel *m);
 const BeamFrozenCounts *beam_model_frozen_table(const BeamModel *m,
-                                                uint32_t dir);
+                                                BeamDir dir);
 
 #endif /* BEAM_INTERNAL_FROZEN_COUNTS_H */

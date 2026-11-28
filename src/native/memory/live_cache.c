@@ -38,6 +38,17 @@
  * falls back to building per call, so a model whose live structure does not
  * fit stays correct and merely stops being fast.
  *
+ * THE ROWS' HOMES are held here too (dp/row_home.c): where every top row of
+ * the sparse tables is stored, which a reader that sweeps every length would
+ * otherwise find by walking the hierarchy once per read. One pair of arrays
+ * per model rather than one entry per length, but the same terms otherwise:
+ * a projection of the finalized tables, counted against the same bound,
+ * skipped when it does not fit and released by the same drop.
+ *
+ * AND THE LEAST CELL of those tables, which is what lets a frontier be listed
+ * without reading a weight (dp/liveness.c). One number, found by one pass
+ * over the stored rows the first time a frontier is built.
+ *
  * THREAD SAFETY. Entries are immutable once published, so concurrent readers
  * need no lock; only the publish is serialised, and it happens at most once
  * per length. Two threads racing on the same length both build, one publishes
@@ -49,10 +60,37 @@ struct BeamLiveCache {
     BeamLive **slot;     /* [n_slots], NULL until a length is first asked for */
     uint32_t   n_slots;
     uint64_t   bytes;    /* what the published entries hold, for the bound    */
+    /* The rows' homes (dp/row_home.c), or NULL. Held on the same terms as a
+     * live set: immutable once published, counted in `bytes`. */
+    uint32_t  *home[BEAM_DIRS];
+    /* The least log cell the tables hold (dp/row_home.c), once a frontier
+     * has asked. A fact about the same tables, so it lives and dies with
+     * what else is here; one double, so there are no bytes to count. */
+    double     least_cell;
+    bool       least_known;
 };
 
+/* The cache of `mm`, made if there is none. Call with the lock held. */
+static BeamLiveCache *live_cache_ensure(BeamModel *mm) {
+    if (mm->live_cache) return mm->live_cache;
+    BeamLiveCache *c = (BeamLiveCache *)calloc(1, sizeof(BeamLiveCache));
+    if (!c) return NULL;
+    c->slot = (BeamLive **)calloc(mm->n_len_slots, sizeof(BeamLive *));
+    c->n_slots = mm->n_len_slots;
+    if (!c->slot) { free(c); return NULL; }
+    mm->live_cache = c;
+    return c;
+}
+
 void beam_live_cache_drop(BeamModel *m) {
-    if (!m || !m->live_cache) return;
+    if (!m) return;
+    /* Only something that changes the model drops its cache, and a view is
+     * a reader's: dropping through one would free what the model still
+     * points at. */
+    BEAM_INVARIANT(!m->row_home_borrowed,
+                   "a reader's view of a model is never handed to something "
+                   "that changes the model");
+    if (!m->live_cache) return;
     BeamLiveCache *c = m->live_cache;
     /* Unhook first, so a caller that somehow re-enters sees no cache rather
      * than half of one. */
@@ -62,6 +100,7 @@ void beam_live_cache_drop(BeamModel *m) {
         beam_live_free(c->slot[i]);
         free(c->slot[i]);
     }
+    for (uint32_t d = 0; d < BEAM_DIRS; ++d) free(c->home[d]);
     free(c->slot);
     free(c);
 }
@@ -88,6 +127,8 @@ static uint64_t live_cache_cap(void) {
 const BeamLive *beam_live_cache_lookup(const BeamModel *m, uint32_t len) {
     BeamModel *mm = (BeamModel *)m;      /* the cache is state a const model keeps */
     const BeamLive *hit = NULL;
+    BEAM_INVARIANT(len < m->n_len_slots,
+                   "the cache is asked about a length the model has a slot for");
 #ifdef _OPENMP
     #pragma omp critical(beam_live_cache)
 #endif
@@ -104,21 +145,13 @@ const BeamLive *beam_live_cache_publish(const BeamModel *m, uint32_t len,
     BeamModel *mm = (BeamModel *)m;
     const BeamLive *hit = NULL, *moved = NULL;
     *took_ownership = false;
+    BEAM_INVARIANT(len < m->n_len_slots,
+                   "the cache is offered a length the model has a slot for");
 #ifdef _OPENMP
     #pragma omp critical(beam_live_cache)
 #endif
     {
-        if (!mm->live_cache) {
-            BeamLiveCache *c =
-                (BeamLiveCache *)calloc(1, sizeof(BeamLiveCache));
-            if (c) {
-                c->slot = (BeamLive **)calloc(m->n_len_slots, sizeof(BeamLive *));
-                c->n_slots = m->n_len_slots;
-                if (c->slot) mm->live_cache = c;
-                else free(c);
-            }
-        }
-        if (mm->live_cache) {
+        if (live_cache_ensure(mm)) {
             if (mm->live_cache->slot[len]) {
                 hit = mm->live_cache->slot[len];      /* another thread won */
             } else if (mm->live_cache->bytes + bytes <= live_cache_cap()) {
@@ -134,6 +167,85 @@ const BeamLive *beam_live_cache_publish(const BeamModel *m, uint32_t len,
     }
     if (moved) { *took_ownership = true; return moved; }
     return hit;                       /* NULL means: keep and free your own */
+}
+
+bool beam_live_cache_homes(const BeamModel *m, uint64_t bytes,
+                           const uint32_t *home[BEAM_DIRS], bool *room) {
+    const BeamModel *mm = m;
+    bool held = false;
+    *room = false;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        const BeamLiveCache *c = mm->live_cache;
+        if (c && c->home[BEAM_FWD]) {
+            for (uint32_t d = 0; d < BEAM_DIRS; ++d) home[d] = c->home[d];
+            held = true;
+        } else {
+            const uint64_t used = c ? c->bytes : 0u;
+            *room = bytes <= live_cache_cap() && used <= live_cache_cap() - bytes;
+        }
+    }
+    return held;
+}
+
+bool beam_live_cache_homes_publish(const BeamModel *m,
+                                   uint32_t *built[BEAM_DIRS], uint64_t bytes,
+                                   const uint32_t *home[BEAM_DIRS],
+                                   bool *took_ownership) {
+    BeamModel *mm = (BeamModel *)m;
+    bool held = false;
+    *took_ownership = false;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        BeamLiveCache *c = live_cache_ensure(mm);
+        if (c) {
+            if (!c->home[BEAM_FWD]
+                && bytes <= live_cache_cap()
+                && c->bytes <= live_cache_cap() - bytes) {
+                for (uint32_t d = 0; d < BEAM_DIRS; ++d) c->home[d] = built[d];
+                c->bytes += bytes;
+                *took_ownership = true;
+            }
+            if (c->home[BEAM_FWD]) {       /* ours, or another thread's */
+                for (uint32_t d = 0; d < BEAM_DIRS; ++d) home[d] = c->home[d];
+                held = true;
+            }
+        }
+    }
+    return held;
+}
+
+bool beam_live_cache_least_cell(const BeamModel *m, double *least) {
+    bool known = false;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        const BeamLiveCache *c = m->live_cache;
+        if (c && c->least_known) { *least = c->least_cell; known = true; }
+    }
+    return known;
+}
+
+void beam_live_cache_least_cell_publish(const BeamModel *m, double least) {
+    BeamModel *mm = (BeamModel *)m;      /* the cache is state a const model keeps */
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        BeamLiveCache *c = live_cache_ensure(mm);
+        /* Two readers that both scanned read the same tables and bring the
+         * same number, so whichever arrives second changes nothing. */
+        if (c && !c->least_known) { c->least_cell = least; c->least_known = true; }
+    }
+}
+
+bool beam_live_cache_holds_homes(const BeamModel *m) {
+    return m && m->live_cache && m->live_cache->home[BEAM_FWD] != NULL;
 }
 
 /* Published lengths, for the test hooks that assert the cache is being used. */

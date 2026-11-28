@@ -156,8 +156,17 @@ BeamError beam_model_log_partition_by_layer(BeamModel *m, uint32_t length,
     if (length == 0u || length >= m->n_len_slots)
         return BEAM_ERANGE("%s: length %u is outside 1..%u", __func__,
                            (unsigned)length, (unsigned)m->n_len_slots - 1u);
+    /* Through a view carrying the row scratch, as `beam_model_temper` does
+     * and for the same reason: this is a read, and the model may have other
+     * readers. */
+    BeamModel view = *m;
+    (void)beam_row_scratch_install(
+        &view, beam_logz_sweep_bytes(m->n_states, m->n_residues,
+                                     m->state_shift));
     double z = 0.0;
-    return beam_compute_log_z(m, length, &z, out);
+    const BeamError e = beam_compute_log_z(&view, length, &z, out);
+    beam_row_scratch_drop(&view);
+    return e;
 }
 
 /*

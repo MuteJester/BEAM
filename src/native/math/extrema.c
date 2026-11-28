@@ -142,7 +142,7 @@ double beam_model_accumulator_max(const BeamModel *m) {
     if (!work) { (void)BEAM_EALLOC("the per-length work list"); return 0.0; }
     const uint32_t nw = beam_live_lengths_desc(m, work);
     double hi = 0.0;
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
     /* Concurrent sweeps DIVIDE the budget rather than multiplying it. A
      * concurrency of 0 means one sweep does not fit at all, which the sweep
      * refuses on its own, so run one and let it report that. */
@@ -161,8 +161,7 @@ double beam_model_accumulator_max(const BeamModel *m) {
 #endif
     for (int64_t k = 0; k < (int64_t)nw; ++k) {
         const double v = accumulator_max_at(m, work[k]);
-        const int e = (int)beam_last_error();
-        if (e > failed) failed = e;
+        failed = beam_worst_of(failed, beam_last_error());
         if (v > hi) hi = v;
     }
     free(work);
@@ -171,7 +170,7 @@ double beam_model_accumulator_max(const BeamModel *m) {
          * landed on: the binding checks the MASTER thread's error, and
          * `beam_set_error` is thread-local. Collected per iteration, the
          * answer no longer depends on the thread count. */
-        (void)BEAM_FAIL((BeamError)failed,
+        (void)BEAM_FAIL(beam_worst_error(failed),
                        "accumulator_max: a per-length sweep failed, so the "
                        "bound would be too low");
         return 0.0;
@@ -265,11 +264,14 @@ BeamError beam_model_surprisal_range(const BeamModel *m,
                                         double *out_min, double *out_max) {
     if (!m) return BEAM_ENULL("model");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
     uint32_t *work = (uint32_t *)malloc((size_t)m->n_len_slots * sizeof(uint32_t));
     if (!work) return BEAM_EALLOC("the per-length work list");
     const uint32_t nw = beam_live_lengths_desc(m, work);
     double best = INFINITY, worst = -INFINITY;
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
     /* Minimum and maximum are order-independent, so reducing them across
      * threads gives the same answer the serial scan did, bit for bit. */
     /* Concurrent sweeps DIVIDE the budget rather than multiplying it. A
@@ -292,13 +294,13 @@ BeamError beam_model_surprisal_range(const BeamModel *m,
     for (int64_t k = 0; k < (int64_t)nw; ++k) {
         double a = 0.0, b = 0.0;
         const BeamError e = beam_surprisal_range_at(m, work[k], &a, &b);
-        if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; continue; }
+        if (e != BEAM_OK) { failed = beam_worst_of(failed, e); continue; }
         if (a < best) best = a;
         if (b > worst) worst = b;
     }
     free(work);
     if (failed != BEAM_OK)
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                         "surprisal_range: a per-length sweep failed");
     if (best == INFINITY)
         return BEAM_ENOPATHS("no length has a producible sequence, so "

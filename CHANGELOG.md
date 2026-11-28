@@ -8,9 +8,11 @@ format.
 
 ## [Unreleased]
 
-Nucleotide models now hold reads of up to 512 bases. Format-9 model files
-still load, and every default call returns identical numbers; the exceptions
-are listed under Changed.
+Nucleotide models now hold reads of up to 512 bases, and building a model is
+several times faster. Format-9 model files still load. Scores and every
+quantity derived from the partition functions agree with 0.9.0 to about
+thirteen significant digits rather than to the last bit; that and the other
+exceptions are listed under Changed.
 
 ### Added
 - Nucleotide models of up to 512 bases, which covers the ~400-base reads
@@ -25,6 +27,48 @@ are listed under Changed.
   build reads.
 
 ### Changed
+- **Numbers move in the last digits.** The partition functions are now summed
+  as products of exponentiated table rows instead of one exponential per
+  edge. The two are the same quantity rounded in different places, so a
+  log-probability, an entropy or a Hill number can differ from 0.9.0's in
+  about the fourteenth significant digit: over 22,386 values on nine models
+  the largest change in a score or a log partition function was 2.8e-14,
+  78% of the values did not change at all, and seeded samples were identical.
+  Measured against the same recurrence in extended precision the old and new
+  sums are equally accurate. Code that compares results from two releases for
+  exact equality will see a difference; code that compares to a tolerance
+  will not.
+- **Building, loading and tempering a model are faster**, because all three
+  finalize it. One 100-base sequence at order 6 and `max_length=100` builds in
+  1.4 s where it took 29 s (0.23 s against 3.6 s on sixteen threads), and a
+  5,000-sequence amino-acid model at order 4 in 4.8 s where it took 17 s.
+  Results do not depend on the thread count or on the memory budget, as
+  before.
+- **Entropy, Hill numbers, path counts, the surprisal range and sampling are
+  faster on nucleotide models**, and a little faster on amino-acid ones, with
+  results identical to the bit. Each sweeps every length over the same table
+  rows, and they now find those rows through an index built by the first of
+  them and kept in the model's cache. On one 100-base sequence at order 6 and
+  `max_length=100`: `entropy()` in 16 s where it took 42 s (2.6 s against
+  4.4 s on sixteen threads) and `sample(1000)` in 24 s where it took 66 s
+  (3.8 s against 7.4 s). On a 5,000-sequence amino-acid model at order 4,
+  about 1.2 times faster on one thread. `live_cache_bytes` now includes the
+  index, 37 MB on that nucleotide model, and `drop_caches()` releases it.
+- **The first analytic asked of a model is faster**, with results identical
+  to the bit. It is the one that finds which states each length can reach,
+  and it now does so without reading a table: the model's tables are checked
+  once for a cell of probability zero, which no built model has, and the
+  list is written in order rather than sorted. On a freshly built model
+  `path_count()` takes between a quarter and two fifths of the time it did,
+  `surprisal_range()` about three fifths and `entropy()` about three
+  quarters. Later calls reuse the list and are unchanged.
+- **Development only:** the C core's invariants can be checked. A statement
+  the code makes about itself -- a row is addressed inside its table, a
+  frontier's states ascend -- is written as `BEAM_INVARIANT` and, in a build
+  made with `make checked` or `BEAM_CHECKED=1`, aborts with the statement and
+  the place when it does not hold. A normal build, and every wheel, compiles
+  the checks to nothing: the machine code of every existing source file is
+  byte-identical to the previous build's.
 - **Development only:** the `dev` extra now requires `pytest>=9`. The test
   suite's configuration lives in `tests/pytest.ini` and relies on
   `strict_markers` and `strict_config` being ini options, which earlier
@@ -67,6 +111,11 @@ are listed under Changed.
   further apart (4 for amino acids, 9 for nucleotides) than the length limits.
 
 ### Fixed
+- A model tempered very hard could lose lengths: `tempered(1000)` of a
+  three-sequence nucleotide model reported 8 of its 12 lengths as having no
+  sequences at all, because the sum was rescaled by a weight no reachable
+  sequence carries and every real term underflowed against it. Those layers
+  are now rescaled by the largest weight the sum actually uses.
 - The lifecycle guards now run in an order in which each refusal can be acted
   on: a row count no budget can fix is no longer answered with an offer to
   raise the budget. The row bound was also one rank block too loose.

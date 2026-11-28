@@ -18,7 +18,7 @@
  * (depth, context) whether or not it was observed, so an unobserved row reads
  * as twenty cells of -INFINITY; the sparse table omits it and reports absence.
  */
-double beam_mix(const BeamModel *m, uint32_t dir, uint32_t depth,
+double beam_mix(const BeamModel *m, BeamDir dir, uint32_t depth,
                 uint32_t ctx, uint32_t x) {
     return m->cfg.sparse ? beam_cell_sparse(m, dir, depth, ctx, x)
                          : beam_cell_dense(m, dir, depth, ctx, x);

@@ -80,6 +80,15 @@ def test_not_a_model_file_says_so(tmp_path):
 
 # Written by the build before format 10 existed (aa, order 2, max_length 27),
 # with these scores recorded from that same build.
+#
+# They are 0.9.0's numbers and stay 0.9.0's numbers. The file stores counts,
+# and a load recomputes the partition functions; since those are summed as
+# products of exponentiated rows rather than as one exponential per edge, a
+# score comes back within rounding of what 0.9.0 computed and no longer to
+# its last bit -- 1.4e-14 at most over these twenty. Re-recording them from
+# this build would have kept the test green and thrown away the one thing it
+# knows: what the previous release returned for this file.
+FORMAT9_SCORE_TOLERANCE = 1e-12
 FORMAT9_PROBES = [
     ("CGWSNMGVMIMVVF", float.fromhex("-0x1.2c5e70ed95858p+5")),
     ("CVFNWRPIGWSVHFGF", float.fromhex("-0x1.4697a92ee0bb7p+5")),
@@ -111,7 +120,9 @@ def test_a_format_9_file_from_the_previous_build_still_loads():
     back = BeamModel.from_file(path)
     assert back.config["max_length"] == 27
     got = back.log_pseq_batch([s for s, _ in FORMAT9_PROBES])
-    assert np.array_equal(got, [v for _, v in FORMAT9_PROBES])
+    want = np.array([v for _, v in FORMAT9_PROBES])
+    assert np.all(np.isfinite(got))
+    assert np.max(np.abs(got - want)) <= FORMAT9_SCORE_TOLERANCE
 
 
 def test_a_format_9_file_is_saved_back_byte_for_byte(tmp_path):

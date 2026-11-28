@@ -57,7 +57,7 @@ static inline double beam_rescale(double v, double nmax) {
  * weight is applied. `ctx_wide`, `ctx_mid` and `ctx_len` are pre-packed
  * context indices of order `order`, 3 and 2 respectively.
  */
-double beam_mix(const BeamModel *m, uint32_t dir, uint32_t depth,
+double beam_mix(const BeamModel *m, BeamDir dir, uint32_t depth,
                     uint32_t ctx, uint32_t x);
 
 /**
@@ -258,6 +258,95 @@ BeamError jet_sweep(const BeamModel *m, uint32_t len, double q,
                           double *out_log_z);
 
 /**
+ * The least log cell any row of `m`'s finalized tables holds: the smallest
+ * value a lookup can return, whichever (depth, context, residue) it is for.
+ *
+ * `-INFINITY` as soon as one cell is dead, which is the question it exists
+ * to answer -- see `beam_live_edges_all_finite`. A cell that is not a number
+ * is passed over: it is not below anything.
+ *
+ * One pass over the stored rows -- every table of the hierarchy and the
+ * uniform row, or the two dense tables -- and nothing is allocated.
+ */
+double beam_rows_least_cell(const BeamModel *m);
+
+/**
+ * Bytes `beam_row_home_install` allocates for `m`: one entry per top row,
+ * per direction. 0 for a dense model, which has no rows to resolve.
+ */
+uint64_t beam_row_home_bytes(const BeamModel *m);
+
+/**
+ * Resolve every top row of both sparse tables once and install the answers
+ * as `m->row_home`. Requires finalized tables. Returns false, installing
+ * nothing, when the model is dense, the allocation fails or a table is too
+ * large for the entry's slot field -- none of which is an error: lookups
+ * simply keep walking the hierarchy, to the same rows.
+ *
+ * The caller answers for the budget (`beam_row_home_bytes`) and MUST call
+ * `beam_row_home_drop` before anything changes or releases the tables.
+ */
+bool beam_row_home_install(BeamModel *m);
+
+/** Release what `beam_row_home_install` installed. Safe when nothing was,
+ * and when the homes are a view's, which are the cache's to free. */
+void beam_row_home_drop(BeamModel *m);
+
+/**
+ * `m` as a reader should sweep it: a shallow copy in `*view` that carries the
+ * rows' homes, held by the model's cache and built on the first call.
+ *
+ * Returns `view`, or `m` itself when there is nothing to carry -- a dense
+ * model, one that already carries them, or a cache with no room. Either is
+ * read the same way and gives the same rows. Nothing is released by the
+ * caller: the homes live until the cache is dropped, which every change to
+ * the tables does first. The view must not outlive the call that made it.
+ *
+ * For a reader that sweeps every length. The first call resolves every top
+ * row, which one short query would not repay: on a nucleotide model at order
+ * 6 and length 100 that is 0.2 s on one thread, and it saves a single
+ * length's sweep 0.04 s.
+ */
+const BeamModel *beam_rows_view(const BeamModel *m, BeamModel *view);
+
+/**
+ * As `beam_rows_view`, but never the one that resolves them: the view if an
+ * earlier reader left the homes in the cache, and `m` itself otherwise. For
+ * a reader too short to repay them.
+ */
+const BeamModel *beam_rows_view_if_held(const BeamModel *m, BeamModel *view);
+
+/**
+ * Bytes `beam_row_lin_install` allocates for `m`: one double per cell of
+ * every stored row, per direction -- every row of the table for a dense
+ * model.
+ */
+uint64_t beam_row_lin_bytes(const BeamModel *m);
+
+/**
+ * Exponentiate every stored row once and install the result as `m->row_lin`.
+ * Requires finalized tables, and for a sparse model the rows' homes
+ * (`beam_row_home_install`), which are how a row finds its linear copy.
+ * Returns false, installing nothing, when that is missing or the allocation
+ * fails; a sweep then exponentiates the cells it reads, to the same weights.
+ *
+ * The caller answers for the budget and MUST call `beam_row_lin_drop` before
+ * anything changes or releases the tables.
+ */
+bool beam_row_lin_install(BeamModel *m);
+
+/** Release what `beam_row_lin_install` installed. Safe when nothing was. */
+void beam_row_lin_drop(BeamModel *m);
+
+/**
+ * Install as much of the two as fits the memory budget beside `beside` bytes
+ * the caller is about to hold, and return what was installed, in bytes.
+ * `beam_row_scratch_drop` releases both.
+ */
+uint64_t beam_row_scratch_install(BeamModel *m, uint64_t beside);
+void beam_row_scratch_drop(BeamModel *m);
+
+/**
  * Peak bytes one `beam_compute_log_z` sweep holds, from the same expression
  * it allocates from.
  *
@@ -274,14 +363,64 @@ BeamError jet_sweep(const BeamModel *m, uint32_t len, double q,
  */
 static inline uint64_t beam_logz_sweep_bytes(uint32_t n_states,
                                              uint32_t n_residues,
+                                             uint32_t state_shift);
+
+/**
+ * The part of a sweep that is one LENGTH's: its two mass vectors, the two
+ * frontier lists it swaps between, and the frontier regrouped by target,
+ * which it keeps for as long as the frontier does not move.
+ */
+static inline uint64_t beam_logz_state_bytes(uint32_t n_states,
                                              uint32_t state_shift) {
-    return (uint64_t)n_states * n_residues * sizeof(double)
-         + 3ull * n_states * sizeof(double)
-         + 3ull * n_states * sizeof(uint32_t)
-         + (uint64_t)n_states * sizeof(uint8_t)       /* needed-row mask */
-         + 2ull * state_shift * sizeof(uint32_t)
+    return 2ull * n_states * sizeof(double)
+         + 2ull * n_states * sizeof(uint32_t)
+         + (uint64_t)n_states * sizeof(uint32_t)      /* regrouped frontier */
+         + (uint64_t)state_shift * sizeof(uint32_t)
          + ((uint64_t)state_shift + 1u) * sizeof(uint32_t);
 }
+
+/**
+ * The part of a sweep that is one LAYER's, and so one thread's when lengths
+ * share it: the layer of edge weights, the sink's weights, and the cursors
+ * a regrouping writes through.
+ */
+static inline uint64_t beam_logz_scratch_bytes(uint32_t n_states,
+                                               uint32_t n_residues,
+                                               uint32_t state_shift) {
+    return (uint64_t)n_states * n_residues * sizeof(double)
+         + (uint64_t)n_states * sizeof(double)
+         + (uint64_t)n_states * sizeof(uint8_t)       /* needed-row mask */
+         + (uint64_t)state_shift * sizeof(uint32_t);
+}
+
+static inline uint64_t beam_logz_sweep_bytes(uint32_t n_states,
+                                             uint32_t n_residues,
+                                             uint32_t state_shift) {
+    return beam_logz_state_bytes(n_states, state_shift)
+         + beam_logz_scratch_bytes(n_states, n_residues, state_shift);
+}
+
+/**
+ * `log_z` for several lengths, advanced one layer at a time so that they
+ * share the rows each layer reads. `out[j]` receives what
+ * `beam_compute_log_z(m, lens[j], ...)` would have written, bit for bit.
+ *
+ * `ring` is how many depths of backward weights are kept at once. Lengths
+ * spanning at most `ring` consecutive values share all of them; a wider span
+ * still computes the same numbers and shares less. 0 shares nothing. `conc`
+ * is how many lengths advance concurrently within a layer.
+ *
+ * Holds every length's state at once, which is what `beam_logz_many_bytes`
+ * counts and what this refuses on before it allocates.
+ */
+BeamError beam_compute_log_z_many(BeamModel *m, const uint32_t *lens,
+                                  uint32_t n_lens, uint32_t ring,
+                                  uint32_t conc, double *out);
+
+/** Peak bytes one `beam_compute_log_z_many` call holds. */
+uint64_t beam_logz_many_bytes(uint32_t n_states, uint32_t n_residues,
+                              uint32_t state_shift, uint32_t n_lens,
+                              uint32_t ring, uint32_t conc);
 
 /**
  * Peak bytes one TILTED forward sweep holds: a layer of edge weights,

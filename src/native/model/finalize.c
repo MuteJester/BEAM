@@ -144,7 +144,7 @@ static const double *hier_ancestor(const HierScratch *h, const BeamModel *m,
 
 /* Finalized packing of a level-k context: most-distant-first forward, the
  * digits reversed (nearest-first) backward. */
-static inline uint32_t hier_fin_ctx(const BeamModel *m, uint32_t dir,
+static inline uint32_t hier_fin_ctx(const BeamModel *m, BeamDir dir,
                                     uint32_t ck, uint32_t k) {
     return dir == BEAM_BWD ? beam_ctx_reverse(ck, k, m->n_alphabet) : ck;
 }
@@ -152,7 +152,7 @@ static inline uint32_t hier_fin_ctx(const BeamModel *m, uint32_t dir,
 /* Write this depth's observed lower rows into their finalized tables, in
  * ascending finalized row order. */
 static BeamError hier_emit_lower(const HierScratch *h, BeamModel *st,
-                                 uint32_t dir, uint32_t d) {
+                                 BeamDir dir, uint32_t d) {
     const uint32_t R = st->n_residues;
     for (uint32_t k = 0; k < st->order; ++k) {
         BeamSparseRows *out = &st->sp_lo[dir][k];
@@ -180,7 +180,7 @@ static int cmp_row_u32(const void *a, const void *b) {
  * ascending, which is depth-major. `cnt` is a locally thawed count table or
  * NULL for the model's own.
  */
-static BeamError list_top_rows(const BeamModel *m, uint32_t dir,
+static BeamError list_top_rows(const BeamModel *m, BeamDir dir,
                                const BeamSparseRows *cnt,
                                uint32_t **rows_out, uint32_t *n_out) {
     *rows_out = NULL; *n_out = 0;
@@ -210,7 +210,7 @@ static BeamError list_top_rows(const BeamModel *m, uint32_t dir,
 }
 
 /* The count row behind a destination row: its source row and counts. */
-static const double *top_counts(const BeamModel *m, uint32_t dir,
+static const double *top_counts(const BeamModel *m, BeamDir dir,
                                 const BeamSparseRows *cnt, uint32_t dst_row,
                                 uint32_t *c_out) {
     const uint32_t d = dst_row / m->n_ctx, j = dst_row % m->n_ctx;
@@ -240,7 +240,7 @@ static void blend_top(const BeamModel *m, const HierScratch *h, uint32_t c,
         lp[x] = prior_cell_log(counts[x], a, log_a, par[x], log_z);
 }
 
-static BeamError finalize_sparse_hier(BeamModel *st, uint32_t dir,
+static BeamError finalize_sparse_hier(BeamModel *st, BeamDir dir,
                                       const BeamSparseRows *cnt) {
     const uint32_t R = st->n_residues;
     const uint32_t nr = beam_count_n_rows(st);
@@ -308,7 +308,7 @@ static BeamError finalize_sparse_hier(BeamModel *st, uint32_t dir,
                                          NULL);
 }
 
-static BeamError finalize_sparse_direction(BeamModel *st, uint32_t dir) {
+static BeamError finalize_sparse_direction(BeamModel *st, BeamDir dir) {
     /*
      * One expanded count table alive at a time, when the model arrives
      * frozen -- a load, or a re-finalize after freezing. A model whose counts
@@ -331,7 +331,7 @@ static BeamError finalize_sparse_direction(BeamModel *st, uint32_t dir) {
  * ancestor. Bit-identical to what the sparse lookup resolves. The lower
  * levels are kept as well, so both forms carry the same finalized state.
  */
-static BeamError finalize_dense_direction(BeamModel *st, uint32_t dir) {
+static BeamError finalize_dense_direction(BeamModel *st, BeamDir dir) {
     const uint32_t R = st->n_residues, nc = st->n_ctx;
     BeamError err = BEAM_OK;
     for (uint32_t k = 0; k < st->order && err == BEAM_OK; ++k)
@@ -564,7 +564,7 @@ static double evidence_argmax(const Evidence *e) {
 
 /* Level k's observed rows of one direction, against parents built with the
  * strengths already fitted for the levels below it. */
-static BeamError evidence_collect(BeamModel *st, uint32_t dir, uint32_t k,
+static BeamError evidence_collect(BeamModel *st, BeamDir dir, uint32_t k,
                                   Evidence *e) {
     const uint32_t R = st->n_residues, nc = st->n_ctx;
     BeamSparseRows local;
@@ -762,7 +762,7 @@ static BeamError finalize_tables(BeamModel *st) {
         const uint64_t per_len = beam_logz_sweep_bytes(st->n_states,
                                                        st->n_residues,
                                                        st->state_shift);
-        const uint32_t conc = beam_budget_concurrency(per_len, nw ? nw : 1u);
+        uint32_t conc = beam_budget_concurrency(per_len, nw ? nw : 1u);
         if (nw && conc == 0u) {
             const uint32_t at = work[0];
             free(work);
@@ -770,20 +770,104 @@ static BeamError finalize_tables(BeamModel *st) {
                                       at, per_len);
         }
 
-        int failed = BEAM_OK;
-#ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
-                num_threads(conc ? (int)conc : 1)
-#endif
-        for (int64_t k = 0; k < (int64_t)nw; ++k) {
-            double z = 0.0;
-            const BeamError e = beam_compute_log_z(st, work[k], &z, NULL);
-            if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; }
-            else st->log_z[work[k]] = z;
+        /*
+         * Every one of these sweeps reads the same rows: a row depends on
+         * its depth and context, not on the length being summed. So two
+         * things are worked out once, before any of them starts, and held
+         * for the loop (row_home.c):
+         *
+         *   - where each row lives. On a small corpus nearly all are
+         *     unobserved, and each read walked the hierarchy to its
+         *     ancestor again -- 80% of a finalize on a one-sequence
+         *     nucleotide model, four billion walks to nine million answers;
+         *   - each stored row as linear weights, so that a sweep multiplies
+         *     two of them per edge where it called `exp` on their sum.
+         *
+         * Both are scratch and come out of the budget before the sweeps
+         * divide the rest. Whatever does not fit beside at least one sweep
+         * is skipped rather than refused: without the homes a read walks to
+         * the same row, and without the linear copy a sweep exponentiates
+         * the cells it reads, to the same weights.
+         */
+        uint64_t held = 0u;
+        if (nw) {
+            held = beam_row_scratch_install(st, per_len);
+            const uint64_t room = beam_model_memory_budget() - held;
+            if (per_len && room / per_len < conc)
+                conc = (uint32_t)(room / per_len);
         }
+
+        /*
+         * With the linear copy in place the lengths run independently: a
+         * sweep reads the rows its reached states need and multiplies, and
+         * there is nothing left for lengths to share. Measured on one
+         * thread and sixteen, against the sweep that called `exp` per edge:
+         *
+         *     nt order 6, one sequence     5.07 -> 1.70 s    1.31 -> 0.29 s
+         *     aa order 4, 5,000 sequences  17.2 -> 4.79 s    4.38 -> 2.16 s
+         *
+         * WITHOUT it -- a model whose stored rows do not fit the budget as
+         * doubles -- a sweep has to exponentiate what it reads, two cells
+         * per edge. Then the lengths are advanced together instead
+         * (`beam_compute_log_z_many`), sixteen at a time or one per thread
+         * where the team is wider, so that each layer's cells are
+         * exponentiated once for the group: 16.4 -> 7.40 s and 3.29 ->
+         * 2.72 s on that amino-acid model with the copy withheld. The group
+         * holds a block of weights per length, out of the budget like
+         * everything else here; where not even that fits, the lengths run
+         * independently and exponentiate as they go.
+         *
+         * Three routes, one arithmetic (`beam_lin_cell`): the partition
+         * functions do not depend on which was taken.
+         */
+        uint32_t group = 0u;
+        if (st->cfg.sparse && nw >= 2u && !st->row_lin_store[BEAM_FWD]) {
+            const uint64_t budget = beam_model_memory_budget();
+            uint32_t want = conc > 16u ? conc : 16u;
+            if (want > nw) want = nw;
+            const uint32_t least = conc > 2u ? conc : 2u;
+            for (uint32_t g = want; g >= least; --g) {
+                const uint64_t need = beam_logz_many_bytes(
+                    st->n_states, st->n_residues, st->state_shift, g, g,
+                    conc < g ? conc : g);
+                if (held < budget && need <= budget - held) { group = g; break; }
+            }
+        }
+
+        BeamWorst failed = BEAM_OK;
+        if (group) {
+            /* `work` is descending, so a group is a run of it spanning fewer
+             * than `group` values: the span a ring of `group` depths shares
+             * completely. */
+            double *z = (double *)malloc((size_t)group * sizeof(double));
+            if (!z) failed = BEAM_EALLOC("the per-group partition "
+                                         "functions");
+            for (uint32_t a = 0; a < nw && failed == BEAM_OK; ) {
+                uint32_t b = a + 1u;
+                while (b < nw && work[a] - work[b] < group) ++b;
+                const BeamError e = beam_compute_log_z_many(
+                    st, work + a, b - a, group, conc, z);
+                if (e != BEAM_OK) { failed = e; break; }
+                for (uint32_t k = a; k < b; ++k) st->log_z[work[k]] = z[k - a];
+                a = b;
+            }
+            free(z);
+        } else {
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(dynamic, 1) \
+                    reduction(max:failed) num_threads(conc ? (int)conc : 1)
+#endif
+            for (int64_t k = 0; k < (int64_t)nw; ++k) {
+                double z = 0.0;
+                const BeamError e = beam_compute_log_z(st, work[k], &z, NULL);
+                if (e != BEAM_OK) failed = beam_worst_of(failed, e);
+                else st->log_z[work[k]] = z;
+            }
+        }
+        beam_row_scratch_drop(st);
         free(work);
         if (failed != BEAM_OK)
-            return BEAM_FAIL((BeamError)failed,
+            return BEAM_FAIL(beam_worst_error(failed),
                             "finalize: a partition function could not be "
                             "computed");
     }

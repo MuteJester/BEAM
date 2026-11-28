@@ -97,16 +97,32 @@ BeamError beam_model_temper(BeamModel *m, double t) {
      * untempered partition was already dead stays dead: tempering reweights
      * the support, it does not widen it.
      */
+    /*
+     * The sweeps read the tables through a VIEW that carries the rows' homes
+     * and their linear weights (row_home.c), so that the model itself never
+     * holds scratch a reader on another thread could find half installed.
+     * A shallow copy shares the tables just scaled above; only the scratch
+     * pointers are the view's own.
+     */
+    BeamModel view = *m;
+    (void)beam_row_scratch_install(
+        &view, beam_logz_sweep_bytes(m->n_states, m->n_residues,
+                                     m->state_shift));
     for (uint32_t L = 0; L < m->n_len_slots; ++L) {
         if (L >= 1u && isfinite(m->log_pi[L]) && isfinite(z1[L])) {
             double z = -INFINITY;
-            const BeamError e = beam_compute_log_z(m, L, &z, NULL);
-            if (e != BEAM_OK) { free(z1); return e; }
+            const BeamError e = beam_compute_log_z(&view, L, &z, NULL);
+            if (e != BEAM_OK) {
+                beam_row_scratch_drop(&view);
+                free(z1);
+                return e;
+            }
             m->log_z[L] = z;
         } else {
             m->log_z[L] = -INFINITY;
         }
     }
+    beam_row_scratch_drop(&view);
 
     /*
      * pi_t(L) proportional to pi(L)^t * Z_t(L) / Z(L)^t.

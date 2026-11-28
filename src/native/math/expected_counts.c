@@ -317,7 +317,7 @@ typedef struct {
 } Accum;
 
 /** Add `g` to one cell of one anchor's table. */
-static bool bump(Accum *ac, uint32_t dir, uint32_t row, uint32_t x, double g) {
+static bool bump(Accum *ac, BeamDir dir, uint32_t row, uint32_t x, double g) {
     double *w = rowmap_row(&ac->map[dir], row);
     if (!w) return false;
     w[x] += g;

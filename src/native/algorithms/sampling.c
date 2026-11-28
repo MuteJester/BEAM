@@ -247,6 +247,24 @@ BeamError beam_model_sample(const BeamModel *m, uint32_t n,
     for (uint32_t L = m->n_len_slots; L-- > 1; ) if (cnt[L]) work[nw++] = L;
 
     /*
+     * Every length's backward pass reads the same rows, so they are read
+     * through the rows' homes (`beam_rows_view`) -- when there are enough
+     * passes to repay resolving them. One draw is not: on a nucleotide model
+     * at order 6 and length 100 a single draw took 0.06 s and resolving the
+     * homes first made it 0.25 s. A thousand draws there land on most of the
+     * lengths and fall from 66 s to 24 s. So the homes are resolved when the
+     * passes add up to four full-length ones, and otherwise used only if an
+     * earlier analytic left them in the cache.
+     */
+    BeamModel rows;
+    {
+        uint64_t layers = 0u;
+        for (uint32_t k = 0; k < nw; ++k) layers += work[k];
+        m = layers >= 4ull * m->max_len ? beam_rows_view(m, &rows)
+                                        : beam_rows_view_if_held(m, &rows);
+    }
+
+    /*
      * `work` descends, so `work[0]` is the longest length and its backward
      * field is the largest. Refused here rather than inside the loop because
      * `beam_set_error` is thread-local: a refusal raised on a worker reaches
@@ -265,7 +283,7 @@ BeamError beam_model_sample(const BeamModel *m, uint32_t n,
         return beam_budget_refuse("an ancestral sampling sweep", at, per_draw);
     }
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc)
@@ -274,11 +292,11 @@ BeamError beam_model_sample(const BeamModel *m, uint32_t n,
         const uint32_t L = work[k];
         const BeamError e = sample_fixed(m, L, cnt[L], &sub[L], out, out_lengths,
                                         slots + start[L]);
-        if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; }
+        if (e != BEAM_OK) failed = beam_worst_of(failed, e);
     }
     free(cnt); free(start); free(sub); free(work);
     free(len_of); free(slots);
     if (failed != BEAM_OK)
-        return BEAM_FAIL((BeamError)failed, "sample: a per-length draw failed");
+        return BEAM_FAIL(beam_worst_error(failed), "sample: a per-length draw failed");
     return BEAM_OK;
 }

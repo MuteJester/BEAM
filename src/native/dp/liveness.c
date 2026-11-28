@@ -107,18 +107,14 @@ static uint64_t live_bytes(const BeamLive *L) {
     return b;
 }
 
-static int cmp_u32(const void *a, const void *b) {
-    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
-}
-
 /**
  * Order the ENTRIES of an ascending index list so the low digits vary
  * slowest: `in[out[k]] % sk` non-decreasing in `k`.
  *
  * A counting sort over the `state_shift` buckets, which is 9,261 at order 4 --
  * cheaper than a comparison sort and stable, though stability does not matter
- * here since the destination is only a fetch order.
+ * here: the order is used to fetch weights and to group the sources that
+ * share their low digits, and neither cares how a group is arranged.
  *
  * It emits POSITIONS rather than states so the caller can write what it
  * learns about `in[j]` straight back into a list that is parallel to `in` and
@@ -133,6 +129,72 @@ static void sort_low_digit(const uint32_t *in, uint32_t n, uint32_t sk,
     for (uint32_t k = 0; k < n; ++k) cnt[in[k] % sk + 1u]++;
     for (uint32_t b = 0; b < sk; ++b) cnt[b + 1u] += cnt[b];
     for (uint32_t k = 0; k < n; ++k) out[cnt[in[k] % sk]++] = k;
+}
+
+/* Whether `v[0..n)` strictly ascends. */
+static inline bool live_ascends(const uint32_t *v, uint32_t n) {
+    for (uint32_t k = 1; k < n; ++k)
+        if (v[k - 1u] >= v[k]) return false;
+    return true;
+}
+
+/* Whether every index list of `L` strictly ascends: what every consumer
+ * relies on to accumulate in the order the dense loops did. */
+static inline bool live_lists_ascend(const BeamLive *L) {
+    for (uint32_t i = 0; i <= L->len; ++i)
+        if (!live_ascends(L->reached[i], L->n_reached[i])
+            || !live_ascends(L->live[i], L->n_live[i]))
+            return false;
+    return true;
+}
+
+/*
+ * Whether every edge that leaves any state, on any layer of any length, is
+ * finite -- so that a frontier's edge bits are all set and none of them has
+ * to be read out of a weight.
+ *
+ * An edge's weight is `weight_forward * f`, plus `weight_backward * b` once
+ * there is a residue old enough to settle, where `f` and `b` are cells of the
+ * finalized tables. Under the hierarchical prior no cell is dead: a prior
+ * strength must be positive, the tables are formed in logs, and a model
+ * built with the weakest strength a double can hold still has every cell
+ * finite. That is every model the library builds. But it is a property of
+ * the tables in hand, so it is established from them rather than assumed, by
+ * finding their least cell once (`beam_rows_least_cell`) and keeping it
+ * where everything else derived from the tables is kept and dropped.
+ *
+ * With weights that are not negative, a product or a sum rounds to no less
+ * than the same product or sum of smaller operands. So if the least cell
+ * gives a finite forward term and a finite sum, every cell does, and the
+ * test below is the whole proof. It is false, and the weights are read as
+ * before, for a table with a dead cell, for a weight large enough to
+ * overflow, and for a weight that is negative or not a number.
+ */
+bool beam_live_edges_all_finite(const BeamModel *m) {
+    double least;
+    if (!beam_live_cache_least_cell(m, &least)) {
+        least = beam_rows_least_cell(m);
+        beam_live_cache_least_cell_publish(m, least);
+    }
+    const double wf = m->cfg.weight_forward;
+    const double wb = m->cfg.weight_backward;
+    if (!(wf >= 0.0 && wb >= 0.0)) return false;
+    const double f = wf * least;
+    return f > -INFINITY && f + wb * least > -INFINITY;
+}
+
+/* Whether every reached state of layer `i` has a finite weight on every
+ * residue: what a checked build holds the shortcut above to, a layer at a
+ * time. `row` is scratch for one state's weights. */
+static inline bool layer_edges_all_finite(const BeamModel *m, uint32_t i,
+                                          uint32_t len, const BeamLive *L,
+                                          double *row) {
+    for (uint32_t j = 0; j < L->n_reached[i]; ++j) {
+        beam_state_weights(m, i, len, L->reached[i][j], row);
+        for (uint32_t x = 0; x < m->n_residues; ++x)
+            if (row[x] == -INFINITY) return false;
+    }
+    return true;
 }
 
 static BeamError trim_frontier(const BeamModel *m, uint32_t len, BeamLive *L) {
@@ -151,22 +213,28 @@ static BeamError trim_frontier(const BeamModel *m, uint32_t len, BeamLive *L) {
     L->edge_bits = (uint32_t **)calloc(len + 1u, sizeof(uint32_t *));
     L->n_live    = (uint32_t *)calloc(len + 1u, sizeof(uint32_t));
     L->n_reached = (uint32_t *)calloc(len + 1u, sizeof(uint32_t));
-    uint8_t  *seen = (uint8_t *)calloc(S, 1);
     uint32_t *buf  = (uint32_t *)malloc((size_t)S * sizeof(uint32_t));
     uint32_t *order_buf = (uint32_t *)malloc((size_t)S * sizeof(uint32_t));
     uint32_t *bucket = (uint32_t *)malloc(((size_t)SK + 1u) * sizeof(uint32_t));
     double   *row  = (double *)malloc((size_t)R * sizeof(double));
 #define BEAM_FRONTIER_FAIL()                                                   \
-    do { free(seen); free(buf); free(row); free(order_buf); free(bucket);     \
+    do { free(buf); free(row); free(order_buf); free(bucket);                 \
          beam_live_free(L);                                                        \
          return BEAM_EALLOC("the frontier-trim buffers"); } while (0)
     if (!L->mask || !L->live || !L->reached || !L->edge_bits || !L->n_live
-        || !L->n_reached || !seen || !buf || !row || !order_buf || !bucket)
+        || !L->n_reached || !buf || !row || !order_buf || !bucket)
         BEAM_FRONTIER_FAIL();
     for (uint32_t i = 0; i <= len; ++i) {
         L->mask[i] = (uint64_t *)calloc(BW, sizeof(uint64_t));
         if (!L->mask[i]) BEAM_FRONTIER_FAIL();
     }
+
+    /* All residues' bits when no edge of this model is dead, and 0 when the
+     * bits have to come from the weights. A length the model has no slot for
+     * is not one its tables were built for, and is left to the weights. */
+    const uint32_t every_edge =
+        (len < m->n_len_slots && beam_live_edges_all_finite(m))
+            ? (uint32_t)((1ull << R) - 1u) : 0u;
 
     /* ── pass 1: forward reachability, and the edge bits it distils ── */
     L->reached[0] = (uint32_t *)malloc(sizeof(uint32_t));
@@ -207,32 +275,53 @@ static BeamError trim_frontier(const BeamModel *m, uint32_t len, BeamLive *L) {
          * computed in.
          */
         sort_low_digit(L->reached[i], nr, SK, bucket, order_buf);
-        for (uint32_t k = 0; k < nr; ++k) {
-            const uint32_t j = order_buf[k];
-            beam_state_weights(m, i, len, L->reached[i][j], row);
-            uint32_t b = 0;
-            for (uint32_t x = 0; x < R; ++x)
-                if (row[x] != -INFINITY) b |= 1u << x;
-            eb[j] = b;
-        }
-        /* Expansion reads the bits, so it costs no table lookups at all and
-         * is free to run in ASCENDING source order. Which target set comes
-         * out does not depend on the order -- it is a set, and it is sorted
-         * below either way. */
-        for (uint32_t j = 0; j < nr; ++j) {
-            const uint32_t base = (L->reached[i][j] % SK) * A;
-            uint32_t b = eb[j];
-            while (b) {
-                const uint32_t x = (uint32_t)__builtin_ctz(b);
-                b &= b - 1u;
-                const uint32_t to = base + x;
-                if (seen[to]) continue;
-                seen[to] = 1u;
-                buf[n++] = to;
+        if (every_edge) {
+            /* Nothing to fetch: the weights were being built, a row per
+             * state and a cell per edge, to learn that each was finite. */
+            for (uint32_t j = 0; j < nr; ++j) eb[j] = every_edge;
+            BEAM_INVARIANT(layer_edges_all_finite(m, i, len, L, row),
+                           "a model whose least cell is finite has no dead "
+                           "edge on any layer");
+        } else {
+            for (uint32_t k = 0; k < nr; ++k) {
+                const uint32_t j = order_buf[k];
+                beam_state_weights(m, i, len, L->reached[i][j], row);
+                uint32_t b = 0;
+                for (uint32_t x = 0; x < R; ++x)
+                    if (row[x] != -INFINITY) b |= 1u << x;
+                eb[j] = b;
             }
         }
-        for (uint32_t k = 0; k < n; ++k) seen[buf[k]] = 0u;   /* touched only */
-        qsort(buf, n, sizeof(uint32_t), cmp_u32);
+        /*
+         * Expansion reads the bits, so it costs no table lookups at all, and
+         * it walks the sources in the low-digit order the fetch above just
+         * used, because that order hands the targets over already sorted.
+         *
+         * A source `oldest * SK + t` leads to `t * A + x`: its targets depend
+         * on its low digits alone. In low-digit order the sources that share
+         * a `t` are neighbours, so their bits can be gathered into one word,
+         * and `t` ascends from one group to the next, so `t * A + x` does
+         * too -- every target once, in ascending order, as it is written.
+         *
+         * This loop used to run in ascending source order, mark each target
+         * in a byte per state so as to list it once, and sort the list
+         * afterwards. The set is the same one, and nothing is left to sort.
+         */
+        {
+            const uint32_t *rd = L->reached[i];
+            for (uint32_t k = 0; k < nr; ) {
+                const uint32_t t = rd[order_buf[k]] % SK;
+                uint32_t b = 0;
+                do b |= eb[order_buf[k++]];
+                while (k < nr && rd[order_buf[k]] % SK == t);
+                const uint32_t base = t * A;
+                while (b) {
+                    const uint32_t x = (uint32_t)__builtin_ctz(b);
+                    b &= b - 1u;
+                    buf[n++] = base + x;
+                }
+            }
+        }
         L->n_reached[i + 1] = n;
         if (n) {
             L->reached[i + 1] = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
@@ -302,7 +391,10 @@ static BeamError trim_frontier(const BeamModel *m, uint32_t len, BeamLive *L) {
     }
 #undef BEAM_FRONTIER_FAIL
 
-    free(seen); free(buf); free(row); free(order_buf); free(bucket);
+    free(buf); free(row); free(order_buf); free(bucket);
+    BEAM_INVARIANT(live_lists_ascend(L),
+                   "a frontier's reached and live states are listed in "
+                   "strictly ascending order");
     return BEAM_OK;
 }
 
@@ -367,16 +459,16 @@ BeamError beam_live_acquire(const BeamModel *m, uint32_t len,
 
 /**
  * Re-derive everything `trim_frontier` claims and report the first claim that
- * does not hold. See `edge_model_internal.h` for the codes.
+ * does not hold. See `beam/live_frontier.h` for the verdicts.
  *
- * The expensive one is code 5: for EVERY reached state of EVERY layer it
- * rebuilds the weights the frontier distilled its mask from and checks the
- * twenty bits one at a time. That is the single new invariant R2 introduces,
- * and it is the one that cannot be inferred from a matching answer -- a wrong
- * bit on a state nothing else reaches would leave every published number
- * unchanged until the day a model reached it.
+ * The expensive one is `BEAM_LIVE_SELFCHECK_BITS`: for EVERY reached state
+ * of EVERY layer it rebuilds the weights the frontier distilled its mask
+ * from and checks the twenty bits one at a time. That is the single new
+ * invariant R2 introduces, and it is the one that cannot be inferred from a
+ * matching answer -- a wrong bit on a state nothing else reaches would leave
+ * every published number unchanged until the day a model reached it.
  */
-int beam_live_selfcheck(const BeamModel *m, uint32_t len) {
+BeamLiveCheck beam_live_selfcheck(const BeamModel *m, uint32_t len) {
     if (!m || !m->finalized) return BEAM_LIVE_SELFCHECK_BUILD;
     const uint32_t R  = m->n_residues;
     const uint32_t S  = m->n_states;
@@ -386,9 +478,14 @@ int beam_live_selfcheck(const BeamModel *m, uint32_t len) {
     if (trim_frontier(m, len, &L) != BEAM_OK)
         return BEAM_LIVE_SELFCHECK_BUILD;
 
-    int rc = 0;
+    BeamLiveCheck rc = BEAM_LIVE_OK;
     double *row = (double *)malloc((size_t)R * sizeof(double));
-    if (!row) { beam_live_free(&L); return BEAM_LIVE_SELFCHECK_BUILD; }
+    uint8_t *led = (uint8_t *)malloc(S);
+    if (!row || !led) {
+        free(row); free(led);
+        beam_live_free(&L);
+        return BEAM_LIVE_SELFCHECK_BUILD;
+    }
 
     if (L.n_reached[0] != 1u || L.reached[0][0] != S - 1u)
         rc = BEAM_LIVE_SELFCHECK_ROOT;
@@ -426,18 +523,34 @@ int beam_live_selfcheck(const BeamModel *m, uint32_t len) {
 
         /* THE new invariant: bit x of edge_bits[i][k] iff the edge leaving
          * reached[i][k] on residue x is finite. */
+        memset(led, 0, S);
         for (uint32_t k = 0; k < L.n_reached[i]; ++k) {
             beam_state_weights(m, i, len, L.reached[i][k], row);
             uint32_t want = 0;
-            for (uint32_t x = 0; x < R; ++x)
-                if (row[x] != -INFINITY) want |= 1u << x;
+            for (uint32_t x = 0; x < R; ++x) {
+                if (row[x] == -INFINITY) continue;
+                want |= 1u << x;
+                led[(L.reached[i][k] % SK) * m->n_alphabet + x] = 1u;
+            }
             if (L.edge_bits[i][k] != want)
                 { rc = BEAM_LIVE_SELFCHECK_BITS; break; }
         }
-        (void)SK;
+        if (rc) break;
+
+        /* The next layer is exactly the states those finite edges lead to:
+         * each of them listed, and nothing else. Taken from the weights
+         * rather than from the bits, and marked a state at a time, so it
+         * shares nothing with the way the frontier lists them. */
+        uint32_t n_led = 0;
+        for (uint32_t s = 0; s < S; ++s) n_led += led[s];
+        if (n_led != L.n_reached[i + 1u])
+            { rc = BEAM_LIVE_SELFCHECK_REACH_SET; break; }
+        for (uint32_t k = 0; k < L.n_reached[i + 1u]; ++k)
+            if (!led[L.reached[i + 1u][k]])
+                { rc = BEAM_LIVE_SELFCHECK_REACH_SET; break; }
     }
 
-    free(row);
+    free(row); free(led);
     beam_live_free(&L);
     return rc;
 }

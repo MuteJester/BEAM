@@ -119,7 +119,7 @@ static BeamError real_terms(const BeamModel *m, const double *qs, uint32_t nq,
         LiveHandle h;
         if (beam_live_acquire(m, work[k], &h) == BEAM_OK) beam_live_release(&h);
     }
-    int failed = BEAM_OK;
+    BeamError failed = BEAM_OK;
     const uint32_t width = plan.width, nb = plan.n_stretches;
     const uint64_t items = (uint64_t)nw * nb;
     BeamRealWork *wk = NULL;
@@ -143,13 +143,13 @@ static BeamError real_terms(const BeamModel *m, const double *qs, uint32_t nq,
         const uint32_t wq = nq - q0 < width ? nq - q0 : width;
         const BeamError e = jet_sweep_real(m, wk, L, qs + q0, wq,
                                            lzs + (size_t)q0 * n + L, n);
-        if (e != BEAM_OK) failed = (int)e;
+        if (e != BEAM_OK) failed = e;
     }
     beam_real_work_free(wk);
     free(work);
     if (failed != BEAM_OK) {
         free(lzs);
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(failed,
                         "a per-length tilted sweep could not be computed");
     }
     /* Per order, scanned in ascending length. */
@@ -306,7 +306,7 @@ BeamError beam_model_log_mellin_complex(const BeamModel *m, const double *q_re,
         return beam_budget_refuse("a complex tilted per-length sweep", at, need);
     }
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc)
@@ -318,12 +318,12 @@ BeamError beam_model_log_mellin_complex(const BeamModel *m, const double *q_re,
         const BeamError e = jet_sweep_cfan(m, L, q_re + q0, q_im + q0, wq,
                                            lmod + (size_t)q0 * n + L,
                                            lph + (size_t)q0 * n + L, n);
-        if (e != BEAM_OK && (int)e > failed) failed = (int)e;
+        if (e != BEAM_OK) failed = beam_worst_of(failed, e);
     }
     free(work);
     if (failed != BEAM_OK) {
         free(lmod); free(lph);
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                         "a complex per-length tilted sweep could not be computed");
     }
 
@@ -480,7 +480,7 @@ BeamError beam_model_log_mellin_line(const BeamModel *m, double re, double im0,
 
     /* One (length, stretch) at a time; each uses every thread, and all of
      * them one workspace. */
-    int failed = BEAM_OK;
+    BeamError failed = BEAM_OK;
     const uint64_t items = (uint64_t)nw * nb;
     BeamLineWork *wk = NULL;
     /* Each length's live frontier first, all at once, into the model's
@@ -516,13 +516,13 @@ BeamError beam_model_log_mellin_line(const BeamModel *m, double re, double im0,
         const BeamError e = jet_sweep_line(m, wk, L, re, im0, dim, q0, wq,
                                            lmod + (size_t)q0 * n + L,
                                            lph + (size_t)q0 * n + L, n);
-        if (e != BEAM_OK) failed = (int)e;
+        if (e != BEAM_OK) failed = e;
     }
     beam_line_work_free(wk);
     free(work);
     if (failed != BEAM_OK) {
         free(lmod); free(lph);
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(failed,
                         "a complex per-length line sweep could not be computed");
     }
 

@@ -38,7 +38,7 @@ static void posterior_table(double *dst, const double *src, size_t n_rows,
 
 /** Row-addressed posterior used whenever either operand is sparse. */
 static bool posterior_rows(BeamModel *dst_m, const BeamModel *src_m,
-                           uint32_t dir,
+                           BeamDir dir,
                            double kappa) {
     const uint32_t nr = beam_count_n_rows(dst_m);
     const uint32_t R = dst_m->n_residues;

@@ -244,7 +244,7 @@ BeamError beam_model_surprisal_by_depth(const BeamModel *m, double q,
     }
     if (conc < 1u) conc = 1u;
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc)
@@ -252,12 +252,12 @@ BeamError beam_model_surprisal_by_depth(const BeamModel *m, double q,
     for (int64_t k = 0; k < (int64_t)nw; ++k) {
         const BeamError e = by_depth_one(m, work[k], q,
                                         rows + (size_t)work[k] * W);
-        if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; }
+        if (e != BEAM_OK) failed = beam_worst_of(failed, e);
     }
     free(work);
     if (failed != BEAM_OK) {
         free(rows); free(terms);
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                         "surprisal_by_depth: a per-length sweep failed");
     }
 

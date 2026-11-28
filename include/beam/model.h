@@ -571,6 +571,12 @@ uint64_t beam_model_memory_bytes(const BeamModel *m);
  *   repertoire      13.8 MB   15.1 MB        29.2 MB
  *   foundation     806.7 MB  382.1 MB     1,190.4 MB
  *
+ * On a sparse model the figure also counts an index of where each table row
+ * is stored, which the analytics that sweep every length resolve once and
+ * share: four bytes per row and direction, 37 MB on a nucleotide model at
+ * order 6 and length 100. It is held under the same bound and released by
+ * the same call.
+ *
  * Zero before the first analytic, and after `beam_model_drop_caches`.
  */
 uint64_t beam_model_live_cache_bytes(const BeamModel *m);

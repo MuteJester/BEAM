@@ -13,6 +13,7 @@
 #include "beam/model.h"
 #include "beam/model_state.h"
 #include "beam/alphabet.h"
+#include "beam/check.h"
 
 /* ── Context extraction ──────────────────────────────────────── */
 
@@ -215,6 +216,9 @@ static inline uint32_t beam_state_oldest(uint32_t state,
  */
 static inline uint32_t beam_row(const BeamModel *m, uint32_t depth,
                                 uint32_t ctx) {
+    BEAM_INVARIANT(depth < m->max_len && ctx < m->n_ctx,
+                   "a row is addressed inside its table: the depth is below "
+                   "max_length and the context below n_ctx");
     return depth * m->n_ctx + ctx;
 }
 

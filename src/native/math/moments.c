@@ -67,7 +67,7 @@ BeamError beam_model_surprisal_moments(const BeamModel *m, double q,
         return beam_budget_refuse("a moment sweep", at, need);
     }
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc)
@@ -76,11 +76,11 @@ BeamError beam_model_surprisal_moments(const BeamModel *m, double q,
         double lz = 0.0;
         const BeamError je = jet_sweep(m, work[k], q, order,
                                       jets + (size_t)work[k] * NM, &lz);
-        if (je != BEAM_OK) { if ((int)je > failed) failed = (int)je; }
+        if (je != BEAM_OK) failed = beam_worst_of(failed, je);
     }
     if (failed != BEAM_OK) {
         free(jets); free(work); free(mom); free(acc); free(terms);
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                         "surprisal_moments: a per-length jet sweep failed");
     }
     free(work);
@@ -174,7 +174,7 @@ BeamError beam_model_length_derivatives(const BeamModel *m, double q,
         return beam_budget_refuse("a moment sweep", at, need);
     }
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc)
@@ -183,11 +183,11 @@ BeamError beam_model_length_derivatives(const BeamModel *m, double q,
         double lz = 0.0;
         const BeamError je = jet_sweep(m, work[k], q, order,
                                       jets + (size_t)work[k] * NM, &lz);
-        if (je != BEAM_OK) { if ((int)je > failed) failed = (int)je; }
+        if (je != BEAM_OK) failed = beam_worst_of(failed, je);
     }
     if (failed != BEAM_OK) {
         free(terms); free(jets); free(work);
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                         "length_derivatives: a per-length jet sweep failed");
     }
     free(work);

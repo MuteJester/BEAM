@@ -897,7 +897,7 @@ BeamError beam_model_spectra_by_length(const BeamModel *m, bool counting,
     if (th > 1 && conc < (uint32_t)th && conc < nw) conc = 1u;
     if (conc < 1u) conc = 1u;
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
     if (conc <= 1u) {
         /* No enclosing parallel region at all: one with a single thread is
          * still an ACTIVE region, and would serialise every sweep inside it.
@@ -908,7 +908,7 @@ BeamError beam_model_spectra_by_length(const BeamModel *m, bool counting,
             const BeamError err = spectrum_one(m, counting, work[k], bins, ds,
                                               weights + (size_t)work[k] * bins,
                                               NULL, ew == BEAM_OK ? &wk : NULL);
-            if (err != BEAM_OK && (int)err > failed) failed = (int)err;
+            if (err != BEAM_OK) failed = beam_worst_of(failed, err);
         }
         if (ew == BEAM_OK) spec_work_free(&wk);
     } else {
@@ -921,12 +921,12 @@ BeamError beam_model_spectra_by_length(const BeamModel *m, bool counting,
             const BeamError err = spectrum_one(m, counting, L, bins, ds,
                                               weights + (size_t)L * bins, NULL,
                                               NULL);
-            if (err != BEAM_OK) { if ((int)err > failed) failed = (int)err; }
+            if (err != BEAM_OK) failed = beam_worst_of(failed, err);
         }
     }
     free(work);
     if (failed != BEAM_OK)
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                         "spectra_by_length: a per-length sweep failed");
     return BEAM_OK;
 }

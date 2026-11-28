@@ -275,6 +275,9 @@ out:
 BeamError beam_model_entropy(const BeamModel *m, double *out) {
     if (!m || !out) return BEAM_ENULL(!m ? "model" : "output buffer");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
     const uint32_t n = m->n_len_slots;
     uint32_t *work = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
     double *per = (double *)calloc(n, sizeof(double));
@@ -301,7 +304,7 @@ BeamError beam_model_entropy(const BeamModel *m, double *out) {
         return beam_budget_refuse("an expected-weight sweep", at, need);
     }
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc_e)
@@ -309,12 +312,12 @@ BeamError beam_model_entropy(const BeamModel *m, double *out) {
     for (int64_t k = 0; k < (int64_t)nw; ++k) {
         double e = 0.0;
         const BeamError err = expected_raw(m, work[k], &e);
-        if (err != BEAM_OK) { if ((int)err > failed) failed = (int)err; }
+        if (err != BEAM_OK) failed = beam_worst_of(failed, err);
         else per[work[k]] = e;
     }
     if (failed != BEAM_OK) {
         free(work); free(per);
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                         "entropy: a per-length sweep could not be computed");
     }
     /* Accumulated in ascending length, exactly as the serial loop did. */
@@ -334,6 +337,9 @@ BeamError beam_model_hill_number(const BeamModel *m, double alpha,
                                     double *out) {
     if (!m || !out) return BEAM_ENULL(!m ? "model" : "output buffer");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     if (fabs(alpha - 1.0) < 1e-12) {
         double h = 0.0;
@@ -370,7 +376,7 @@ BeamError beam_model_hill_number(const BeamModel *m, double alpha,
         return beam_budget_refuse("a tilted forward sweep", at, need);
     }
 
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
 #ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
             num_threads((int)conc_z)
@@ -378,12 +384,12 @@ BeamError beam_model_hill_number(const BeamModel *m, double alpha,
     for (int64_t k = 0; k < (int64_t)nw; ++k) {
         double v = 0.0;
         const BeamError e = tilted_log_z(m, work[k], alpha, &v);
-        if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; }
+        if (e != BEAM_OK) failed = beam_worst_of(failed, e);
         else za[work[k]] = v;
     }
     if (failed != BEAM_OK) {
         free(work); free(za); free(terms);
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                         "hill_number: a per-length tilted sweep failed");
     }
     for (uint32_t L = 1; L < m->n_len_slots; ++L) {

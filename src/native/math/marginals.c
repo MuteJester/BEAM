@@ -25,7 +25,7 @@ BeamError beam_model_length_marginals(const BeamModel *m,
     uint32_t *work = (uint32_t *)malloc((size_t)m->n_len_slots * sizeof(uint32_t));
     if (!work) return BEAM_EALLOC("the per-length work list");
     const uint32_t nw = beam_live_lengths_desc(m, work);
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
     /* Every length is an independent pair of sweeps writing its own slot, so
      * this needs no reduction at all. */
 
@@ -56,14 +56,13 @@ BeamError beam_model_length_marginals(const BeamModel *m,
             /* Same thread-local read-back: without it a failed sweep left a
              * zero in the counting column and the call still returned OK. */
             counting[L] = beam_model_path_count(m, L);
-            const int pe = (int)beam_last_error();
-            if (pe > failed) failed = pe;
+            failed = beam_worst_of(failed, beam_last_error());
         }
         if (generated) generated[L] = exp(m->log_pi[L]);
         if (mean_surprisal || var_surprisal) {
             double mom[3] = {0}, lz = 0.0;
             BeamError e = jet_sweep(m, L, 1.0, 2u, mom, &lz);
-            if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; continue; }
+            if (e != BEAM_OK) { failed = beam_worst_of(failed, e); continue; }
             /* u = -(c_L + raw), so the shift is the same for both moments. */
             const double cL = m->log_pi[L] - m->log_z[L];
             const double e1 = -(cL + mom[1]);
@@ -77,7 +76,7 @@ BeamError beam_model_length_marginals(const BeamModel *m,
     }
     free(work);
     if (failed != BEAM_OK)
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                         "length_marginals: a per-length sweep failed");
     return BEAM_OK;
 }

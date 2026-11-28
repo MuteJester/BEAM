@@ -123,7 +123,47 @@ const BeamLive *beam_live_cache_publish(const BeamModel *m, uint32_t len,
                                         const BeamLive *built, uint64_t bytes,
                                         bool *took_ownership);
 
-/** Release every cached live set. Safe on a model that never built one. */
+/**
+ * The rows' homes the cache holds for `m` (dp/row_home.c), into `home`.
+ *
+ * False when it holds none, and then `*room` says whether `bytes` more would
+ * fit under the bound -- the caller builds only if so, and offers what it
+ * built to `beam_live_cache_homes_publish`.
+ */
+bool beam_live_cache_homes(const BeamModel *m, uint64_t bytes,
+                           const uint32_t *home[BEAM_DIRS], bool *room);
+
+/**
+ * Offer freshly built homes to the cache, under one lock.
+ *
+ * True when the cache holds homes afterwards, with `home` set to them:
+ * `built` if it was adopted, which `*took_ownership` reports, or the ones
+ * another thread published first. False when it holds none, for want of room
+ * or memory. Unless adopted, `built` stays the caller's to free.
+ */
+bool beam_live_cache_homes_publish(const BeamModel *m,
+                                   uint32_t *built[BEAM_DIRS], uint64_t bytes,
+                                   const uint32_t *home[BEAM_DIRS],
+                                   bool *took_ownership);
+
+/**
+ * The least log cell of `m`'s finalized tables, if the cache knows it.
+ *
+ * False until `beam_live_cache_least_cell_publish` has been called since the
+ * cache was last dropped. What the number is, and what it is for, is
+ * `beam_rows_least_cell` in dp.h.
+ */
+bool beam_live_cache_least_cell(const BeamModel *m, double *least);
+
+/** Tell the cache the least cell of `m`'s tables. Kept until the next drop;
+ * does nothing if the cache cannot be made. */
+void beam_live_cache_least_cell_publish(const BeamModel *m, double least);
+
+/** Whether the cache holds the rows' homes, for the tests that assert it. */
+bool beam_live_cache_holds_homes(const BeamModel *m);
+
+/** Release every cached live set, the rows' homes and the least cell. Safe
+ * on a model that never built any. */
 void beam_live_cache_drop(BeamModel *m);
 
 /** What the published entries hold. Zero when there is no cache. */

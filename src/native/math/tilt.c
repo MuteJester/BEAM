@@ -35,7 +35,7 @@ BeamError beam_model_surprisal_tilt(const BeamModel *m, double q,
         return BEAM_EALLOC("the per-length tilt jets");
     }
     const uint32_t nw = beam_live_lengths_desc(m, work);
-    int failed = BEAM_OK;
+    BeamWorst failed = BEAM_OK;
     /* Concurrent sweeps DIVIDE the budget rather than multiplying it. A
      * concurrency of 0 means one sweep does not fit at all, which the sweep
      * itself refuses with the better message, so run one and report that. */
@@ -55,14 +55,14 @@ BeamError beam_model_surprisal_tilt(const BeamModel *m, double q,
     for (int64_t k = 0; k < (int64_t)nw; ++k) {
         double mom[3] = {0}, lz = 0.0;
         const BeamError e = jet_sweep(m, work[k], q, 2u, mom, &lz);
-        if (e != BEAM_OK) { if ((int)e > failed) failed = (int)e; continue; }
+        if (e != BEAM_OK) { failed = beam_worst_of(failed, e); continue; }
         double *j = jets + (size_t)work[k] * 4u;
         j[0] = lz; j[1] = mom[1]; j[2] = mom[2];
     }
     free(work);
     if (failed != BEAM_OK) {
         free(jets); free(terms); free(m1); free(m2);
-        return BEAM_FAIL((BeamError)failed,
+        return BEAM_FAIL(beam_worst_error(failed),
                         "surprisal_tilt: a per-length jet sweep failed");
     }
     for (uint32_t L = 1; L < m->n_len_slots; ++L) {

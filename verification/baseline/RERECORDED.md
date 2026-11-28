@@ -3730,3 +3730,629 @@ behaviour change rather than a note in the documentation.
 
 Previous versions kept as `c_cases.prenesting.txt` and
 `pytest_cases.prenesting.txt`.
+
+# Why the C test inventory was re-recorded for the resolved-row index
+
+Re-recorded 2026-11-22, for the index finalize now builds over the sparse
+tables so that its per-length sweeps stop walking to the same ancestor rows
+once per length (`src/native/dp/row_home.c`).
+
+### `c_cases.txt`: 454 -> 458
+
+Four tests added, all in the new `tests/native/test_row_home.c`, none
+replacing anything:
+
+- `test_a_home_is_the_row_the_walk_returns`
+- `test_a_partition_function_has_the_same_bits_either_way`
+- `test_a_budget_without_room_for_it_finalizes_the_same`
+- `test_a_dense_model_has_nothing_to_resolve`
+
+`diff c_cases.prerowhome.txt c_cases.txt` shows those four lines and no
+others. No existing assertion changed and no numeric baseline moved: the
+gate's saved-model bytes, thread independence and exact-against-enumeration
+checks pass unre-recorded, which is the point of the change.
+
+Mutated against the real build. With the backward ancestor step replaced by
+the forward one in `row_home_of`, the first three fail (a row differs, a
+partition function moves, a narrowed budget finalizes to different bits);
+restored, all four pass. A second mutant, finalize never releasing the
+index, is NOT caught by any assertion and cannot be: finalize installs the
+index on its private copy of the model, so one left behind is a leak and
+nothing else. Under `-fsanitize=address` the same file reports three leaked
+blocks with that mutant and none without.
+
+Three internal symbols are newly external, as the gate notes:
+`beam_row_home_bytes`, `beam_row_home_install`, `beam_row_home_drop`.
+Internal to `src/native/`, declared in `internal/beam/dp.h`, not installed.
+
+Previous version kept as `c_cases.prerowhome.txt`.
+
+# Why the C test inventory was re-recorded for the shared sweep
+
+Re-recorded 2026-11-22, for `beam_compute_log_z_many`
+(`src/native/dp/partition.c`): finalize now advances a group of lengths one
+layer at a time on models where most of a layer's states are unreachable, so
+that the lengths share the rows each layer reads instead of each rebuilding
+them.
+
+### `c_cases.txt`: 458 -> 463
+
+Five tests added, all in the new `tests/native/test_logz_many.c`, none
+replacing anything:
+
+- `test_every_ring_width_gives_the_same_bits`
+- `test_any_set_of_lengths_gives_the_same_bits`
+- `test_the_number_advancing_at_once_changes_nothing`
+- `test_a_dense_model_takes_the_same_driver`
+- `test_the_driver_refuses_what_it_cannot_hold`
+
+`diff c_cases.prelogzmany.txt c_cases.txt` shows those five lines and no
+others. No existing assertion changed and no numeric baseline moved.
+
+`beam_compute_log_z` was restructured to share its layer step with the new
+driver, so it is worth saying what holds it still: `test_row_home` compares
+finalize's output with single sweeps bit for bit, the new file compares the
+grouped driver with single sweeps bit for bit, and the gate's saved-model
+bytes, thread independence and exact-against-enumeration checks pass
+unre-recorded.
+
+Mutated against the real build, six ways, each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| backward half built at the wrong depth | 6 tests in 3 files |
+| accumulation ignores the backward half | 6 tests in 3 files |
+| maximum skips the states with nothing to settle | 6 tests in 3 files (last bits only: -16.839224674899974 against -16.83922467...) |
+| an evicted block is used anyway | `test_every_ring_width...`, `test_any_set_of_lengths...` |
+| forward half built at the wrong depth | 6 tests in 3 files |
+| finalize files a group's results under the wrong length | `test_row_home` x2, `test_finalize_budget` |
+
+The fourth is the one a reader should check, because the path it guards is
+not one finalize takes: finalize sizes the ring to the group's span, so
+nothing is evicted. The test reaches it by asking for a ring narrower than
+the lengths it passes.
+
+Under `-fsanitize=address,undefined` the new file and the two beside it
+report nothing. Under ThreadSanitizer with Archer (`make tsan`,
+`tools/qa/run c --tsan`): 3 suites, 0 with races.
+
+Two internal symbols are newly external: `beam_compute_log_z_many` and
+`beam_logz_many_bytes`. Internal to `src/native/`, declared in
+`internal/beam/dp.h`, not installed.
+
+Previous version kept as `c_cases.prelogzmany.txt`.
+
+# Why the numeric baselines were re-recorded for the linear-domain sum
+
+Re-recorded 2026-11-22. The partition functions are now summed as products of
+exponentiated table rows (`beam_lin_cell`, `src/native/dp/row_home.c`,
+`logz_layer` in `partition.c`) where each edge's weight used to be one
+`exp` of a sum. `exp(a + b)` and `exp(a) * exp(b)` are the same number
+rounded in different places, so log Z moves in its last digits and takes
+every quantity normalised by it along.
+
+This is the first of the three re-records on this branch in which NUMBERS
+move, so what follows is how far, measured rather than argued.
+
+### What moved in the baselines
+
+| file | keys moved | values moved | largest relative change |
+|---|---|---|---|
+| `numeric.json` | 31 of 80 | 134 of 524 | 7.9e-11, `o3/uneven/public[4]` |
+| `threads.json` | 3 of 3 | 33 of 129 | 1.9e-16 |
+| `math_values.json` | 75 of 240 | 75 of 248 | see below; arrays are stored as hashes |
+
+`threads.json` moved because it records the values, not because threads
+matter: the three thread counts still agree with each other bit for bit, in
+the new file as in the old, and a direct check at 1, 2, 4, 7 and 16 threads on
+an amino-acid and a nucleotide model returned identical arrays.
+
+`o3/uneven/public[4]` is an expected count out of the occupancy pipeline,
+which bins the spectrum into 256 atoms and runs numpy's FFT over it. That is
+why check.py already compares the `public` keys to 1e-9 and not exactly, and
+none of them was among the keys the gate reported: the value went from
+0.4089663544393549 to 0.40896635447169255. Excluding those keys the largest
+relative change in `numeric.json` is at the 1e-13 level.
+
+`math_values.json` hashes its arrays, so a hash says "moved" and nothing
+else. The same twenty-nine methods were therefore run on the baseline's own
+two models under both builds and compared value by value (2,560 numbers):
+
+- 1,951 unchanged to the bit;
+- largest elementwise relative change 2.2e-12, in a `surprisal_pdf` value far
+  out in the tail (below 1e-24); 2.6e-13 in the surprisal cumulants, the
+  surprisal statistics and the saddlepoint; everything else under 5e-14;
+- `log_mellin(1)`, whose exact value is 0, went from -2.2e-16 to 8.9e-16 --
+  a relative change of 1.2 and an absolute one of 1.1e-15;
+- no value changed its finiteness and no call changed what it raises.
+
+### What moved for a user, beyond the baselines
+
+Nine models built for the purpose -- real amino-acid CDR3s from 200 to 35,278
+sequences at orders 3 and 4, with and without abundances, and nucleotide
+models from 1 to 2,000 sequences at orders 4 and 6 -- 22,386 values:
+
+| quantity | values | unchanged | largest change |
+|---|---|---|---|
+| log partition function | 455 | 150 | 2.8e-14 |
+| score, sequences trained on | 12,212 | 10,227 | 1.4e-14 |
+| score, sequences never seen | 4,500 | 4,250 | 2.8e-14 |
+| entropy | 9 | 7 | 1.4e-14 |
+| Hill numbers | 45 | 38 | 2.8e-14 relative |
+| length distribution, path count | 473 | 473 | 0 |
+| tempered models (0.5, 2), log Z and scores | 4,306 | 2,267 | 1.6e-13 |
+| 2,000 seeded samples per model | 18,000 | 18,000 | identical |
+
+### Is the new sum less accurate?
+
+No. Against the same recurrence carried in `long double`, error in log Z:
+
+| model | before, max | after, max | between the two |
+|---|---|---|---|
+| nt order 6, one sequence | 1.3e-13 | 1.2e-13 | 3.5e-14 |
+| nt order 6, 2,000 sequences | 1.2e-14 | 1.2e-14 | 5.3e-15 |
+| aa order 4, 5,000 real CDR3s | 5.0e-13 | 5.0e-13 | 7.1e-15 |
+
+The two differ from each other by less than either differs from the truth.
+
+### One recorded value was changed by hand, and one was not
+
+`tests/suites/model/test_format_compatibility.py` holds twenty scores that
+0.9.0 computed for a format-9 fixture, compared with `np.array_equal`. They
+are still 0.9.0's scores. The comparison became a tolerance of 1e-12 (the
+observed difference is 1.4e-14) rather than the values being replaced, because
+replacing them would have kept the test green and deleted what it records.
+
+### `c_cases.txt`: 463 -> 467
+
+Four tests added, none replacing anything:
+
+- `test_a_linear_row_is_its_log_row_exponentiated` (test_row_home.c)
+- `test_the_row_scratch_moves_no_partition_function` (test_row_home.c)
+- `test_the_row_scratch_changes_nothing_together_either` (test_logz_many.c)
+- `test_a_layer_too_small_to_multiply_is_summed_in_logs` (test_logz_many.c)
+
+and `test_a_budget_without_room_for_it_finalizes_the_same` gained a fourth
+budget, the one that admits the linear copy.
+
+Mutated against the real build, each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| the floor is 0, so no layer is ever redone in logs | `test_a_layer_too_small...` (tempering then fails outright) |
+| the copy built with half the expert's weight | 6 tests in 2 files |
+| the rows kernel multiplies the wrong backward cell | 5 tests in `test_logz_many.c` |
+| a live cell scaled, a dead cell not zero | `test_a_layer_too_small...` (its untempered half) |
+
+The last test also records a defect that predates this change and is fixed by
+it. Its model, tempered a thousandfold, came back from the previous build with
+8 of its 12 lengths reported as having no path: a densely reached layer was
+rescaled by the maximum over every state, and a state whose oldest slot is the
+sentinel weighs eight hundred nats more than any state a sweep can reach.
+Layers that fall to the log form are now rescaled by the frontier's maximum.
+
+Clean under `-fsanitize=address,undefined`; under ThreadSanitizer with Archer,
+3 suites, 0 with races.
+
+Previous versions kept as `numeric.prelinear.json`, `threads.prelinear.json`,
+`math_values.prelinear.json` and `c_cases.prelinear.txt`. The scripts and
+dumps behind the tables above are not in the repository.
+
+# Why the C test inventory was re-recorded for the kept regrouping
+
+Re-recorded 2026-11-22. A sweep used to regroup its frontier by target at
+every layer; it now keeps the grouping with the frontier and regroups only
+when the frontier has moved (`logz_regroup`, `src/native/dp/partition.c`).
+On a model with an ordinary prior the frontier stops moving after `order`
+layers, so that is nearly every layer.
+
+### `c_cases.txt`: 467 -> 468
+
+One test added, in `tests/native/test_logz_many.c`, replacing nothing:
+
+- `test_a_frontier_that_moves_is_regrouped`
+
+`diff c_cases.prefrontier.txt c_cases.txt` shows that line and no other. **No
+recorded number changed**: `numeric`, `math values` (58 quantities,
+bit-identical), `saved-model bytes`, `thread independence` and the 416
+`exact against enumeration` quantities were OK in the run that failed on this
+one inventory line, before anything was re-recorded. Outside the gate, 22,386
+values on nine models (log partition functions, scores, entropies, Hill
+numbers, tempered models) and 18,000 seeded samples are byte for byte what
+the previous commit gives.
+
+Why a new test, when nothing moved. The grouping is kept across layers, so
+the thing that can now go wrong is a grouping kept across a frontier that
+changed. Mutated against the real build, two ways, each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| the grouping is never refreshed after the first | 162 tests in 21 files |
+| the grouping is refreshed only when the frontier's SIZE changes | `test_a_frontier_that_moves_is_regrouped`, and nothing else |
+
+The second is why the test exists. Before it, all 467 passed with that
+mutant: with every cell positive a frontier grows for `order` layers and then
+stands, so a model with an ordinary prior does not move one at equal size.
+The test's model has a prior of strength 1e-300, under which a residue never
+seen where it stands underflows to nothing and the frontier is a handful of
+states beside an observed path. Traced once with a temporary print: at the
+three observed lengths the frontier held at most 3 states, moved at equal
+size in 5, 7 and 9 layers of each sweep, and was kept in none.
+
+The test asks the log-domain reference only about the lengths the corpus
+has, and the reason is a limit worth recording rather than leaving in a
+comment. On that model, at eight of the ten lengths nobody observed, the
+sweep and the reference DISAGREE, by 0.3 to 695 nats in log Z, and they
+disagree the same way on `main` at 17cda19 (which is also off at a ninth,
+by 1038 nats at L=9). Every path of such a length underflows somewhere, a
+path that underflows is dropped, and one dropped early can be the one that
+would have carried the sum. That is a property of summing a rescaled linear
+mass and is older than this branch. It needs a prior nobody fits: on the same
+three sequences the sweep and the reference agree to 2.3e-13 with every
+strength at 1e-60 and are 231 nats apart at 1e-100, on this branch and on
+`main` alike, and the estimator searches no lower than 1e-3. At the observed
+lengths the two agree to the last bit or the one before it. Not changed here.
+
+Two sizing functions moved bytes between them and their sum did not change:
+the regrouped frontier is now counted in `beam_logz_state_bytes`, which takes
+the state shift, and no longer in `beam_logz_scratch_bytes`. So one
+`beam_compute_log_z` sweep holds what it held, and `beam_compute_log_z_many`
+holds one regrouped frontier per length instead of one per thread.
+
+Under `-fsanitize=address,undefined` with leak detection, 37 of the 39 suites
+report nothing; the other two are `test_allocator_linkage` and
+`test_allocator_policy`, which assert glibc's own allocator policy and cannot
+hold under a sanitizer that replaces the allocator. Under ThreadSanitizer
+with Archer (`make tsan`, `tools/qa/run c --tsan`): 35 suites, 0 with races.
+
+Previous version kept as `c_cases.prefrontier.txt`.
+
+# Why the C test inventory was re-recorded for the rows' homes in the cache
+
+Re-recorded 2026-11-25. The whole-model analytics -- entropy, the Hill
+numbers, the path count, the surprisal range and sampling -- now read table
+rows through the rows' homes, the index finalize already used, which the
+first of them resolves and the model's cache keeps (`beam_rows_view`,
+`src/native/dp/row_home.c`; storage in `src/native/memory/live_cache.c`).
+
+### `c_cases.txt`: 468 -> 476
+
+Eight tests added, in a new file `tests/native/test_rows_view.c`, replacing
+nothing:
+
+- `test_an_analytic_leaves_the_homes_in_the_cache`
+- `test_every_answer_is_the_one_read_without_them`
+- `test_without_room_the_model_is_read_as_it_is`
+- `test_a_view_borrows_what_the_cache_holds`
+- `test_a_dense_model_is_read_as_it_is`
+- `test_changing_the_tables_drops_the_homes`
+- `test_readers_arriving_together_share_one_copy`
+- `test_a_short_draw_does_not_pay_for_the_homes`
+
+`diff c_cases.prehomes.txt c_cases.txt` shows those lines and no other. **No
+recorded number changed**: `numeric`, `math values` (58 quantities,
+bit-identical), `saved-model bytes`, `thread independence` and the 416
+`exact against enumeration` quantities were OK in the run that failed on the
+inventory alone, before anything was re-recorded. Outside the gate, 22,386
+values on nine models (log partition functions, scores, entropies, Hill
+numbers, path counts, surprisal ranges, tempered models) and 18,000 seeded
+samples dump to a file identical to the previous commit's.
+
+Why eight tests, when nothing moved. The homes used to live for the length
+of one finalize, on a private copy. They are now held by a cache, borrowed by
+readers and shared between threads, so what can go wrong is ownership and
+staleness, neither of which shows in an answer until it is a crash or a
+number from a model that no longer exists. Mutated against the real build,
+each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| dropping a view's scratch frees the homes it borrowed | the file crashes (segfault); under ASan, heap-use-after-free in `test_a_view_borrows_what_the_cache_holds` |
+| the view is copied before the cache exists, so it grows a cache of its own | `test_an_analytic_leaves_the_homes_in_the_cache`, `test_a_view_borrows_what_the_cache_holds` |
+| the cache's bound is ignored (lookup and publish) | `test_every_answer_is_the_one_read_without_them`, `test_without_room_the_model_is_read_as_it_is` |
+| the homes are not counted in the cache's bytes | `test_readers_arriving_together_share_one_copy` |
+| the view carries the two directions' homes swapped | the file crashes (segfault) |
+| a second publisher overwrites the first | `test_readers_arriving_together_share_one_copy` |
+| the view is not marked as borrowing | `test_a_view_borrows_what_the_cache_holds` |
+| dropping the cache does not free the homes | LeakSanitizer only; no test fails under a plain allocator |
+| sampling always resolves the homes | `test_a_short_draw_does_not_pay_for_the_homes` |
+| sampling never resolves them | `test_a_short_draw_does_not_pay_for_the_homes` |
+| the variant that must not resolve them does | `test_a_short_draw_does_not_pay_for_the_homes` |
+
+Two mutants are NOT caught and are recorded as such. Ignoring the bound in
+the publish alone changes nothing, because the lookup has already refused.
+Ignoring it in the lookup alone resolves homes that the publish then
+declines: time is wasted and no result or byte count changes, and no test
+measures that waste.
+
+`test_every_answer_is_the_one_read_without_them` gets its reference from the
+same library with the memory budget set so the cache has no room, and
+asserts which path each run took. Its amino-acid model is order 2 because
+that budget is four times the homes, which grow with the length, and the
+sweeps must still fit under it: at order 3 and length 12 sampling is
+refused, and the test would compare an error with an answer.
+
+`live_cache_bytes` now includes the homes: 37 MB on a nucleotide model at
+order 6 and length 100, 42 MB on an amino-acid model at order 4. They take
+their room from the cache's quarter of the budget, so on a budget small
+enough that the live sets alone nearly fill it, fewer live sets are kept.
+
+Under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer
+`test_rows_view` and `test_live_alias` report nothing.
+Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
+36 suites, 0 with races, `test_rows_view` among them.
+
+Previous version kept as `c_cases.prehomes.txt`.
+
+# Why the C test inventory was re-recorded for the checked invariants
+
+Re-recorded 2026-11-25. The C core gained `BEAM_INVARIANT`
+(`src/native/internal/beam/check.h`, `src/native/core/check.c`): a statement
+the code makes about itself, tested where it is made in a checked build
+(`make checked`, or `BEAM_CHECKED=1` for the extension) and compiled to
+nothing in every other. Seven statements are checked to begin with.
+
+### `c_cases.txt`: 476 -> 483
+
+Seven tests added, in a new file `tests/native/test_check.c`, replacing
+nothing:
+
+- `test_the_library_and_the_test_agree_on_the_build`
+- `test_a_condition_is_evaluated_only_when_checked`
+- `test_a_row_past_the_table_is_reported`
+- `test_a_view_handed_to_a_mutator_is_reported`
+- `test_a_home_of_no_level_is_reported`
+- `test_ordinary_work_breaks_no_invariant`
+- `test_unheard_a_broken_invariant_aborts`
+
+`diff c_cases.precheck.txt c_cases.txt` shows those lines and no other. **No
+recorded number changed, and none could have.** Compiled with the same flags
+at the previous commit and at this one, all 77 objects that existed before
+have identical code and read-only data, section for section (`.text*`,
+`.rodata*`, and the disassembly). The one new object is `check.o`, which
+nothing calls unless the build is checked. The shipping extension contains
+none of the invariants' text; the checked one does.
+
+Each test has a verdict in both builds, because the contract has two halves
+and either is easy to lose. Checked: a broken invariant is reported from a
+header's inline function and from inside the library, and aborts with the
+report on stderr when nobody is listening. Unchecked: the same call reports
+nothing and does not evaluate its condition.
+
+What a checked build says, measured by putting four defects back, each
+restored afterwards:
+
+| defect | unchecked build | checked build |
+|---|---|---|
+| a sweep keeps its grouping when only the frontier's size is unchanged | one test fails, the one written for it two commits ago | "a sweep's grouping by target is the grouping of the frontier it is about to read", at the layer that read it |
+| a frontier is left unsorted | one test fails | "a frontier's reached and live states are listed in strictly ascending order", where the frontier is built |
+| a home entry names the level above its own | every suite tried dies of a segmentation fault | "a row's home names a level of this model's hierarchy" |
+| the backward depth is one too deep | every suite tried dies of a segmentation fault | "a row is addressed inside its table" |
+
+The third found a gap while it was being run. The linear rows decode a home
+entry at a second place, which had no check, and the crash came from there
+before the report. Both places now read the level through `beam_home_level`.
+
+The fourth found one in the test file. A handler that leaves by `longjmp`
+cannot do so from an OpenMP worker thread, and the first version tried. A
+handler now returns when it is called where it cannot leave from, and the
+library prints the report and aborts.
+
+Across everything the suites do, no invariant fires:
+
+- `make checked`: 483 tests, 483 passed.
+- The Python suite against a checked extension built out of the tree: 1241
+  passed, 4 skipped, no report in the log. The shipping build: 1243 passed,
+  2 skipped. The two further skips are the two tests that read C sources
+  beside the package (`test_error_contract.py:252`,
+  `test_configuration.py:359`), which a copy of the package outside the tree
+  does not have.
+
+Under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer
+`test_check`, `test_rows_view` and `test_live_alias` report nothing, checked
+and unchecked.
+Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
+37 suites, 0 with races, `test_check` among them.
+
+Previous version kept as `c_cases.precheck.txt`.
+
+# Why the C test inventory was re-recorded for the loops' kept error
+
+Re-recorded 2026-11-25. The seventeen parallel loops that run one sweep per
+length, or per pair of models, each kept the error of a failed sweep in a
+hand-written `int` with a cast on the way in and out. They now share
+`BeamWorst`, `beam_worst_of` and `beam_worst_error`
+(`src/native/internal/beam/error_macros.h`).
+
+### `c_cases.txt`: 483 -> 484
+
+One test added to `tests/native/test_model.c`, replacing nothing:
+
+- `test_a_sweep_that_runs_out_of_memory_is_never_a_silent_answer`
+
+`diff c_cases.preworst.txt c_cases.txt` shows that line and no other. **No
+recorded number changed.**
+
+Why a test, for a change that was meant to move nothing. The first thing
+tried against the new helper was to make it drop every error it is handed.
+All 483 tests passed. So did the 130 Python tests of the files that exercise
+refusals (`test_error_contract.py`, `test_memory_budget.py`,
+`test_sample_budget.py`, `test_spectrum.py`, `mixture/test_errors.py`,
+`model/test_error_reporting.py`, `test_dynamic_programming.py`,
+`test_binding_guards.py`). No test, before this change or after, made a sweep
+fail inside one of these loops, and what such a loop hides when it loses the
+error is a length left out of a sum and returned as the answer.
+
+The test uses the `malloc` wrapper `test_model` already links: from the Nth
+allocation of a call onwards every allocation fails, for every N the call
+reaches, and each time the call must refuse or return exactly what it
+returns undisturbed. Eighteen entry points, on dense and on sparse storage:
+entropy, a Hill number, the path count, the accumulator's maximum, the
+surprisal range, the length marginals, the surprisal moments, the length
+derivatives, the tilt, the surprisal by depth, the spectra by length, the
+Mellin transform at real orders, at complex ones and on a line, sampling,
+and the mixture's inner product by length, Gram matrix and named pairs.
+Each must refuse at least once, or the test fails as proving nothing.
+
+It passes on the previous commit's library too, built with this test added:
+the behaviour it pins is the one the hand-written loops had.
+
+Mutated against the real build, each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| the helper drops every error | the new test: "entropy (dense) lost allocation 1 and returned BEAM_OK with a different answer" |
+| the loop's code is read back as `BEAM_OK` | the new test, same line |
+| the helper keeps the lower code | the new test, same line |
+| `beam_model_entropy` alone drops its error | the new test, same line |
+| the serial branch of `beam_model_spectra_by_length` drops its error | the new test: "spectra_by_length (dense) lost allocation 116 ..." |
+
+Two mutants are NOT caught and are recorded as such. The two loops in
+`mellin.c` that run on one thread and stop at their first failure can drop
+it unnoticed: the one way their sweep fails is not getting its live
+frontier, and the call builds every frontier into the cache before the loop
+starts, so no failed allocation reaches it. And a helper that keeps the last
+error instead of the highest passes, because every failure this test can
+inject is the same code.
+
+One branch is not reached at all: the test runs on one thread, where
+`beam_model_spectra_by_length` takes its serial branch, so its concurrent
+one is exercised only by the tests that do not make it fail.
+
+Object code, compiled with the same flags before and after: 76 of the
+library's 78 objects have identical code and read-only data. In `mellin.o`
+three functions differ (`real_terms`, by the operand order of one compare;
+`beam_model_log_mellin_line` and the outlined loop of
+`beam_model_log_mellin_complex`, by register allocation) and in `spectrum.o`
+one (`beam_model_spectra_by_length`). All four are the loops that call the
+sweeps; none contains a vector instruction, and the sweeps they call are
+unchanged. Two of them, the complex Mellin loop and the spectra's serial
+branch, wrote their test as one condition, `e != BEAM_OK && (int)e > failed`,
+where the shared spelling is the two nested conditions the other sites
+used. The other two are the serial loops in `mellin.c`, whose accumulator
+went from `int` to `BeamError`.
+
+Under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer
+`test_model` reports nothing, the new test included: a call that fails
+part-way through releases what it had taken.
+`make checked`: 484 tests, 484 passed, no invariant reported.
+The Python suite: 1243 passed, 2 skipped.
+Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
+37 suites, 0 with races. `test_model` is not among them; it links the
+`malloc` wrapper, which the sanitiser replaces.
+
+Previous version kept as `c_cases.preworst.txt`.
+
+# Why the C test inventory was re-recorded for a frontier's edges
+
+Re-recorded 2026-11-26. A frontier no longer builds a state's weights to
+learn which of its edges are finite. The first frontier built on a model
+finds the least cell of its finalized tables (`beam_rows_least_cell`,
+`src/native/dp/row_home.c`), the model's cache keeps it, and where that cell
+gives a finite weight every edge bit is set without a lookup
+(`beam_live_edges_all_finite`, `src/native/dp/liveness.c`).
+
+### `c_cases.txt`: 484 -> 490
+
+Six tests added in a new file, `tests/native/test_frontier_edges.c`,
+replacing nothing:
+
+- `test_a_built_model_has_no_dead_edge`
+- `test_a_dead_cell_anywhere_is_found`
+- `test_a_weight_that_overflows_is_not_trusted`
+- `test_the_least_cell_goes_with_the_cache`
+- `test_a_wrong_least_cell_is_caught`
+- `test_readers_arriving_together_agree`
+
+`diff c_cases.preedges.txt c_cases.txt` shows those six lines and no other.
+**No recorded number changed.**
+
+Why tests of their own. A frontier is the same bytes with the shortcut or
+without it, so nothing that compares an answer can tell whether the shortcut
+was taken, or whether it was right to take it. Each test puts one thing in
+front of the decision and asks what was decided, and whether the frontier
+built on that decision passes `beam_live_selfcheck`, which reads every
+weight of every reached state.
+
+No finalized model has a dead cell: a prior strength must be positive
+(`alpha = 0` is refused) and the tables are formed in logs, so a model built
+with `alpha = 5e-324` at every level still has -2984 as its least cell. The
+dead cells here are therefore made by hand, as `test_live_alias.c` makes its
+dead states.
+
+Mutated against the real build, each restored afterwards:
+
+| mutant | caught by |
+|---|---|
+| the decision is always yes | `test_a_dead_cell_anywhere_is_found`, `test_a_weight_that_overflows_is_not_trusted`, `test_the_least_cell_goes_with_the_cache`; and in `test_live_alias` the self-check, "dead states len=5 selfcheck 7: an edge bit is not the weight" |
+| the decision is always no | `test_a_built_model_has_no_dead_edge` and the other five of the new file |
+| the scan skips the backward tables | `test_a_dead_cell_anywhere_is_found`: "a dead cell at place 0 direction 1 was not found" |
+| the scan skips the lower levels | same test: "place 1 direction 0" |
+| the scan skips the top table | same test: "place 0 direction 0"; and `test_a_built_model_has_no_dead_edge`: "a lookup returned less than the least cell" |
+| the scan skips the uniform row | same test: "place 4 direction 0" |
+| the scan reads the uniform row's first cell only | same test: "place 4 direction 0" |
+| the dense scan reads the forward table only | same test: "place 5 direction 1"; and `test_the_least_cell_goes_with_the_cache` |
+| the scan reads the first cell of each stored row only | same test: "place 0 direction 0" -- see below |
+| only the forward term is tested for overflow | `test_a_weight_that_overflows_is_not_trusted`: "a backward weight that overflows was trusted" |
+| the weights are not required to be non-negative | same test: "a negative weight and a large cell was trusted" |
+| the bits set are one residue short | ten suites, the values they compare having lost a residue |
+| the cache keeps the least cell across a drop | `test_the_least_cell_goes_with_the_cache`: "the least cell survived the cache it was kept in"; and `test_a_dead_cell_anywhere_is_found` |
+
+The mutant that reads only the first cell of each stored row passed the
+first version of these tests. The cell they killed in a sparse table was the
+first of its row, so a scan of first cells found it. A packed row's cells
+are positions in a dictionary other rows share, so killing the last cell of
+a row is not enough either: the same value may be some other row's first.
+`kill_a_stored_cell` now picks a value that no row of the dictionary uses
+for residue 0, and the mutant fails.
+
+One mutant is NOT caught and is recorded as such. The shortcut is refused
+for a length the model has no slot for, where the weights would be read from
+depths the tables do not have. `beam_live_acquire` builds a frontier for
+such a length rather than trusting its callers, and no caller passes one;
+with the refusal removed all 490 tests pass.
+
+Also not established by a test: that the bound is tight. A table with a
+finite least cell and weights that keep it finite has no dead edge, which is
+the direction the frontier relies on. The converse is not claimed, and a
+model on which the decision is no is listed by its weights exactly as
+before.
+
+A checked build holds each layer listed this way to the weights
+(`BEAM_INVARIANT` in `trim_frontier`). `test_a_wrong_least_cell_is_caught`
+tells the cache that a model with dead states has none: an unchecked build
+must then fail its self-check with "an edge bit is not the weight", and a
+checked build must abort from the first layer whose weights say otherwise,
+naming the least cell and `liveness.c`.
+
+Object code, compiled with the same flags before and after: 75 of the
+library's 78 objects have identical code and read-only data. In `liveness.o`
+`trim_frontier` changed and `beam_live_edges_all_finite` is new. In
+`row_home.o` `beam_rows_least_cell` is new and `beam_row_lin_install` differs
+by the displacements to its own outlined loops and the padding between them.
+In `live_cache.o` the two functions that read and publish the least cell are
+new, and `beam_live_cache_publish` and `beam_live_cache_homes_publish` differ
+by one constant, the size of the cache's struct, 40 bytes before and 56
+after.
+
+Results: 22,386 values on nine models and 18,000 seeded samples dump to a
+file identical to the previous commit's.
+
+One timing was looked into rather than averaged away. A repeated
+`path_count()` on a 5,000-sequence amino-acid model at order 4, one thread,
+frontiers cached, runs none of the code changed here and is about 5% slower:
+1.08 to 1.12 s before, 1.12 to 1.18 s after, in six rounds of seven. The
+previous commit rebuilt with 320 bytes of padding appended to `liveness.c`
+puts `beam_model_path_count._omp_fn.0` at the address it has after this
+change and alters nothing else; it takes 1.15 to 1.22 s. The difference is
+where the loop landed in the shared object.
+
+Under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer
+`test_frontier_edges` reports nothing in a checked build or an unchecked
+one, and neither do `test_live_alias` and `test_rows_view`.
+`make checked`: 490 tests, 490 passed, no invariant reported.
+The Python suite: 1243 passed, 2 skipped.
+Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
+38 suites, 0 with races.
+
+Previous version kept as `c_cases.preedges.txt`.

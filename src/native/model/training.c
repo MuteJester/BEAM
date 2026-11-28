@@ -17,7 +17,7 @@
  * `ctx_of(p, k)` its order-`k` context on the anchor side. Everything else is
  * identical between the directions, which is the point of the design.
  */
-static bool observe_one_position(BeamModel *m, uint32_t dir,
+static bool observe_one_position(BeamModel *m, BeamDir dir,
                                  const uint8_t *s, uint32_t len, uint32_t p,
                                  uint32_t depth, double w) {
     /*
@@ -78,7 +78,7 @@ static bool observe_chunk(BeamModel *m, const uint8_t *enc,
             num_threads(beam_threads())
 #endif
     for (int64_t task = 0; task < ntask; ++task) {
-        const uint32_t dir = (uint32_t)(task / nb);
+        const BeamDir dir = (BeamDir)(task / nb);
         const uint32_t b   = (uint32_t)(task % nb);
         for (uint32_t i = 0; i < n; ++i) {
             const uint32_t len = len_of[i];

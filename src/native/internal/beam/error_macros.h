@@ -58,4 +58,43 @@
     BEAM_FAIL(BEAM_ERR_NO_LIVE_PATHS, "%s: %s", __func__, (what))
 
 
+/* ── The error a parallel loop is left with ──────────────────── */
+
+/*
+ * A loop whose iterations can each fail on their own -- one sweep per length,
+ * one per pair of models -- cannot return at the first failure, so it keeps
+ * one code and reports it after the loop. Which one must not depend on which
+ * thread got there first, so it is the highest code any iteration met:
+ * `BEAM_OK` is 0 and every error is above it.
+ *
+ * The accumulator is an `int` and not a `BeamError` because it is the
+ * variable of an OpenMP `reduction(max:...)`, which wants an arithmetic type
+ * and is not given an enum by every compiler. `BeamWorst` is that `int` with
+ * its meaning in the name, and the two functions below are where the
+ * conversions are written, once:
+ *
+ *     BeamWorst failed = BEAM_OK;
+ *     #pragma omp parallel for reduction(max:failed) ...
+ *     for (...) {
+ *         const BeamError e = sweep(...);
+ *         if (e != BEAM_OK) failed = beam_worst_of(failed, e);
+ *     }
+ *     if (failed != BEAM_OK)
+ *         return BEAM_FAIL(beam_worst_error(failed), "...");
+ *
+ * A loop that runs on one thread and stops at its first failure needs none
+ * of this and keeps a plain `BeamError`.
+ */
+typedef int BeamWorst;
+
+/* `worst`, or `e` if that is above it. `BEAM_OK` never is. */
+static inline BeamWorst beam_worst_of(BeamWorst worst, BeamError e) {
+    return (int)e > worst ? (int)e : worst;
+}
+
+/* The code a loop was left with, as the error it is. */
+static inline BeamError beam_worst_error(BeamWorst worst) {
+    return (BeamError)worst;
+}
+
 #endif /* BEAM_INTERNAL_ERROR_MACROS_H */

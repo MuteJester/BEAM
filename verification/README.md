@@ -44,6 +44,26 @@ anything the guard does not anticipate fails inside the process that asked
 rather than on the machine around it. Use it for one-liners too. That is where
 it went wrong both times.
 
+## Checking the invariants
+
+```bash
+make checked                   # the C suite again, into build-checked/
+```
+
+The C core says many things about itself that a result cannot show to be
+false until much later: a row is addressed inside its table, a frontier's
+states ascend, the grouping a sweep keeps belongs to the frontier it is about
+to read. `BEAM_INVARIANT` (`src/native/internal/beam/check.h`) is where such
+a statement is written, and this build is where it is tested: one that does
+not hold aborts with the statement, the condition and the place. In the
+build that ships the check compiles to nothing. CI runs this beside the
+ordinary C suite.
+
+For the Python suite against a checked extension, build one out of the way
+-- `BEAM_CHECKED=1 python setup.py build_ext --build-lib <dir>` -- and put a
+copy of `src/BEAM` with that extension in it first on `PYTHONPATH`. Never
+build it `--inplace`: the gate would read it as the shipping library.
+
 ## Looking for data races
 
 ```bash

@@ -10,15 +10,15 @@
 #include "beam/frozen_counts.h"
 
 /** The count table of one direction. */
-static BeamSparseRows *mutable_table(BeamModel *m, uint32_t dir) {
+static BeamSparseRows *mutable_table(BeamModel *m, BeamDir dir) {
     return &m->sp_cnt[dir];
 }
-static BeamFrozenCounts *frozen_table(BeamModel *m, uint32_t dir) {
+static BeamFrozenCounts *frozen_table(BeamModel *m, BeamDir dir) {
     return &m->frz[dir];
 }
 
 const BeamFrozenCounts *beam_model_frozen_table(const BeamModel *m,
-                                                uint32_t dir) {
+                                                BeamDir dir) {
     return frozen_table((BeamModel *)m, dir);
 }
 
@@ -69,7 +69,7 @@ BeamError beam_model_freeze_counts(BeamModel *m) {
 
 /* One table, into a caller-owned local; the model is not touched. The
  * contract is in frozen_counts.h, beside the reason it exists. */
-BeamError beam_model_thaw_count_table(const BeamModel *m, uint32_t dir,
+BeamError beam_model_thaw_count_table(const BeamModel *m, BeamDir dir,
                                       BeamSparseRows *out) {
     if (!m || !out) return BEAM_ENULL(!m ? "model" : "destination");
     memset(out, 0, sizeof *out);

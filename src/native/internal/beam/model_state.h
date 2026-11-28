@@ -12,6 +12,7 @@
 
 #include "beam/model.h"
 #include "beam/alphabet.h"
+#include "beam/direction.h"
 #include "beam/sparse_rows.h"
 #include "beam/frozen_counts.h"
 #include "beam/plan.h"
@@ -44,9 +45,6 @@
              "with a finite length prior are)", __func__, (unsigned)(L),      \
              (unsigned)(mdl)->max_len)
 
-#define BEAM_DIRS   2u
-#define BEAM_FWD    0u   /* N-anchored: indexes by distance from the front */
-#define BEAM_BWD    1u   /* C-anchored: indexes by distance from the back  */
 
 
 typedef struct BeamLiveCache BeamLiveCache;
@@ -131,6 +129,46 @@ struct BeamModel_ {
     BeamSparseRows sp_lo[BEAM_DIRS][BEAM_MAX_ORDER];
     uint32_t lo_ctx[BEAM_MAX_ORDER + 1];   /* radix^k; lo_ctx[order] = n_ctx */
     double   base_row[BEAM_MAX_RESIDUES];  /* log(1/R) each, tempered in place */
+
+    /**
+     * Where every top row of the sparse tables actually lives, or NULL.
+     *
+     * `row_home[dir][depth * n_ctx + ctx]` names the stored row that
+     * `beam_lp_row` resolves that (depth, context) to: the top row itself,
+     * its nearest observed ancestor, or the uniform row. See `row_home.c`.
+     *
+     * SCRATCH, not model state. It is installed for the duration of a
+     * by-length driver that reads the same rows once per length, and dropped
+     * before that driver returns; it is never saved and NULL on the model
+     * itself. A lookup made while it is NULL walks the hierarchy and returns
+     * the same row.
+     *
+     * A reader's VIEW of the model (`beam_rows_view`) carries the copy the
+     * model's cache holds instead, and `row_home_borrowed` says so: what is
+     * borrowed is the cache's to free, never the view's.
+     */
+    const uint32_t *row_home[BEAM_DIRS];
+    bool row_home_borrowed;
+
+    /**
+     * The finalized rows again, as LINEAR weights, or NULL.
+     *
+     * Every cell of every stored row as `exp(weight * log cell)`, with the
+     * direction's expert weight, and 0 where the cell is dead. A sweep that
+     * multiplies these does no `exp` of its own; see `row_home.c`.
+     *
+     * `row_lin_store[dir]` owns one allocation per direction. For a sparse
+     * model `row_lin[dir][level]` points into it at the first row of that
+     * level's table -- indexed by the level field of a `row_home` entry, so
+     * a home resolves to its linear row in one step -- and a dense model's
+     * store is its whole table, addressed by row.
+     *
+     * SCRATCH, on the same terms as `row_home`: installed by a driver for
+     * its own duration, never saved, NULL everywhere else. A sweep without
+     * it exponentiates the cells it reads and arrives at the same weights.
+     */
+    const double *row_lin_store[BEAM_DIRS];
+    const double *row_lin[BEAM_DIRS][16];
 
     /**
      * Counts after observation stopped, or empty structs when they are still

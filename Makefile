@@ -27,10 +27,20 @@ BUILD   ?= build
 # as a wrong answer rather than as a compile error.
 SANFLAGS ?=
 
+# 1 compiles the library's invariants in (src/native/internal/beam/check.h):
+# a statement the code makes about itself that does not hold aborts with
+# where and what, where a shipping build carries no trace of the check. Like
+# SANFLAGS it must not land in build/, so use `make checked`, which builds
+# and runs the suites in build-checked/.
+CHECKED ?= 0
+
 # gcc spells it -fopenmp; clang against libomp needs -fopenmp=libomp.
 OMPFLAG  ?= -fopenmp
 CFLAGS   = -O2 -Wall -Wextra -std=c11 -mpopcnt -Iinclude -Isrc/native/internal
 CFLAGS  += $(OMPFLAG) $(SANFLAGS)
+ifeq ($(CHECKED),1)
+CFLAGS  += -DBEAM_CHECKED=1
+endif
 LDLIBS   = -lm $(OMPFLAG) $(SANFLAGS)
 
 # Strip comments and blank lines from the manifests.
@@ -265,8 +275,14 @@ teamwidth: $(BUILD)/teamwidth.so
 	@echo "  (read the counters via ctypes.CDLL(None); see"
 	@echo "   verification/tests/test_teamwidth.py)"
 
+# The whole C suite with the invariants compiled in. A build of its own, for
+# the reason given at BUILD: build/ is what the gate reads as the shipping
+# library.
+checked:
+	@$(MAKE) --no-print-directory BUILD=build-checked CHECKED=1 test
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean test list-tests selftest tests-only tsan teamwidth
+.PHONY: all clean test list-tests selftest tests-only tsan teamwidth checked
 -include $(DEPS)
