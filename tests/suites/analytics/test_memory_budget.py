@@ -127,6 +127,20 @@ def restore_budget():
     assert BEAM.memory_budget() == saved
 
 
+@pytest.fixture(autouse=True)
+def nothing_remembered(model):
+    """Every test here starts from a model that has swept nothing.
+
+    The model is shared by the whole module, and a model remembers the
+    per-length moments and length weights of the tilts it has swept: asked
+    again it answers from them without a sweep, and a call that does not sweep
+    needs no memory for the budget to refuse. So a refusal, and any comparison
+    of an answer under one budget with the answer under another, needs a
+    model that has not been here before.
+    """
+    model.drop_caches()
+
+
 #: Named rather than derived from `_calls`, so that deleting an entry point
 #: from the dict is a test that disappears rather than one that silently stops
 #: checking anything.
@@ -189,6 +203,9 @@ def test_a_reduced_budget_changes_no_answer(model, restore_budget):
     calls = _calls(model)
     before = {k: fn() for k, fn in calls.items()}
 
+    # Forgotten in between, or the second round would be answered from the
+    # first wherever the model remembers a sweep, whatever the budget.
+    model.drop_caches()
     BEAM.set_memory_budget(REDUCED)
     after = {k: fn() for k, fn in calls.items()}
 
@@ -299,12 +316,6 @@ def test_a_refusal_can_be_repeated_without_growing(
     call = _refusing_calls(model)[name]
     if budget is None:
         budget = _moment_sweep_bytes(model) - 1
-    # The model is shared with the tests above, which have run these calls
-    # under the shipped budget, and a model remembers the per-length moments
-    # of a tilt it has swept: asked again it answers from them without a
-    # sweep, so there is nothing for the budget to refuse. A refusal needs a
-    # model that has not been here before.
-    model.drop_caches()
     BEAM.set_memory_budget(budget)
 
     first = None

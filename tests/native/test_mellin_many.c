@@ -128,6 +128,17 @@ static const double QS[] = {
 
 static bool same_bits(double a, double b) { return memcmp(&a, &b, sizeof a) == 0; }
 
+/*
+ * A model remembers the length weights of the orders it has swept
+ * (memory/live_cache.c) and answers them again without sweeping. Every test
+ * here holds one sweep to another, so each call that is meant to sweep is
+ * made on a model that has forgotten: otherwise the second call would read
+ * what the first one left and the comparison would be of a number with
+ * itself. That the remembered answer is the swept one is
+ * `test_jet_memo.c`'s to show, and it rests on what is shown here.
+ */
+static void forget(BeamModel *m) { beam_live_cache_forget_sweeps(m); }
+
 /* The single-order values every other call is held to. */
 static bool singles(const BeamModel *m, const double *qs, size_t nq, double *out) {
     for (size_t j = 0; j < nq; ++j)
@@ -157,8 +168,9 @@ static void test_every_order_is_its_single_order_value_bitwise(void) {
         BeamModel *m = build(&SPECS[k]);
         ASSERT_MSG(m, "a fixture failed to build");
         double want[NQ], got[NQ];
-        const bool ok = singles(m, QS, NQ, want)
-                     && beam_model_log_mellin_many(m, QS, NQ, got) == BEAM_OK;
+        bool ok = singles(m, QS, NQ, want);
+        forget(m);
+        ok = ok && beam_model_log_mellin_many(m, QS, NQ, got) == BEAM_OK;
         if (!ok) { beam_model_destroy(m); ASSERT_MSG(0, "a call failed"); }
         /* A fixture whose every value is -inf would compare equal and prove
          * nothing: the total mass at q = 1 must be there. */
@@ -184,8 +196,11 @@ static void test_the_company_an_order_keeps_does_not_change_it(void) {
             rev_q[j] = QS[NQ - 1 - j];
             dup_q[j] = QS[j]; dup_q[NQ + j] = QS[(j * 7u) % NQ];
         }
-        ok = ok && beam_model_log_mellin_many(m, rev_q, NQ, rev) == BEAM_OK
-                && beam_model_log_mellin_many(m, dup_q, 2 * NQ, dup) == BEAM_OK;
+        forget(m);
+        ok = ok && beam_model_log_mellin_many(m, rev_q, NQ, rev) == BEAM_OK;
+        forget(m);
+        ok = ok && beam_model_log_mellin_many(m, dup_q, 2 * NQ, dup) == BEAM_OK;
+        forget(m);
         for (size_t j = 0; ok && j < NQ; ++j)
             ok = beam_model_log_mellin_many(m, &QS[j], 1, &one[j]) == BEAM_OK;
         if (!ok) { beam_model_destroy(m); ASSERT_MSG(0, "a call failed"); }
@@ -220,14 +235,17 @@ static void test_threads_and_budget_do_not_change_an_order(void) {
         double want[NQ], one_thread[NQ], blocks[NQ], serial[NQ];
         bool ok = singles(m, QS, NQ, want);
 
+        forget(m);
         beam_model_set_threads(1);
         ok = ok && beam_model_log_mellin_many(m, QS, NQ, one_thread) == BEAM_OK;
         beam_model_set_threads(0);
+        forget(m);
 
         const int th = beam_model_effective_threads();
         beam_model_set_memory_budget(beam_jet_real_bytes(
             S, R, A, BEAM_REAL_LANES, th > 0 ? (uint32_t)th : 1u));
         ok = ok && beam_model_log_mellin_many(m, QS, NQ, blocks) == BEAM_OK;
+        forget(m);
         beam_model_set_memory_budget(beam_jet_real_bytes(S, R, A, BEAM_REAL_LANES, 1u));
         beam_model_set_threads(1);
         ok = ok && beam_model_log_mellin_many(m, QS, NQ, serial) == BEAM_OK;
@@ -257,6 +275,8 @@ static void test_it_refuses_only_where_one_order_would_not_fit(void) {
     beam_model_set_threads(1);
     beam_model_set_memory_budget(one);
     const BeamError at = beam_model_log_mellin_many(m, QS, NQ, out);
+    /* Having answered, it would answer again under any budget at all. */
+    forget(m);
     beam_model_set_memory_budget(one - 1u);
     const BeamError below = beam_model_log_mellin_many(m, QS, NQ, out);
     beam_model_set_memory_budget(1024u);

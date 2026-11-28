@@ -4892,3 +4892,104 @@ Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
 skipped. The gate passes with nothing else re-recorded.
 
 Previous version kept as `c_cases.prejets.txt`.
+
+# Why the C test inventory was re-recorded for the length weights a model remembers
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_remembered_length_weights_are_answered_without_a_sweep      (test_jet_memo)
+
+The moments, the cumulants, the per-length moments and the per-depth profile
+each run two sweeps of every length: the jets, which the previous section
+made the model remember, and the length weights they mix their lengths by
+(`beam_mellin_terms`), each length's tilted mass from the real-order sweep.
+`beam_model_log_mellin` and `beam_model_log_mellin_many` are that second
+sweep and nothing else. It was run again on every call.
+
+The model now keeps the weights of the sixteen tilts asked about most
+recently, beside the jets and on the same terms: a vector of one double per
+length, counted against the cache's bound, released when the model changes.
+A call reads the tilts the model holds and sweeps only the others, together.
+They are kept apart from the jets, with their own room, because the two come
+from different sweeps -- the jet's log mass and this one are not the same
+arithmetic -- and so that a profile over many orders does not push the jets
+out.
+
+That a tilt swept in different company comes out the same to the bit is what
+makes this sound, and it is not new: it is the contract of
+`beam_model_log_mellin_many`, pinned by `test_mellin_many.c`.
+
+## The tests that hold one sweep to another had to be made to sweep
+
+Remembering a sweep empties any test that compares two calls on one model:
+the second is answered from the first, and the comparison is of a number
+with itself. Every such test was found and now forgets in between. This is
+the part of the change that could have gone wrong silently, so it is listed:
+
+    test_mellin_many.c    test_every_order_is_its_single_order_value_bitwise
+                          test_the_company_an_order_keeps_does_not_change_it
+                          test_threads_and_budget_do_not_change_an_order
+                          test_it_refuses_only_where_one_order_would_not_fit
+    test_hill_profile.py  test_log_mellin_many_is_log_mellin_bit_for_bit
+                          test_no_schedule_and_no_company_moves_a_bit
+    test_memory_budget.py every test, through a fixture that drops the shared
+                          model's caches first, and
+                          test_a_reduced_budget_changes_no_answer between its
+                          two rounds
+
+The C tests use a new hook, `beam_live_cache_forget_sweeps`, which clears the
+jets and the weights and keeps the frontiers, so that the budgets those tests
+set are still the sweep's alone. The Python tests call `drop_caches()` and
+then one `entropy()` to put the frontiers back. The last of these,
+`test_a_reduced_budget_changes_no_answer`, had been answering its second
+round from its first, for the calls built on jets, since the previous commit;
+the suite stayed green, which is exactly why it was looked for.
+
+With the forgetting in place a deliberate breakage shows they bite: scaling
+every weight swept in a batch of more than one order by 1 + 1e-13 fails three
+of the four `test_mellin_many.c` tests. Without it they would have passed.
+
+The other tests that call these functions were read one by one and need
+nothing: they compare an answer with an independent reference, or drop the
+whole cache already (`test_rows_view.c`, and the out-of-memory test in
+`test_model.c`).
+
+## What is pinned, and measured
+
+The new test fails before the change. After the moments at a tilt, the
+cumulants and the per-length moments there, and the transform at two tilts
+the model has swept, all answer under a budget one byte too small for any
+sweep, with the bits a fresh model gives; a transform asked for a held tilt
+and a new one together is refused, and so is the new one alone. The existing
+tests were extended: the every-answer comparison now includes the transform
+for one order and for three and the per-depth profile; a changed model must
+hold neither jets nor weights; and of forty-eight tilts' weights sixteen are
+kept, the last asked among them and the first not.
+
+Six deliberate breakages each fail a test: the one above; any tilt's weights
+answering any tilt; nothing remembered; swept orders put back in the wrong
+place; weights remembered under another order of the batch; forgetting that
+leaves the weights.
+
+Digests of fourteen Python calls made in sequence in one process are
+unchanged on both models, here and on ig05. Wall seconds, eight threads here,
+5,000-sequence amino-acid model, before either change, with the jets
+remembered, and with both:
+
+    surprisal_stats                14.0   14.2   14.1    (first at the tilt)
+    surprisal_cumulants            14.5    8.7    0.00
+    surprisal_moments              14.2    8.7    0.00
+    length_moments                 14.2    8.7    0.00
+    surprisal_moments(q=2, to 6)   16.2   15.9    7.1    (after stats at q=2)
+    all fourteen                  205.9  153.6  118.3
+    all fourteen, ig05, 24 thr    125.7   87.8   79.1
+
+Both suites report nothing under AddressSanitizer, UndefinedBehaviorSanitizer
+and LeakSanitizer with the invariants on, and the race detector reports
+nothing over the 40 suites it runs.
+
+`make test` and `make checked`: 515 tests, 515 passed, here and on ig05. The
+Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
+skipped. The gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.preweights.txt`.
