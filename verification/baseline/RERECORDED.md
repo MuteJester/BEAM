@@ -4635,3 +4635,46 @@ given strength is carried as if it were an estimate.
 gate passes with nothing else re-recorded.
 
 Previous version kept as `c_cases.precopy.txt`.
+
+# Why the C test inventory was re-recorded for the by-layer sweep's scratch
+
+Re-recorded 2026-11-28. Two lines added, none removed or renamed:
+
+    + test_a_by_layer_sweep_reads_through_the_cached_homes             (test_rows_view)
+    + test_by_layer_masses_are_the_ones_the_private_scratch_gave       (test_rows_view)
+
+`beam_model_log_partition_by_layer` runs one sweep of one length, and for it
+resolved every row's home into a private copy and exponentiated every stored
+row into a linear copy the size of the tables, then dropped both. Python's
+`log_pseq_by_position` calls it once per scored sequence. On the foundation
+model that was 913 MB added for a 0.2-second call, every call.
+
+It now starts from the homes the cache keeps, as every other whole-model
+reader does, and makes the linear copy only when the copy has no more cells
+than the sweep has edges (`beam_row_lin_repays`); otherwise the sweep
+exponentiates what it reads. Every factor comes from `beam_lin_cell` either
+way, so the masses cannot differ.
+
+A digest of every length's layer masses and of 40 `log_pseq_by_position`
+results is unchanged on all three models. Measured while another job was
+loading the machine, so the times are indicative; the memory is not
+affected by that:
+
+                             every length     40 by-position    peak added
+    foundation (994 MB)      9.24 -> 3.48 s   12.72 -> 4.21 s   913 -> 46 MB
+    aa order 4, 5,000 seqs   1.71 -> 0.75 s    2.43 -> 0.86 s    57 -> 57 MB
+    nt order 6, 2,000 seqs   2.14 -> 0.49 s    1.04 -> 0.02 s    30 -> 31 MB
+
+The first test requires the homes to be in the cache after a by-layer call
+and the model itself to carry no scratch; it fails before the change. The
+second compares every length's masses, byte for byte, with what the
+function did before -- a private view with its own homes and the full linear
+copy -- on three models, and requires the lengths to go both ways (46 with
+the copy, 15 without). Both suites report nothing under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer.
+
+`make test` and `make checked`: 504 tests, 504 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The
+gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.prebylayer.txt`.

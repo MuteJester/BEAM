@@ -598,6 +598,105 @@ static void test_the_mellin_and_moment_answers_are_the_ones_read_without_them(vo
     PASS();
 }
 
+/* ── The partition function by layer ─────────────────────────── */
+
+/**
+ * A by-layer sweep reads through the cache's homes, and leaves them there.
+ *
+ * It is asked once per scored sequence by anything that splits a score
+ * across positions, and each call resolved every row's home again into a
+ * private copy and threw it away -- with a linear copy of every stored row
+ * beside it, 913 MB on the foundation model for a sweep of one length.
+ */
+static void test_a_by_layer_sweep_reads_through_the_cached_homes(void) {
+    BeamModel *m = build_aa_small();
+    ASSERT_MSG(m != NULL, "model did not build");
+    double out[AA_SMALL_MAXLEN + 1u];
+    ASSERT_MSG(!beam_live_cache_holds_homes(m), "homes held before any reader");
+    ASSERT_MSG(beam_model_log_partition_by_layer(m, 6u, out) == BEAM_OK, "sweep");
+    const bool held = beam_live_cache_holds_homes(m);
+    const bool model_untouched = !m->row_home[BEAM_FWD] && !m->row_home[BEAM_BWD]
+        && !m->row_lin_store[BEAM_FWD] && !m->row_lin_store[BEAM_BWD];
+    beam_model_destroy(m);
+    ASSERT_MSG(held, "the sweep resolved homes of its own and kept none");
+    ASSERT_MSG(model_untouched, "the sweep wrote its scratch into the model");
+    PASS();
+}
+
+/* A model with many stored rows for its state space, so that the linear copy
+ * outgrows a short sweep: order 2, and 300 random sequences where the models
+ * above have 14. */
+static BeamModel *build_aa_many_rows(void) {
+    enum { N = 300, W = AA_SMALL_MAXLEN };
+    static char buf[N][W + 1];
+    static const char *seqs[N];
+    const char aa[] = "ACDEFGHIKLMNPQRSTVWY";
+    uint32_t x = 2026u;
+    for (uint32_t i = 0; i < N; ++i) {
+        x = x * 1664525u + 1013904223u;
+        const uint32_t len = 6u + (x >> 16) % (W - 5u);
+        for (uint32_t j = 0; j < len; ++j) {
+            x = x * 1664525u + 1013904223u;
+            buf[i][j] = aa[(x >> 16) % 20u];
+        }
+        buf[i][len] = '\0';
+        seqs[i] = buf[i];
+    }
+    return build(BEAM_ALPHABET_AA, AA_SMALL_ORDER, AA_SMALL_MAXLEN, true, seqs, N);
+}
+
+/* What the function did before: a private view carrying homes it resolves
+ * itself and the linear copy of every stored row, both dropped afterwards. */
+static BeamError by_layer_with_private_scratch(const BeamModel *m, uint32_t len,
+                                               double *out) {
+    BeamModel view = *m;
+    (void)beam_row_scratch_install(
+        &view, beam_logz_sweep_bytes(m->n_states, m->n_residues, m->state_shift));
+    double z = 0.0;
+    const BeamError e = beam_compute_log_z(&view, len, &z, out);
+    beam_row_scratch_drop(&view);
+    return e;
+}
+
+/**
+ * Every layer's mass is the one the private scratch gave, whichever way the
+ * rows are read.
+ *
+ * The linear copy is now made only when it is smaller than the sweep that
+ * would use it, and the sweep exponentiates what it reads otherwise. Both
+ * take every factor from `beam_lin_cell`, so the masses cannot differ; this
+ * checks that on lengths that go each way.
+ */
+static void test_by_layer_masses_are_the_ones_the_private_scratch_gave(void) {
+    static const char *const kinds[3] = { "amino acid", "nucleotide",
+                                          "amino acid, many rows" };
+    uint32_t wrong = 0, with_copy = 0, without_copy = 0;
+    for (int kind = 0; kind < 3; ++kind) {
+        BeamModel *m = kind == 0 ? build_aa_small() : kind == 1 ? build_nt()
+                                                    : build_aa_many_rows();
+        ASSERT_MSG(m != NULL, "model did not build");
+        for (uint32_t len = 1; len < m->n_len_slots; ++len) {
+            double got[64], want[64];
+            memset(got, 0, sizeof got); memset(want, 0, sizeof want);
+            const BeamError eg = beam_model_log_partition_by_layer(m, len, got);
+            const BeamError ew = by_layer_with_private_scratch(m, len, want);
+            if (beam_row_lin_repays(m, len)) with_copy++; else without_copy++;
+            if (eg != ew || memcmp(got, want, sizeof got) != 0) {
+                if (!wrong++)
+                    printf("    %s, length %u: err %d vs %d, last layer %a vs %a\n",
+                           kinds[kind], len, (int)eg, (int)ew, got[len - 1u],
+                           want[len - 1u]);
+            }
+        }
+        beam_model_destroy(m);
+    }
+    printf("    with the copy %u lengths, without %u\n", with_copy, without_copy);
+    ASSERT_MSG(wrong == 0u, "a layer's mass moved with how the rows were read");
+    ASSERT_MSG(with_copy > 0u && without_copy > 0u,
+               "the lengths were meant to go both ways");
+    PASS();
+}
+
 int main(int argc, char **argv) {
     beam_test_init(argc, argv);
     printf("\nreading through the rows' homes\n");
@@ -610,6 +709,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_readers_arriving_together_share_one_copy);
     RUN_TEST(test_the_mellin_and_moment_analytics_resolve_the_homes);
     RUN_TEST(test_the_mellin_and_moment_answers_are_the_ones_read_without_them);
+    RUN_TEST(test_a_by_layer_sweep_reads_through_the_cached_homes);
+    RUN_TEST(test_by_layer_masses_are_the_ones_the_private_scratch_gave);
     RUN_TEST(test_a_short_draw_does_not_pay_for_the_homes);
 
     return beam_test_finish();

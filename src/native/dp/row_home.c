@@ -310,6 +310,13 @@ void beam_row_lin_drop(BeamModel *m) {
     }
 }
 
+bool beam_row_lin_repays(const BeamModel *m, uint32_t length) {
+    if (!m) return false;
+    const uint64_t cells = beam_row_lin_bytes(m) / sizeof(double);
+    const uint64_t edges = (uint64_t)m->n_states * m->n_residues * length;
+    return cells <= edges;
+}
+
 uint64_t beam_row_scratch_install(BeamModel *m, uint64_t beside) {
     const uint64_t budget = beam_model_memory_budget();
     uint64_t held = 0u;

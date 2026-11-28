@@ -339,6 +339,18 @@ bool beam_row_lin_install(BeamModel *m);
 void beam_row_lin_drop(BeamModel *m);
 
 /**
+ * Whether the linear copy is worth making for ONE sweep of `length`.
+ *
+ * Installing it exponentiates every cell of every stored row; a sweep
+ * without it exponentiates each edge it reads. The copy repays itself when
+ * it has no more cells than the sweep has edges, and costs more than it
+ * saves otherwise -- in memory as well: on the foundation model it is 852 MB
+ * for a sweep that reads 58 million edges of a 107-million-cell copy. Either
+ * way every factor comes from `beam_lin_cell`, so the result is the same.
+ */
+bool beam_row_lin_repays(const BeamModel *m, uint32_t length);
+
+/**
  * Install as much of the two as fits the memory budget beside `beside` bytes
  * the caller is about to hold, and return what was installed, in bytes.
  * `beam_row_scratch_drop` releases both.
