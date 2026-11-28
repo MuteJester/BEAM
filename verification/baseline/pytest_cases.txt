@@ -540,6 +540,8 @@ tests/suites/math/test_length_marginals.py::test_length_mean_surprisal_reconstru
 tests/suites/math/test_mellin.py::test_derivatives_at_q_zero_is_the_support
 tests/suites/math/test_mellin.py::test_derivatives_recover_the_mass_and_the_entropy
 tests/suites/math/test_mellin.py::test_diversity_profile_is_ordered
+tests/suites/math/test_mellin.py::test_diversity_profile_is_the_four_separate_calls
+tests/suites/math/test_mellin.py::test_diversity_profile_sweeps_for_the_entropy_once
 tests/suites/math/test_mellin.py::test_edge_thresholding_is_not_applicable
 tests/suites/math/test_mellin.py::test_hill_curve_shape
 tests/suites/math/test_mellin.py::test_hill_number_matches_mellin

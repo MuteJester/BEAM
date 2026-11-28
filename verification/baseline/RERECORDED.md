@@ -4678,3 +4678,41 @@ UndefinedBehaviorSanitizer and LeakSanitizer.
 gate passes with nothing else re-recorded.
 
 Previous version kept as `c_cases.prebylayer.txt`.
+
+# Why the Python test inventory was re-recorded for the profile's one sweep
+
+Re-recorded 2026-11-28. Two lines added, none removed or renamed:
+
+    + tests/suites/math/test_mellin.py::test_diversity_profile_is_the_four_separate_calls
+    + tests/suites/math/test_mellin.py::test_diversity_profile_sweeps_for_the_entropy_once
+
+`diversity_profile()` returned `D1` from `hill_number(1.0)` and the entropy
+from `entropy()`. At order 1 `beam_model_hill_number` is the entropy sweep
+followed by `exp`, so the profile ran the model's most expensive sweep
+twice to report a number and its exponential. It now runs it once and takes
+`D1 = exp(H)` in Python, saturating to `inf` where Python's `exp` would
+raise, as the C side's does.
+
+That is the same double. CPython's `math.exp` is the C library's `exp`:
+over 2,000,000 arguments between -745 and 709 the two agree bit for bit
+here, and so do glibc's two versioned `exp` symbols over 20,000,000, which
+is the case of an interpreter built against an older glibc than the
+extension. On the two models measured all four entries are unchanged to the
+bit, and the gate's `diversity_profile` math value passes with nothing
+re-recorded.
+
+Wall seconds, eight threads, frontiers cached, smallest of three (the
+machine was busy with another job): 12.85 -> 6.38 on the 5,000-sequence
+amino-acid model, 2.31 -> 1.51 on the 2,000-sequence nucleotide one. What is
+removed is one of the call's three sweeps.
+
+The first test requires each entry to be, to the bit, what its own method
+returns; it passes before and after. The second counts the calls that reach
+the C entropy sweep -- `entropy`, or `hill_number` at order 1 -- and requires
+exactly one; before the change there were two.
+
+The Python suite: 1245 passed, 2 skipped. `make test` and `make checked`:
+504 tests, 504 passed. `verification/tests`: 131 passed, 5 skipped. The
+extension is byte-identical to the previous commit's.
+
+Previous version kept as `pytest_cases.preprofile.txt`.
