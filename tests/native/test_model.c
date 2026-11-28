@@ -2414,6 +2414,143 @@ static void test_live_cache_returns_identical_answers(void) {
  * under the prior and an order-4 one costs 21 times as much to build for the
  * same question.
  */
+/* ── The other model of an add, a subtract or a posterior ────── */
+
+static const char *const OP_A[] = {
+    "CASSLF", "CASSQF", "CASLAF", "CASSLGF", "CSARDF", "CASSPGQF",
+};
+static const char *const OP_B[] = {
+    "CTTGWF", "CASSLF", "CASSYEQF", "CSVEDF",
+};
+static const double OP_WA[] = { 5, 3, 2, 4, 1, 2 };
+static const double OP_WB[] = { 2, 1, 3, 1 };
+
+typedef enum { OP_ADD, OP_SUBTRACT, OP_POSTERIOR } ModelOp;
+static const char *const OP_NAME[] = { "add", "subtract", "posterior" };
+
+/* The target is A alone, or A + B where the operation takes B away again. */
+static BeamModel *op_target(ModelOp op) {
+    BeamModel *m = build_tiny(3, 9, OP_A, OP_WA, 6);
+    if (m && op == OP_SUBTRACT
+        && (beam_model_observe(m, OP_B, OP_WB, 4) != BEAM_OK
+            || beam_model_finalize(m) != BEAM_OK)) {
+        beam_model_destroy(m);
+        return NULL;
+    }
+    return m;
+}
+
+static BeamError op_apply(ModelOp op, BeamModel *m, const BeamModel *o) {
+    const BeamError e = op == OP_ADD ? beam_model_add(m, o)
+                      : op == OP_SUBTRACT ? beam_model_subtract(m, o)
+                      : beam_model_posterior(m, o, 7.5);
+    return e != BEAM_OK ? e : beam_model_finalize(m);
+}
+
+/* Everything a finished model's numbers hang from, to be compared bitwise. */
+typedef struct {
+    double alpha[8], alpha_length, total_weight;
+    double log_z[16], log_pi[16], score[10];
+    uint64_t rows[2 * 9], cells[2 * 9];
+    uint64_t n_observed;
+} OpAnswer;
+
+static bool op_answer(const BeamModel *m, OpAnswer *a) {
+    memset(a, 0, sizeof *a);
+    for (uint32_t k = 0; k <= m->order && k < 8u; ++k) a->alpha[k] = m->cfg.alpha[k];
+    a->alpha_length = m->cfg.alpha_length;
+    a->total_weight = m->total_weight;
+    a->n_observed = m->n_observed;
+    for (uint32_t L = 0; L < m->n_len_slots && L < 16u; ++L) {
+        a->log_z[L] = m->log_z[L];
+        a->log_pi[L] = m->log_pi[L];
+    }
+    for (uint32_t k = 0; k < 6u; ++k) a->score[k] = beam_model_log_pseq(m, OP_A[k]);
+    for (uint32_t k = 0; k < 4u; ++k) a->score[6u + k] = beam_model_log_pseq(m, OP_B[k]);
+    return beam_model_depth_occupancy(m, a->rows, a->cells) == BEAM_OK;
+}
+
+/**
+ * The model that is read is left as it was.
+ *
+ * `add`, `subtract` and `posterior` take the other model as `const`, and
+ * used to cast that away to thaw its counts -- and leave them thawed. A
+ * finished model's counts are frozen, at a fraction of their thawed size, so
+ * every model that had ever been an operand (and `copy()` makes its source
+ * one) went on holding the thawed table: the foundation went from 994 MB to
+ * 1,783 MB the first time it was copied. The operand must come back frozen
+ * and no larger.
+ */
+static void test_an_operand_is_left_frozen_and_no_larger(void) {
+    uint32_t wrong = 0;
+    for (int op = OP_ADD; op <= OP_POSTERIOR; ++op) {
+        BeamModel *m = op_target((ModelOp)op);
+        BeamModel *o = build_tiny(3, 9, OP_B, OP_WB, 4);
+        ASSERT_MSG(m && o, "build");
+        ASSERT_MSG(o->counts_frozen, "a finished model's counts are frozen");
+        const uint64_t before = beam_model_memory_bytes(o);
+        const BeamError e = op_apply((ModelOp)op, m, o);
+        const uint64_t after = beam_model_memory_bytes(o);
+        if (e != BEAM_OK || !o->counts_frozen || after != before) {
+            printf("    %s: err=%d, operand frozen=%d, bytes %llu -> %llu [%s]\n",
+                   OP_NAME[op], (int)e, (int)o->counts_frozen,
+                   (unsigned long long)before, (unsigned long long)after,
+                   e != BEAM_OK ? beam_error_message() : "");
+            wrong++;
+        }
+        beam_model_destroy(m);
+        beam_model_destroy(o);
+    }
+    ASSERT_MSG(wrong == 0u, "an operation changed the model it only reads");
+    PASS();
+}
+
+/**
+ * And the result is the one a thawed operand gives.
+ *
+ * Reading the frozen counts where they lie is a second way to walk the same
+ * rows in the same order. Each operation is run twice from identical
+ * operands, once with the other model as finalize left it and once with its
+ * counts thawed first -- the only form these loops used to read -- and
+ * everything the finished model's numbers hang from is compared bitwise.
+ */
+static void test_a_frozen_operand_gives_what_a_thawed_one_gives(void) {
+    uint32_t wrong = 0;
+    for (int op = OP_ADD; op <= OP_POSTERIOR; ++op) {
+        BeamModel *m1 = op_target((ModelOp)op), *m2 = op_target((ModelOp)op);
+        BeamModel *frozen = build_tiny(3, 9, OP_B, OP_WB, 4);
+        BeamModel *thawed = build_tiny(3, 9, OP_B, OP_WB, 4);
+        ASSERT_MSG(m1 && m2 && frozen && thawed, "build");
+        ASSERT_MSG(beam_model_thaw_counts(thawed) == BEAM_OK, "thaw");
+        ASSERT_MSG(frozen->counts_frozen && !thawed->counts_frozen,
+                   "one operand of each kind");
+        OpAnswer a1, a2;
+        const bool ok = op_apply((ModelOp)op, m1, frozen) == BEAM_OK
+                     && op_apply((ModelOp)op, m2, thawed) == BEAM_OK
+                     && op_answer(m1, &a1) && op_answer(m2, &a2);
+        if (!ok || memcmp(&a1, &a2, sizeof a1) != 0) {
+            printf("    %s: ok=%d, log_z[6] %a vs %a, score %a vs %a [%s]\n",
+                   OP_NAME[op], (int)ok, a1.log_z[6], a2.log_z[6], a1.score[0],
+                   a2.score[0], ok ? "" : beam_error_message());
+            wrong++;
+        }
+        /* The operation did something: the target is not what it was. */
+        BeamModel *ref = op_target((ModelOp)op);
+        OpAnswer a0;
+        ASSERT_MSG(ref && op_answer(ref, &a0), "reference");
+        if (memcmp(&a0, &a1, sizeof a0) == 0) {
+            printf("    %s left the target unchanged\n", OP_NAME[op]);
+            wrong++;
+        }
+        beam_model_destroy(ref);
+        beam_model_destroy(m1); beam_model_destroy(m2);
+        beam_model_destroy(frozen); beam_model_destroy(thawed);
+    }
+    ASSERT_MSG(wrong == 0u, "an operation's result depends on how the other "
+                            "model holds its counts");
+    PASS();
+}
+
 static void test_live_cache_is_dropped_by_every_mutation(void) {
     static const char *A_SEQ[] = { "CASSLF", "CASSQF", "CASLAF" };
     static const char *B_SEQ[] = { "CTTGWF", "CASSLF" };
@@ -3941,6 +4078,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_live_frontier_invariants_hold_at_every_order);
     RUN_TEST(test_live_cache_returns_identical_answers);
     RUN_TEST(test_live_cache_is_dropped_by_every_mutation);
+    RUN_TEST(test_an_operand_is_left_frozen_and_no_larger);
+    RUN_TEST(test_a_frozen_operand_gives_what_a_thawed_one_gives);
     RUN_TEST(test_live_cache_respects_the_memory_bound);
     RUN_TEST(test_hill_numbers);
 

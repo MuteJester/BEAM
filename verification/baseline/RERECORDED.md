@@ -4538,3 +4538,45 @@ LeakSanitizer.
 1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
 
 Previous version kept as `c_cases.preshare.txt`.
+
+# Why the C test inventory was re-recorded for the operand read as it stands
+
+Re-recorded 2026-11-28. Two lines added, none removed or renamed:
+
+    + test_an_operand_is_left_frozen_and_no_larger               (test_model)
+    + test_a_frozen_operand_gives_what_a_thawed_one_gives        (test_model)
+
+`beam_model_add`, `beam_model_subtract` and `beam_model_posterior` take the
+other model as `const` and cast that away to thaw its counts, which they
+then left thawed. A finished model holds its counts frozen at a fraction of
+their thawed size, so any model that had been an operand went on holding the
+thawed table. `copy()` makes its source one: the foundation model went from
+994 MB to 1,783 MB the first time it was copied or tempered, for good.
+
+The three loops walk the operand's rows in ascending order. `BeamCountWalk`
+(frozen_counts.h, defined in model/freeze.c) is that walk: through
+`beam_cnt_row` when the counts are mutable, as before, and through the
+frozen cursor when they are frozen, which yields the same rows in the same
+order with the same cells. The operand is no longer thawed or written.
+
+On the foundation model, `copy()`: the source stays at 994 MB (was 1,783 MB
+afterwards), and the peak the call adds falls from 3,521 MB to 2,732 MB.
+`tempered(2.0)`: 3,523 MB to 2,733 MB. Times are unchanged (44.7 against
+43.7 s, 45.5 against 44.5 s).
+
+The first test runs each operation against a finished model and requires
+it to come back frozen and reporting the same bytes; before the change all
+three left it thawed at twenty times its size (35,811 to 708,604 bytes).
+The second runs each operation twice from identical operands, once with
+the other model frozen and once with it thawed first -- the only form the
+loops used to read -- and compares the strengths, the partition functions,
+the length prior, ten scores and the per-depth census bitwise. With every
+frozen cell doubled as it is decoded, `add` and `subtract` fail it
+(`posterior` normalises each row and is rightly indifferent); with the last
+frozen row dropped all three fail.
+
+`make test` and `make checked`: 499 tests, 499 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The
+gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.prewalk.txt`.

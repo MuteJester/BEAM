@@ -8,11 +8,10 @@
 
 
 BeamError beam_model_subtract(BeamModel *m, const BeamModel *o) {
-    {   /* Both operands are read and `m` is written, so both must be mutable. */
+    {   /* `m` is written, so its counts must be mutable. `o` is only read,
+         * and is read as it stands: see `BeamCountWalk`. */
         const BeamError ta = beam_model_thaw_counts(m);
         if (ta != BEAM_OK) return ta;
-        const BeamError tb = beam_model_thaw_counts((BeamModel *)o);
-        if (tb != BEAM_OK) return tb;
     }
 
     if (!m || !o)
@@ -68,12 +67,15 @@ BeamError beam_model_subtract(BeamModel *m, const BeamModel *o) {
     }
 
     for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
-        const uint32_t nr = beam_count_n_rows(m);
-        for (uint32_t row = 0; row < nr; ++row) {
+        /* The rows both models hold, in ascending order: walked from the
+         * operand's side, which is the same set met in the same order. */
+        BeamCountWalk walk;
+        beam_count_walk_begin(&walk, o, (BeamDir)d);
+        uint32_t row = 0;
+        const double *src;
+        while ((src = beam_count_walk_next(&walk, &row)) != NULL) {
             double *dst = beam_cnt_row_mut(m, d, row, false);
             if (!dst) continue;
-            const double *src = beam_cnt_row(o, d, row);
-            if (!src) continue;
             bool any = false;
             for (uint32_t x = 0; x < m->n_residues; ++x) {
                 const double v = dst[x] - src[x];
@@ -104,11 +106,10 @@ BeamError beam_model_subtract(BeamModel *m, const BeamModel *o) {
 }
 
 BeamError beam_model_add(BeamModel *m, const BeamModel *o) {
-    {   /* Both operands are read and `m` is written, so both must be mutable. */
+    {   /* `m` is written, so its counts must be mutable. `o` is only read,
+         * and is read as it stands: see `BeamCountWalk`. */
         const BeamError ta = beam_model_thaw_counts(m);
         if (ta != BEAM_OK) return ta;
-        const BeamError tb = beam_model_thaw_counts((BeamModel *)o);
-        if (tb != BEAM_OK) return tb;
     }
 
     if (!m || !o) return BEAM_ENULL(!m ? "model" : "operand");
@@ -143,10 +144,11 @@ BeamError beam_model_add(BeamModel *m, const BeamModel *o) {
         #undef ADD
     } else {
         for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
-            const uint32_t nr = beam_count_n_rows(m);
-            for (uint32_t row = 0; row < nr; ++row) {
-                const double *src = beam_cnt_row(o, d, row);
-                if (!src) continue;
+            BeamCountWalk walk;
+            beam_count_walk_begin(&walk, o, (BeamDir)d);
+            uint32_t row = 0;
+            const double *src;
+            while ((src = beam_count_walk_next(&walk, &row)) != NULL) {
                 bool any = false;
                 for (uint32_t x = 0; x < m->n_residues; ++x)
                     if (src[x] != 0.0) { any = true; break; }

@@ -40,11 +40,12 @@ static void posterior_table(double *dst, const double *src, size_t n_rows,
 static bool posterior_rows(BeamModel *dst_m, const BeamModel *src_m,
                            BeamDir dir,
                            double kappa) {
-    const uint32_t nr = beam_count_n_rows(dst_m);
     const uint32_t R = dst_m->n_residues;
-    for (uint32_t row = 0; row < nr; ++row) {
-        const double *src = beam_cnt_row(src_m, dir, row);
-        if (!src) continue;
+    BeamCountWalk walk;
+    beam_count_walk_begin(&walk, src_m, dir);
+    uint32_t row = 0;
+    const double *src;
+    while ((src = beam_count_walk_next(&walk, &row)) != NULL) {
         double tot = 0.0;
         for (uint32_t x = 0; x < R; ++x) tot += src[x];
         if (!(tot > 0.0)) continue;
@@ -59,11 +60,10 @@ static bool posterior_rows(BeamModel *dst_m, const BeamModel *src_m,
 
 BeamError beam_model_posterior(BeamModel *m, const BeamModel *prior,
                                   double kappa) {
-    {   /* The prior is read and the model is written; both need count rows. */
+    {   /* The model is written, so its counts must be mutable. The prior is
+         * only read, and is read as it stands: see `BeamCountWalk`. */
         const BeamError ta = beam_model_thaw_counts(m);
         if (ta != BEAM_OK) return ta;
-        const BeamError tb = beam_model_thaw_counts((BeamModel *)prior);
-        if (tb != BEAM_OK) return tb;
     }
 
     if (!m || !prior) return BEAM_ENULL(!m ? "model" : "prior");
