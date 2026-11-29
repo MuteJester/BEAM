@@ -15,6 +15,9 @@ BeamError beam_model_length_marginals(const BeamModel *m,
                                          double *var_surprisal) {
     if (!m) return BEAM_ENULL("model");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     for (uint32_t L = 0; L < m->n_len_slots; ++L) {
         if (counting)       counting[L] = 0.0;
@@ -26,14 +29,13 @@ BeamError beam_model_length_marginals(const BeamModel *m,
     if (!work) return BEAM_EALLOC("the per-length work list");
     const uint32_t nw = beam_live_lengths_desc(m, work);
     BeamWorst failed = BEAM_OK;
-    /* Every length is an independent pair of sweeps writing its own slot, so
-     * this needs no reduction at all. */
-
     /*
-     * Each iteration runs a path-count sweep and then a jet sweep, one after
-     * the other, so a thread's peak is the LARGER of the two rather than their
-     * sum. The jet sweep carries a layer of edge weights and the path-count
-     * sweep does not, so the jet is the larger on every model.
+     * Every length is a path-count sweep and a jet sweep, each writing its own
+     * slot. They run one kind after the other, so a thread's peak is the
+     * LARGER of the two rather than their sum. The jet sweep carries a layer
+     * of edge weights and the path-count sweep does not, so the jet is the
+     * larger on every model, and it is the jet's size that bounds how many
+     * lengths run at once.
      *
      * Concurrent lengths divide the budget rather than multiplying it.
      */
@@ -46,23 +48,43 @@ BeamError beam_model_length_marginals(const BeamModel *m,
         return beam_budget_refuse("a per-length marginal sweep", at, need);
     }
 
+    if (counting) {
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
-            num_threads((int)conc)
+        #pragma omp parallel for schedule(dynamic, 1) reduction(max:failed) \
+                num_threads((int)conc)
 #endif
-    for (int64_t k = 0; k < (int64_t)nw; ++k) {
-        const uint32_t L = work[k];
-        if (counting) {
+        for (int64_t k = 0; k < (int64_t)nw; ++k) {
+            const uint32_t L = work[k];
             /* Same thread-local read-back: without it a failed sweep left a
              * zero in the counting column and the call still returned OK. */
             counting[L] = beam_model_path_count(m, L);
             failed = beam_worst_of(failed, beam_last_error());
         }
-        if (generated) generated[L] = exp(m->log_pi[L]);
-        if (mean_surprisal || var_surprisal) {
-            double mom[3] = {0}, lz = 0.0;
-            BeamError e = jet_sweep(m, L, 1.0, 2u, mom, &lz);
-            if (e != BEAM_OK) { failed = beam_worst_of(failed, e); continue; }
+    }
+    if (generated)
+        for (uint32_t k = 0; k < nw; ++k)
+            generated[work[k]] = exp(m->log_pi[work[k]]);
+
+    if (failed == BEAM_OK && (mean_surprisal || var_surprisal)) {
+        /* The jets at tilt 1, which the moments and the tilt summary start
+         * from too, remembered on the model: `beam_length_jets`. */
+        double *jets = (double *)calloc((size_t)m->n_len_slots * 3u,
+                                        sizeof(double));
+        double *lz   = (double *)calloc(m->n_len_slots, sizeof(double));
+        if (!jets || !lz) {
+            free(jets); free(lz); free(work);
+            return BEAM_EALLOC("the per-length jets");
+        }
+        const BeamError swept = beam_length_jets(
+            m, 1.0, 2u, work, nw, "a per-length marginal sweep",
+            "length_marginals: a per-length sweep failed", jets, lz);
+        if (swept != BEAM_OK) {
+            free(jets); free(lz); free(work);
+            return swept;
+        }
+        for (uint32_t k = 0; k < nw; ++k) {
+            const uint32_t L = work[k];
+            const double *mom = jets + (size_t)L * 3u;
             /* u = -(c_L + raw), so the shift is the same for both moments. */
             const double cL = m->log_pi[L] - m->log_z[L];
             const double e1 = -(cL + mom[1]);
@@ -73,6 +95,7 @@ BeamError beam_model_length_marginals(const BeamModel *m,
                 var_surprisal[L] = v > 0.0 ? v : 0.0;
             }
         }
+        free(jets); free(lz);
     }
     free(work);
     if (failed != BEAM_OK)

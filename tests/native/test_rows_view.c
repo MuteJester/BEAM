@@ -428,6 +428,275 @@ static void test_a_short_draw_does_not_pay_for_the_homes(void) {
     PASS();
 }
 
+/* ── The Mellin, tilt and moment analytics ───────────────────── */
+
+/* The models the line sweep is compared on. The reference is read with the
+ * budget too small for the homes, and the line sweep needs megabytes of
+ * scratch on any model, so the homes have to be larger than a quarter of
+ * that: a higher order and a longer maximum length than the models above.
+ * Only the line is run on these; they are slow. */
+static BeamModel *build_aa_long(void) {
+    return build(BEAM_ALPHABET_AA, 3u, 48u, true, AA, N_AA);
+}
+static BeamModel *build_nt_long(void) {
+    return build(BEAM_ALPHABET_NT, 6u, 31u, true, NT, N_NT);
+}
+
+/* What those analytics return, laid out to be compared with memcmp. Sized
+ * for the comparison models: at most 49 length slots. */
+#define MM_SLOTS 64u
+#define MM_ORDER 3u
+typedef struct {
+    double mellin, many[3];
+    double cx_re[2], cx_im[2], line_re[5], line_im[5];
+    double tilt[3], moments[MM_ORDER + 1u];
+    double by_length[MM_SLOTS * (MM_ORDER + 1u)];
+    double marg[4][MM_SLOTS];
+    double by_depth[MM_SLOTS], by_depth_constant;
+    double accumulator_max;
+} MellinAnswers;
+
+/* One of them at a time, so a test can ask which resolved the homes. */
+typedef bool (*MellinCall)(const BeamModel *m, MellinAnswers *a);
+
+static bool call_mellin(const BeamModel *m, MellinAnswers *a) {
+    return beam_model_log_mellin(m, 0.5, &a->mellin) == BEAM_OK;
+}
+static bool call_mellin_many(const BeamModel *m, MellinAnswers *a) {
+    const double qs[3] = {0.25, 1.0, 2.5};
+    return beam_model_log_mellin_many(m, qs, 3u, a->many) == BEAM_OK;
+}
+static bool call_mellin_complex(const BeamModel *m, MellinAnswers *a) {
+    const double re[2] = {1.0, 0.75}, im[2] = {0.5, -1.25};
+    return beam_model_log_mellin_complex(m, re, im, 2u, a->cx_re, a->cx_im)
+           == BEAM_OK;
+}
+static bool call_mellin_line(const BeamModel *m, MellinAnswers *a) {
+    return beam_model_log_mellin_line(m, 0.8, 0.0, 0.3, 5u, a->line_re,
+                                      a->line_im) == BEAM_OK;
+}
+static bool call_tilt(const BeamModel *m, MellinAnswers *a) {
+    return beam_model_surprisal_tilt(m, 1.5, &a->tilt[0], &a->tilt[1],
+                                     &a->tilt[2]) == BEAM_OK;
+}
+static bool call_moments(const BeamModel *m, MellinAnswers *a) {
+    return beam_model_surprisal_moments(m, 1.0, MM_ORDER, a->moments)
+           == BEAM_OK;
+}
+static bool call_by_length(const BeamModel *m, MellinAnswers *a) {
+    return beam_model_length_derivatives(m, 1.0, MM_ORDER, a->by_length)
+           == BEAM_OK;
+}
+static bool call_marginals(const BeamModel *m, MellinAnswers *a) {
+    return beam_model_length_marginals(m, a->marg[0], a->marg[1], a->marg[2],
+                                       a->marg[3]) == BEAM_OK;
+}
+static bool call_by_depth(const BeamModel *m, MellinAnswers *a) {
+    return beam_model_surprisal_by_depth(m, 1.0, a->by_depth,
+                                         &a->by_depth_constant) == BEAM_OK;
+}
+static bool call_accumulator_max(const BeamModel *m, MellinAnswers *a) {
+    a->accumulator_max = beam_model_accumulator_max(m);
+    return a->accumulator_max > 0.0;
+}
+
+/* `long_model`: compared on the longer models, for the reason given there. */
+static const struct { const char *name; MellinCall call; bool long_model; }
+MELLIN_CALLS[] = {
+    {"log_mellin", call_mellin, false},
+    {"log_mellin_many", call_mellin_many, false},
+    {"log_mellin_complex", call_mellin_complex, false},
+    {"log_mellin_line", call_mellin_line, true},
+    {"surprisal_tilt", call_tilt, false},
+    {"surprisal_moments", call_moments, false},
+    {"length_derivatives", call_by_length, false},
+    {"length_marginals", call_marginals, false},
+    {"surprisal_by_depth", call_by_depth, false},
+    {"accumulator_max", call_accumulator_max, false},
+};
+#define N_MELLIN_CALLS (sizeof MELLIN_CALLS / sizeof MELLIN_CALLS[0])
+
+/**
+ * Each of them resolves the homes, and reads through them.
+ *
+ * They run one sweep per length over the same tables entropy reads, and
+ * entropy has read through the homes since they were kept in the cache.
+ * These did not: every row they read was found by walking the hierarchy.
+ * Asked one at a time on a model whose cache is empty, each must leave the
+ * homes behind it.
+ */
+static void test_the_mellin_and_moment_analytics_resolve_the_homes(void) {
+    BeamModel *m = build_aa_small();
+    ASSERT_MSG(m != NULL, "model did not build");
+    ASSERT_MSG(m->n_len_slots <= MM_SLOTS, "the answers are sized too small");
+    MellinAnswers *a = (MellinAnswers *)malloc(sizeof *a);
+    ASSERT_MSG(a != NULL, "allocation");
+    uint32_t without = 0;
+    for (uint32_t k = 0; k < N_MELLIN_CALLS; ++k) {
+        beam_live_cache_drop(m);
+        memset(a, 0, sizeof *a);
+        const bool ok = MELLIN_CALLS[k].call(m, a);
+        const bool held = beam_live_cache_holds_homes(m);
+        if (!ok || !held) {
+            printf("    %s: ok=%d, homes held=%d [%s]\n", MELLIN_CALLS[k].name,
+                   ok, held, ok ? "" : beam_error_message());
+            without++;
+        }
+    }
+    free(a);
+    beam_model_destroy(m);
+    ASSERT_MSG(without == 0, "an analytic did not resolve the homes");
+    PASS();
+}
+
+/**
+ * And returns the bits it returns without them.
+ *
+ * The reference is the same call with the cache given no room, which hands
+ * the reader the model itself: the path each of these took before.
+ */
+static void test_the_mellin_and_moment_answers_are_the_ones_read_without_them(void) {
+    const uint64_t budget = beam_model_memory_budget();
+    static const char *const kinds[2] = { "amino acid", "nucleotide" };
+    uint32_t wrong = 0;
+    for (int kind = 0; kind < 2; ++kind) {
+        BeamModel *small = kind == 0 ? build_aa_small() : build_nt();
+        BeamModel *large = kind == 0 ? build_aa_long() : build_nt_long();
+        ASSERT_MSG(small != NULL && large != NULL, "model did not build");
+        ASSERT_MSG(large->n_len_slots <= MM_SLOTS && small->n_len_slots <= MM_SLOTS,
+                   "the answers are sized too small");
+        MellinAnswers *walked = (MellinAnswers *)malloc(sizeof *walked);
+        MellinAnswers *homed  = (MellinAnswers *)malloc(sizeof *homed);
+        ASSERT_MSG(walked && homed, "allocation");
+        for (uint32_t k = 0; k < N_MELLIN_CALLS; ++k) {
+            BeamModel *m = MELLIN_CALLS[k].long_model ? large : small;
+            memset(walked, 0, sizeof *walked);
+            memset(homed, 0, sizeof *homed);
+            beam_live_cache_drop(m);
+            beam_model_set_memory_budget(budget_without_room(m));
+            const bool ok_walked = MELLIN_CALLS[k].call(m, walked);
+            const bool held_walked = beam_live_cache_holds_homes(m);
+            beam_model_set_memory_budget(budget);
+            beam_live_cache_drop(m);
+            const bool ok_homed = MELLIN_CALLS[k].call(m, homed);
+            const bool held_homed = beam_live_cache_holds_homes(m);
+            const bool same = memcmp(walked, homed, sizeof *walked) == 0;
+            if (!ok_walked || !ok_homed || held_walked || !held_homed || !same) {
+                printf("    %s, %s: walked ok=%d held=%d, homed ok=%d held=%d, "
+                       "same=%d [%s]\n", kinds[kind], MELLIN_CALLS[k].name,
+                       ok_walked, held_walked, ok_homed, held_homed, same,
+                       beam_error_message());
+                wrong++;
+            }
+        }
+        free(walked); free(homed);
+        beam_model_destroy(small);
+        beam_model_destroy(large);
+    }
+    beam_model_set_memory_budget(budget);
+    ASSERT_MSG(wrong == 0, "an analytic's answer or its path was not as expected");
+    PASS();
+}
+
+/* ── The partition function by layer ─────────────────────────── */
+
+/**
+ * A by-layer sweep reads through the cache's homes, and leaves them there.
+ *
+ * It is asked once per scored sequence by anything that splits a score
+ * across positions, and each call resolved every row's home again into a
+ * private copy and threw it away -- with a linear copy of every stored row
+ * beside it, 913 MB on the foundation model for a sweep of one length.
+ */
+static void test_a_by_layer_sweep_reads_through_the_cached_homes(void) {
+    BeamModel *m = build_aa_small();
+    ASSERT_MSG(m != NULL, "model did not build");
+    double out[AA_SMALL_MAXLEN + 1u];
+    ASSERT_MSG(!beam_live_cache_holds_homes(m), "homes held before any reader");
+    ASSERT_MSG(beam_model_log_partition_by_layer(m, 6u, out) == BEAM_OK, "sweep");
+    const bool held = beam_live_cache_holds_homes(m);
+    const bool model_untouched = !m->row_home[BEAM_FWD] && !m->row_home[BEAM_BWD]
+        && !m->row_lin_store[BEAM_FWD] && !m->row_lin_store[BEAM_BWD];
+    beam_model_destroy(m);
+    ASSERT_MSG(held, "the sweep resolved homes of its own and kept none");
+    ASSERT_MSG(model_untouched, "the sweep wrote its scratch into the model");
+    PASS();
+}
+
+/* A model with many stored rows for its state space, so that the linear copy
+ * outgrows a short sweep: order 2, and 300 random sequences where the models
+ * above have 14. */
+static BeamModel *build_aa_many_rows(void) {
+    enum { N = 300, W = AA_SMALL_MAXLEN };
+    static char buf[N][W + 1];
+    static const char *seqs[N];
+    const char aa[] = "ACDEFGHIKLMNPQRSTVWY";
+    uint32_t x = 2026u;
+    for (uint32_t i = 0; i < N; ++i) {
+        x = x * 1664525u + 1013904223u;
+        const uint32_t len = 6u + (x >> 16) % (W - 5u);
+        for (uint32_t j = 0; j < len; ++j) {
+            x = x * 1664525u + 1013904223u;
+            buf[i][j] = aa[(x >> 16) % 20u];
+        }
+        buf[i][len] = '\0';
+        seqs[i] = buf[i];
+    }
+    return build(BEAM_ALPHABET_AA, AA_SMALL_ORDER, AA_SMALL_MAXLEN, true, seqs, N);
+}
+
+/* What the function did before: a private view carrying homes it resolves
+ * itself and the linear copy of every stored row, both dropped afterwards. */
+static BeamError by_layer_with_private_scratch(const BeamModel *m, uint32_t len,
+                                               double *out) {
+    BeamModel view = *m;
+    (void)beam_row_scratch_install(
+        &view, beam_logz_sweep_bytes(m->n_states, m->n_residues, m->state_shift));
+    double z = 0.0;
+    const BeamError e = beam_compute_log_z(&view, len, &z, out);
+    beam_row_scratch_drop(&view);
+    return e;
+}
+
+/**
+ * Every layer's mass is the one the private scratch gave, whichever way the
+ * rows are read.
+ *
+ * The linear copy is now made only when it is smaller than the sweep that
+ * would use it, and the sweep exponentiates what it reads otherwise. Both
+ * take every factor from `beam_lin_cell`, so the masses cannot differ; this
+ * checks that on lengths that go each way.
+ */
+static void test_by_layer_masses_are_the_ones_the_private_scratch_gave(void) {
+    static const char *const kinds[3] = { "amino acid", "nucleotide",
+                                          "amino acid, many rows" };
+    uint32_t wrong = 0, with_copy = 0, without_copy = 0;
+    for (int kind = 0; kind < 3; ++kind) {
+        BeamModel *m = kind == 0 ? build_aa_small() : kind == 1 ? build_nt()
+                                                    : build_aa_many_rows();
+        ASSERT_MSG(m != NULL, "model did not build");
+        for (uint32_t len = 1; len < m->n_len_slots; ++len) {
+            double got[64], want[64];
+            memset(got, 0, sizeof got); memset(want, 0, sizeof want);
+            const BeamError eg = beam_model_log_partition_by_layer(m, len, got);
+            const BeamError ew = by_layer_with_private_scratch(m, len, want);
+            if (beam_row_lin_repays(m, len)) with_copy++; else without_copy++;
+            if (eg != ew || memcmp(got, want, sizeof got) != 0) {
+                if (!wrong++)
+                    printf("    %s, length %u: err %d vs %d, last layer %a vs %a\n",
+                           kinds[kind], len, (int)eg, (int)ew, got[len - 1u],
+                           want[len - 1u]);
+            }
+        }
+        beam_model_destroy(m);
+    }
+    printf("    with the copy %u lengths, without %u\n", with_copy, without_copy);
+    ASSERT_MSG(wrong == 0u, "a layer's mass moved with how the rows were read");
+    ASSERT_MSG(with_copy > 0u && without_copy > 0u,
+               "the lengths were meant to go both ways");
+    PASS();
+}
+
 int main(int argc, char **argv) {
     beam_test_init(argc, argv);
     printf("\nreading through the rows' homes\n");
@@ -438,6 +707,10 @@ int main(int argc, char **argv) {
     RUN_TEST(test_a_dense_model_is_read_as_it_is);
     RUN_TEST(test_changing_the_tables_drops_the_homes);
     RUN_TEST(test_readers_arriving_together_share_one_copy);
+    RUN_TEST(test_the_mellin_and_moment_analytics_resolve_the_homes);
+    RUN_TEST(test_the_mellin_and_moment_answers_are_the_ones_read_without_them);
+    RUN_TEST(test_a_by_layer_sweep_reads_through_the_cached_homes);
+    RUN_TEST(test_by_layer_masses_are_the_ones_the_private_scratch_gave);
     RUN_TEST(test_a_short_draw_does_not_pay_for_the_homes);
 
     return beam_test_finish();

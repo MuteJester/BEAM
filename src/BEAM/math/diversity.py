@@ -92,13 +92,24 @@ def hill_curve(model: BeamModel,
 
 def diversity_profile(model: BeamModel) -> dict[str, float]:
     """Behind :meth:`BeamModel.diversity_profile`."""
+    d0 = model.hill_number(0.0)
+    # ONE entropy sweep for both `D1` and the entropy. `hill_number(1.0)` is
+    # that sweep followed by `exp`, so asking for it and then for the entropy
+    # ran the model's most expensive sweep twice. The exponential here is the
+    # one the C side takes -- the same libm function on the same double, so
+    # the same bits -- with the saturation it has and Python's lacks.
+    h = model.entropy()
+    try:
+        d1 = math.exp(h)
+    except OverflowError:
+        d1 = math.inf
     return {
-        "D0": model.hill_number(0.0),
-        "D1": model.hill_number(1.0),
+        "D0": d0,
+        "D1": d1,
         "D2": model.hill_number(2.0),
         # Spelled as FlashBackGraph spells it. Cross-model summary code
         # reads this key and would otherwise have to special-case BeamModel.
-        "entropy_nats": model.entropy(),
+        "entropy_nats": h,
     }
 
 

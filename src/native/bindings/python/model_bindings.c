@@ -21,6 +21,7 @@
 #include "beam/plan.h"
 #include "beam/avail.h"
 #include "beam/python_bindings.h"
+#include "beam/model_build.h"
 #include "guards.h"
 
 PyObject *py_new(PyObject *self, PyObject *args) {
@@ -319,8 +320,9 @@ PyObject *py_add(PyObject *self, PyObject *args) {
     if (!m || !o) return NULL;
     BeamError err;
     BEAM_PY_PLANNED_BEGIN
-    err = beam_model_add(m, o);
-    if (err == BEAM_OK) err = beam_model_finalize(m);
+    /* One step, so that adding into an empty model -- which is how `copy()`
+     * is built -- finalizes as its source was finalized. */
+    err = beam_model_add_finalized(m, o);
     BEAM_PY_PLANNED_END
     if (err != BEAM_OK) return set_beam_error(err);
     Py_RETURN_NONE;

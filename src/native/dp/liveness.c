@@ -73,20 +73,48 @@ static inline uint32_t live_bit_window20(const uint64_t *b, uint32_t base) {
     return (uint32_t)(v & 0xFFFFFull);
 }
 
+/*
+ * A LAYER'S LIST MAY BE THE LAYER BEFORE IT'S.
+ *
+ * `live_share_equal_layers` leaves `mask[i]`, `reached[i]`, `edge_bits[i]`
+ * and an owned `live[i]` pointing at layer `i - 1`'s wherever the two hold
+ * the same thing. It only ever points one layer back, so a run of equal
+ * layers is a run of equal pointers, and "is this the pointer before it" is
+ * the exact test for "not mine to free" and "not mine to count" -- the same
+ * device `live[i] == reached[i]` already is, and for the same reason: no flag
+ * to keep in step by hand.
+ */
+static inline bool live_owns(void *const *list, uint32_t i) {
+    return i == 0u || list[i] != list[i - 1u];
+}
+
 void beam_live_free(BeamLive *L) {
     if (!L) return;
-    if (L->mask)      { for (uint32_t i = 0; i <= L->len; ++i) free(L->mask[i]);      free(L->mask); }
-    /* `live[i]` is either its own allocation or exactly `reached[i]` -- see
-     * the two build sites below -- so pointer equality is the exact test for
-     * "not mine to free", and needs no flag kept in step by hand. `reached`
-     * is still live here because it is freed on the next line, not this one. */
+    if (L->mask) {
+        for (uint32_t i = 0; i <= L->len; ++i)
+            if (live_owns((void *const *)L->mask, i)) free(L->mask[i]);
+        free(L->mask);
+    }
+    /* `live[i]` is its own allocation, or exactly `reached[i]`, or the layer
+     * before it's -- see the build sites below. `reached` is still live here
+     * because it is freed after this, not before. */
     if (L->live) {
         for (uint32_t i = 0; i <= L->len; ++i)
-            if (!L->reached || L->live[i] != L->reached[i]) free(L->live[i]);
+            if ((!L->reached || L->live[i] != L->reached[i])
+                && live_owns((void *const *)L->live, i))
+                free(L->live[i]);
         free(L->live);
     }
-    if (L->reached)   { for (uint32_t i = 0; i <= L->len; ++i) free(L->reached[i]);   free(L->reached); }
-    if (L->edge_bits) { for (uint32_t i = 0; i <= L->len; ++i) free(L->edge_bits[i]); free(L->edge_bits); }
+    if (L->reached) {
+        for (uint32_t i = 0; i <= L->len; ++i)
+            if (live_owns((void *const *)L->reached, i)) free(L->reached[i]);
+        free(L->reached);
+    }
+    if (L->edge_bits) {
+        for (uint32_t i = 0; i <= L->len; ++i)
+            if (live_owns((void *const *)L->edge_bits, i)) free(L->edge_bits[i]);
+        free(L->edge_bits);
+    }
     free(L->n_live); free(L->n_reached);
     memset(L, 0, sizeof *L);
 }
@@ -97,14 +125,71 @@ static uint64_t live_bytes(const BeamLive *L) {
     uint64_t b = sizeof(BeamLive)
                + (uint64_t)(L->len + 1u) * (4u * sizeof(void *) + 2u * sizeof(uint32_t));
     for (uint32_t i = 0; i <= L->len; ++i) {
-        b += words * sizeof(uint64_t);
-        if (!L->live || !L->reached || L->live[i] != L->reached[i])
+        /* Each list once: not where it is the layer before it's. */
+        if (live_owns((void *const *)L->mask, i))
+            b += words * sizeof(uint64_t);
+        if ((!L->live || !L->reached || L->live[i] != L->reached[i])
+            && (!L->live || live_owns((void *const *)L->live, i)))
             b += (uint64_t)L->n_live[i] * sizeof(uint32_t);
-        b += (uint64_t)L->n_reached[i] * sizeof(uint32_t);
-        if (L->edge_bits && L->edge_bits[i])
+        if (!L->reached || live_owns((void *const *)L->reached, i))
+            b += (uint64_t)L->n_reached[i] * sizeof(uint32_t);
+        if (L->edge_bits && L->edge_bits[i]
+            && live_owns((void *const *)L->edge_bits, i))
             b += (uint64_t)L->n_reached[i] * sizeof(uint32_t);
     }
     return b;
+}
+
+/**
+ * Leave one copy of every list a layer has in common with the layer before.
+ *
+ * A state holds the last `order` residues, so from layer `order` on every
+ * layer reaches the same states; where no edge is dead -- every model under
+ * the hierarchical prior -- they also carry the same edge bits and the same
+ * mask. A model with 160,000 such states was holding 1.3 MB of identical
+ * lists for each layer of each length: 400 MB for the lengths of one model,
+ * of which one layer's worth per length is information.
+ *
+ * Decided by the CONTENTS, after the frontier is complete, so nothing about
+ * the model has to be true for this to be right: a layer that differs keeps
+ * its own. The comparison is a pass over lists the build has just written.
+ * Readers only read through these pointers and cannot tell.
+ */
+static void live_share_equal_layers(BeamLive *L) {
+    const size_t mask_bytes = (BEAM_LIVE_BITWORDS(L->n_states) + 1u) * sizeof(uint64_t);
+    for (uint32_t i = 1; i <= L->len; ++i) {
+        const uint32_t nr = L->n_reached[i], nl = L->n_live[i];
+        const bool live_was_reached = L->live[i] == L->reached[i];
+        const bool same_reached = nr == L->n_reached[i - 1u] && L->reached[i]
+            && L->reached[i - 1u] && L->reached[i] != L->reached[i - 1u]
+            && memcmp(L->reached[i], L->reached[i - 1u],
+                      (size_t)nr * sizeof(uint32_t)) == 0;
+        if (!live_was_reached && L->live[i] && L->live[i - 1u]
+            && nl == L->n_live[i - 1u]
+            && memcmp(L->live[i], L->live[i - 1u],
+                      (size_t)nl * sizeof(uint32_t)) == 0) {
+            free(L->live[i]);
+            L->live[i] = L->live[i - 1u];
+        }
+        /* The bits are parallel to `reached`, so they are compared while this
+         * layer's `reached` is still its own count's worth either way. */
+        if (L->edge_bits[i] && L->edge_bits[i - 1u] && nr == L->n_reached[i - 1u]
+            && memcmp(L->edge_bits[i], L->edge_bits[i - 1u],
+                      (size_t)nr * sizeof(uint32_t)) == 0) {
+            free(L->edge_bits[i]);
+            L->edge_bits[i] = L->edge_bits[i - 1u];
+        }
+        if (same_reached) {
+            free(L->reached[i]);
+            L->reached[i] = L->reached[i - 1u];
+            if (live_was_reached) L->live[i] = L->reached[i];
+        }
+        if (L->mask[i] && L->mask[i - 1u]
+            && memcmp(L->mask[i], L->mask[i - 1u], mask_bytes) == 0) {
+            free(L->mask[i]);
+            L->mask[i] = L->mask[i - 1u];
+        }
+    }
 }
 
 /**
@@ -392,6 +477,7 @@ static BeamError trim_frontier(const BeamModel *m, uint32_t len, BeamLive *L) {
 #undef BEAM_FRONTIER_FAIL
 
     free(buf); free(row); free(order_buf); free(bucket);
+    live_share_equal_layers(L);
     BEAM_INVARIANT(live_lists_ascend(L),
                    "a frontier's reached and live states are listed in "
                    "strictly ascending order");

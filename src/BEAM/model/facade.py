@@ -839,6 +839,13 @@ class BeamModel:
         analytics that sweep every length build once and share: 37 MB on a
         nucleotide model at order 6 and ``max_length=100``.
 
+        And the per-length moments of the tilts asked about most recently,
+        a few kilobytes each, which the surprisal summaries start from: once
+        one of :meth:`surprisal_stats`, :meth:`surprisal_distribution`,
+        :meth:`surprisal_pdf`, :meth:`surprisal_cdf`, :meth:`length_marginals`
+        or :meth:`cgf_jet` has run at a tilt, the others at that tilt do not
+        sweep the model again.
+
         Zero before the first analytic, and after :meth:`drop_caches`.
         """
         return int(_c.live_cache_bytes(self._g))
@@ -2289,11 +2296,9 @@ class BeamModel:
         count tables. The finalized C-anchored wide table is repacked
         nearest-first for cache reasons; these are counts, so they are not.
 
-        ``working_set_bytes`` is the most scratch the C sweep held at once,
-        MEASURED rather than estimated, and it is reported because it cannot
-        be predicted: the accumulators are keyed on the ``(depth, context)``
-        pairs the trellis actually reaches, so their size is a property of the
-        answer, not of the model's shape. On the published foundation model it
+        ``working_set_bytes`` is the most scratch the C sweep held at once:
+        the answer itself, which is laid out before the sweep starts, plus the
+        backward values of one length. On the published foundation model it
         is over a gigabyte -- larger than the model. It is charged against
         :func:`BEAM.set_memory_budget`, so a call that would exceed the budget
         raises :class:`BudgetExceeded` instead of taking the machine down.

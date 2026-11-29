@@ -156,13 +156,34 @@ BeamError beam_model_log_partition_by_layer(BeamModel *m, uint32_t length,
     if (length == 0u || length >= m->n_len_slots)
         return BEAM_ERANGE("%s: length %u is outside 1..%u", __func__,
                            (unsigned)length, (unsigned)m->n_len_slots - 1u);
-    /* Through a view carrying the row scratch, as `beam_model_temper` does
-     * and for the same reason: this is a read, and the model may have other
-     * readers. */
-    BeamModel view = *m;
-    (void)beam_row_scratch_install(
-        &view, beam_logz_sweep_bytes(m->n_states, m->n_residues,
-                                     m->state_shift));
+    /*
+     * Through a view, because this is a read and the model may have other
+     * readers. The view starts from the homes the cache keeps, as every
+     * other whole-model reader does: this is called once per scored sequence
+     * by anything that splits a score across positions, and resolving every
+     * row's home again per call, to be thrown away, was most of what a call
+     * cost.
+     *
+     * The linear copy of the stored rows is made for this one sweep only
+     * when it is smaller than the sweep (`beam_row_lin_repays`). On a large
+     * model it is not: 852 MB of exponentials for the foundation, of which a
+     * sweep of one length reads half. Without it the sweep exponentiates
+     * what it reads, from the same `beam_lin_cell`, to the same masses.
+     */
+    BeamModel rows;
+    const BeamModel *held = beam_rows_view(m, &rows);
+    BeamModel view = *held;
+    const uint64_t beside = beam_logz_sweep_bytes(m->n_states, m->n_residues,
+                                                  m->state_shift);
+    if (beam_row_lin_repays(&view, length)) {
+        /* Homes too, when the cache had no room for them: as before. */
+        (void)beam_row_scratch_install(&view, beside);
+    } else if (!view.row_home[BEAM_FWD]) {
+        const uint64_t budget = beam_model_memory_budget();
+        const uint64_t home = beam_row_home_bytes(&view);
+        if (home && beside < budget && home <= budget - beside)
+            (void)beam_row_home_install(&view);
+    }
     double z = 0.0;
     const BeamError e = beam_compute_log_z(&view, length, &z, out);
     beam_row_scratch_drop(&view);
@@ -230,8 +251,15 @@ BeamError beam_model_depth_occupancy(const BeamModel *m,
          */
         if (m->counts_frozen) {
             const BeamFrozenCounts *f = beam_model_frozen_table(m, d);
-            for (uint32_t k = 0; k < f->n_rows; ++k) {
-                const uint32_t row = beam_frozen_row_id(f, k);
+            /* Walked, not indexed: `beam_frozen_row_id` finds row k of a
+             * bitmap by counting set bits from the first word, so asking it
+             * for every k in turn is quadratic in the table -- 96 seconds on
+             * a model with 2.4 million rows a direction, for a loop the
+             * cursor does in one pass. */
+            BeamFrozenCursor cur;
+            beam_frozen_cursor_init(&cur, f);
+            uint32_t row = 0;
+            for (uint32_t k = 0; beam_frozen_cursor_next(&cur, &row, NULL); ++k) {
                 const uint32_t depth = row / nc;
                 if (depth >= W) continue;
                 const uint32_t live = (uint32_t)__builtin_popcount(

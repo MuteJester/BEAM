@@ -121,3 +121,24 @@ uint64_t beam_model_frozen_bytes(const BeamModel *m) {
         n += beam_frozen_memory_bytes(beam_model_frozen_table(m, d));
     return n;
 }
+
+void beam_count_walk_begin(BeamCountWalk *w, const BeamModel *m, BeamDir dir) {
+    w->m = m;
+    w->dir = dir;
+    w->frozen = m->cfg.sparse && m->counts_frozen;
+    w->row = 0u;
+    w->n_rows = beam_count_n_rows(m);
+    if (w->frozen)
+        beam_frozen_cursor_init(&w->cursor, beam_model_frozen_table(m, dir));
+}
+
+const double *beam_count_walk_next(BeamCountWalk *w, uint32_t *row) {
+    if (w->frozen)
+        return beam_frozen_cursor_next(&w->cursor, row, w->buf) ? w->buf : NULL;
+    while (w->row < w->n_rows) {
+        const uint32_t r = w->row++;
+        const double *cells = beam_cnt_row(w->m, w->dir, r);
+        if (cells) { *row = r; return cells; }
+    }
+    return NULL;
+}

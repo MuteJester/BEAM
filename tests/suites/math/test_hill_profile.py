@@ -41,9 +41,25 @@ def m(request):
     return BeamModel(s, abundances=a, order=2, max_length=12)
 
 
+def _forget(m):
+    """Make the next call sweep.
+
+    A model remembers the length weights of the orders it has swept and
+    answers them again without sweeping, so a test that holds one sweep to
+    another has to ask a model that has forgotten: otherwise the second call
+    reads what the first one left, and the comparison is of a number with
+    itself. `drop_caches` forgets the frontiers as well; one entropy puts them
+    back, under whatever budget is in force when this is called, so that a
+    budget set afterwards is the sweep's alone as it was before.
+    """
+    m.drop_caches()
+    m.entropy()
+
+
 def test_log_mellin_many_is_log_mellin_bit_for_bit(m):
     qs = np.concatenate([ORDERS, STRESS])
     want = np.array([m.log_mellin(q) for q in qs])
+    _forget(m)
     assert (bits(m.log_mellin_many(qs)) == bits(want)).all()
 
 
@@ -70,17 +86,22 @@ def test_no_schedule_and_no_company_moves_a_bit(m):
     got = {}
     old = memory_budget()
     try:
+        _forget(m)
         set_threads(1)
         got["one thread"] = m.log_mellin_many(qs)
+        _forget(m)
         # One vector of orders a stretch, so the list is cut into stretches.
         set_memory_budget(_real_sweep_bytes(S, R, A, 8, 1))
         got["stretches of eight, one thread"] = m.log_mellin_many(qs)
+        set_memory_budget(old)
+        _forget(m)
         set_threads(0)
         set_memory_budget(_real_sweep_bytes(S, R, A, 8, os.cpu_count() or 1))
         got["stretches of eight"] = m.log_mellin_many(qs)
     finally:
         set_threads(0)
         set_memory_budget(old)
+    _forget(m)
     got["reversed"] = m.log_mellin_many(qs[::-1])[::-1]
     for how, v in got.items():
         assert (bits(v) == want).all(), how

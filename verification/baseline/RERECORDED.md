@@ -4356,3 +4356,774 @@ Under ThreadSanitizer with Archer (`make tsan`, `tools/qa/run c --tsan`):
 38 suites, 0 with races.
 
 Previous version kept as `c_cases.preedges.txt`.
+
+# Why the C test inventory was re-recorded for the depth census's walk
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_depth_occupancy_reads_a_bitmap_as_it_reads_thawed_counts   (test_model)
+
+`beam_model_depth_occupancy` read frozen counts by asking
+`beam_frozen_row_id(f, k)` for every row `k` in turn. On a table that names
+its rows with a bitmap that function counts set bits from the first word, so
+the loop was quadratic in the table: `metadata()` on a model with 2.4 million
+rows a direction took 95.9 s, and 0.00 s with `lengths=False`. It now walks
+the table once with the cursor and takes 0.03 s. The dictionary it returns
+is the same: a hash over the whole of it is unchanged on that model.
+
+The two existing tests of this function build three-sequence models, whose
+frozen counts take the list of row ids, so the bitmap had never been read
+by a test. The new one builds a model dense enough to take the bitmap,
+checks that it did, and compares the census from the frozen counts with the
+census after thawing, which a different loop computes. It passes before the
+change and after it. With the walk made to read the next row's mask it
+fails ("cells per depth differ between the forms").
+
+`make test` and `make checked`: 491 tests, 491 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
+
+Previous version kept as `c_cases.preoccupancy.txt`.
+
+# Why the C test inventory was re-recorded for the comparison-free mask
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_exp_is_its_scalar_definition_in_every_lane   (test_vtrig)
+
+`vm_exp8` and the real-order sweep's edge body each decide one thing per
+lane with a vector comparison (`x < lim`, `raw > 0`). In every CPU-specific
+copy of those functions the compiler was making that decision one lane at a
+time: sixteen `vcomisd`, twenty-four conditional moves and eight `vpextrq`
+per eight-lane step, in the AVX2 copy and the AVX-512 copy alike, while the
+arithmetic around them ran at full width. `vm_lt` (beam/vmath.h) now reads
+the decision off the sign of the difference with integer operations; the
+copies contain no scalar comparison.
+
+No number moves. The gate's 58 math values and 78 numeric keys are compared
+bit for bit and pass with nothing re-recorded. The new test holds the vector
+code to its scalar definition -- the same operations in the same order with
+the two decisions written as comparisons -- over 20,000 inputs and the cases
+a comparison could get wrong: either side of the flush and the flush itself,
+both zeros, both infinities, and NaN with either sign. It passes on the old
+code and on the new. With the NaN mask left out of `vm_lt` it fails
+("exp(-nan): got 0, the definition gives -nan"): a negative NaN has its sign
+bit set and would be flushed to zero, where `<` leaves it NaN.
+
+Wall seconds, 5,000-sequence amino-acid model at order 4, eight threads,
+fresh process per call, the smallest of four alternating runs:
+
+    log_mellin(0.5)        10.62 ->  8.67
+    log_mellin_many(8)     11.05 ->  8.78
+    hill_profile(5)        13.89 -> 11.49
+    surprisal_moments      16.49 -> 14.32
+    surprisal_by_depth     20.67 -> 17.85
+
+`make test` and `make checked`: 492 tests, 492 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
+
+Previous version kept as `c_cases.prevlt.txt`.
+
+# Why the C test inventory was re-recorded for the homes in ten more analytics
+
+Re-recorded 2026-11-28. Two lines added, none removed or renamed:
+
+    + test_the_mellin_and_moment_analytics_resolve_the_homes               (test_rows_view)
+    + test_the_mellin_and_moment_answers_are_the_ones_read_without_them    (test_rows_view)
+
+Entropy, the Hill numbers, the path count, the surprisal range and sampling
+read rows through the homes kept in the model's cache. Ten other analytics
+that run one sweep per length over the same tables did not, and found every
+row by walking the hierarchy: `log_mellin`, `log_mellin_many`,
+`log_mellin_complex`, `log_mellin_line`, `surprisal_tilt`,
+`surprisal_moments`, `length_derivatives`, `length_marginals`,
+`surprisal_by_depth` and `accumulator_max`. Each now takes `beam_rows_view`
+where it starts, after its argument checks.
+
+The first test asks each of the ten, one at a time on a model whose cache is
+empty, and requires the homes to be in the cache afterwards; before the
+change all ten fail it. The second compares each one's answer, byte for
+byte, with the same call made under a budget that leaves the cache no room
+for the homes, which is the path every one of them took before, and asserts
+which path each run was on. The line sweep needs megabytes of scratch on any
+model, more than four times the homes of the models this file already had,
+so it is compared on two longer ones. With one analytic made to compute
+something else on the homed path the second test fails for that analytic on
+both models.
+
+Results: the gate's 58 math values and 78 numeric keys pass bit for bit with
+nothing re-recorded.
+
+Wall seconds, eight threads, fresh process per call, smallest of three
+alternating runs:
+
+                          aa order 4, 5,000 seqs    nt order 6, 2,000 seqs
+    log_mellin(0.5)          8.09 ->  8.31            1.95 -> 1.60
+    cgf_jet(0.5)             4.10 ->  3.76            0.94 -> 0.71
+    surprisal_moments       14.01 -> 13.32            2.97 -> 2.50
+    length_marginals         4.35 ->  4.03            1.01 -> 0.76
+    surprisal_by_depth      17.09 -> 16.06            5.83 -> 3.76
+    accumulator_max          1.71 ->  1.41            0.54 -> 0.32
+
+The first amino-acid line is within the spread of its own runs (8.09 to 8.72
+before, 8.31 to 8.4 after): no change there. Each call that resolves the
+homes holds them in the cache afterwards, 40 MB on the amino-acid model and
+21 MB on the nucleotide one, counted against the cache's bound as before.
+
+`make test` and `make checked`: 494 tests, 494 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
+
+Previous version kept as `c_cases.previewall.txt`.
+
+# Why the C test inventory was re-recorded for the frontier's shared layers
+
+Re-recorded 2026-11-28. Three lines added, none removed or renamed:
+
+    + test_layers_with_the_same_lists_share_one_copy              (test_live_alias)
+    + test_a_list_is_shared_exactly_when_it_is_the_same_list      (test_live_alias)
+    + test_the_byte_count_counts_a_shared_list_once               (test_live_alias)
+
+A frontier keeps, for each layer of a length, the states reached, their edge
+bits and a membership mask. A state holds the last `order` residues, so
+from layer `order` on every layer reaches the same states, and where no
+edge is dead -- every model under the hierarchical prior -- carries the same
+bits and the same mask. Each layer of each length held its own copy. The
+cache for one model's lengths was 402.6 MB on an amino-acid model at order 4
+and 213.9 MB on a nucleotide model at order 6, whatever the model's own
+size: 13 MB and 994 MB amino-acid models held the same 402.6 MB.
+
+`live_share_equal_layers` (dp/liveness.c) runs once a frontier is complete
+and, for each of the four kinds of list, points a layer at the layer before
+it when the two have the same contents. The decision is made by comparing
+the lists, so nothing about the model has to hold for it to be right, and a
+layer that differs keeps its own. `beam_live_free` and `live_bytes` treat
+"is the pointer before it" as "not mine", the way they already treat
+`live[i] == reached[i]`. Readers only read through these pointers.
+
+Bytes the cache holds after a path count over every length:
+
+    aa order 4,  5,000 sequences      402.6 MB ->  73.3 MB
+    aa order 4,  foundation           402.6 MB ->  73.3 MB
+    nt order 6,  2,000 sequences      213.9 MB ->  31.8 MB
+
+Peak resident memory a call adds in a fresh process, eight threads:
+
+                          aa order 4, 5,000 seqs    nt order 6, 2,000 seqs
+    path_count()              431 ->  255 MB           217 ->  70 MB
+    entropy()                 688 ->  358 MB           235 ->  94 MB
+    hill_number(2)            662 ->  333 MB
+    surprisal_range()         654 ->  344 MB
+    log_mellin(0.5)           455 ->  253 MB
+    spectrum(bins=1024)      1699 -> 1370 MB
+    sample(5000)              514 ->  519 MB           199 -> 199 MB
+
+Times are unchanged: each of the ten calls timed is within 1% of itself
+before, in three alternating runs, except the two sub-second path counts
+(0.31 against 0.33 s and 0.11 against 0.10 s). No number moves: the gate's
+math values and numeric keys pass bit for bit with nothing re-recorded.
+
+The first test fails before the change with eighteen equal lists held twice
+on its model. The second runs on the model with dead states, where one
+layer's bits and mask differ from its neighbours' and the next layer
+reaches fewer states, and requires a pointer to be shared exactly when the
+contents agree; with the edge bits shared on their count alone it fails, and
+so does the existing self-check ("an edge bit is not the weight"). The third
+recomputes what the lists the cache owns occupy and requires the reported
+bytes to stop charging for the shared ones. With a shared list freed by
+every layer that points at it, AddressSanitizer reports the double free in
+`beam_live_free`; as committed, `test_live_alias` and `test_rows_view`
+report nothing under AddressSanitizer, UndefinedBehaviorSanitizer and
+LeakSanitizer.
+
+`make test` and `make checked`: 497 tests, 497 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped.
+
+Previous version kept as `c_cases.preshare.txt`.
+
+# Why the C test inventory was re-recorded for the operand read as it stands
+
+Re-recorded 2026-11-28. Two lines added, none removed or renamed:
+
+    + test_an_operand_is_left_frozen_and_no_larger               (test_model)
+    + test_a_frozen_operand_gives_what_a_thawed_one_gives        (test_model)
+
+`beam_model_add`, `beam_model_subtract` and `beam_model_posterior` take the
+other model as `const` and cast that away to thaw its counts, which they
+then left thawed. A finished model holds its counts frozen at a fraction of
+their thawed size, so any model that had been an operand went on holding the
+thawed table. `copy()` makes its source one: the foundation model went from
+994 MB to 1,783 MB the first time it was copied or tempered, for good.
+
+The three loops walk the operand's rows in ascending order. `BeamCountWalk`
+(frozen_counts.h, defined in model/freeze.c) is that walk: through
+`beam_cnt_row` when the counts are mutable, as before, and through the
+frozen cursor when they are frozen, which yields the same rows in the same
+order with the same cells. The operand is no longer thawed or written.
+
+On the foundation model, `copy()`: the source stays at 994 MB (was 1,783 MB
+afterwards), and the peak the call adds falls from 3,521 MB to 2,732 MB.
+`tempered(2.0)`: 3,523 MB to 2,733 MB. Times are unchanged (44.7 against
+43.7 s, 45.5 against 44.5 s).
+
+The first test runs each operation against a finished model and requires
+it to come back frozen and reporting the same bytes; before the change all
+three left it thawed at twenty times its size (35,811 to 708,604 bytes).
+The second runs each operation twice from identical operands, once with
+the other model frozen and once with it thawed first -- the only form the
+loops used to read -- and compares the strengths, the partition functions,
+the length prior, ten scores and the per-depth census bitwise. With every
+frozen cell doubled as it is decoded, `add` and `subtract` fail it
+(`posterior` normalises each row and is rightly indifferent); with the last
+frozen row dropped all three fail.
+
+`make test` and `make checked`: 499 tests, 499 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The
+gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.prewalk.txt`.
+
+# Why the C test inventory was re-recorded for the copy's carried strengths
+
+Re-recorded 2026-11-28. Three lines added, none removed or renamed:
+
+    + test_a_copy_is_finalized_under_its_sources_strengths     (test_model)
+    + test_a_copy_is_the_model_add_then_finalize_builds        (test_model)
+    + test_only_a_copy_takes_its_sources_strengths             (test_model)
+
+`copy()` adds its source into an empty model of the same configuration and
+finalizes it. The finalize estimated the prior strengths again, from counts
+that are exactly the source's and for which the source already holds the
+estimates; on the foundation model that estimation is 38 of the copy's 45
+seconds. `beam_model_add_finalized` (model/algebra.c) is the add and the
+finalize as one step, and when the target holds nothing and both models
+estimate, it finalizes under the source's strengths and puts the auto flags
+back -- as `beam_model_load` has done since 2026-09-30 for a file written by
+a finalized model, and for the same reason. The Python `add` binding calls
+it, so `copy()`, and `tempered()`, `merged()`, `with_prior()` and
+`without()` through it, need no change of their own.
+
+Wall seconds and the digest of the result (configuration and strengths,
+3,300 scores, every length's partition function, the length distribution,
+the counters), before and after:
+
+                              copy()             tempered(2.0)       digests
+    foundation (994 MB)       45.2 ->  6.8 s     44.8 -> 7.8 s       unchanged
+    aa order 4, 5,000 seqs     0.8 ->  0.3 s      1.2 -> 0.7 s       unchanged
+    nt order 6, 2,000 seqs     0.8 ->  0.2 s      1.0 -> 0.3 s       unchanged
+
+In each case the copy's digest is also the source's.
+
+ONE THING THIS CAN CHANGE, and only across machines. A model loaded from a
+file carries the strengths estimated where the file was written. The old
+copy re-estimated them on the machine at hand, which gives the same doubles
+on the same libm and may differ in the last digits on another; the copy now
+has the source's strengths exactly. On the foundation model, written on
+another machine, the two agree anyway (the digests above).
+
+The first test overwrites the source's strengths after its finalize, which
+no real model's are, and requires the copy to come out with the overwritten
+values and still flagged as estimated; with the function written as the
+plain two calls it fails ("the copy derived strengths of its own"). The
+second requires the copy to be, bitwise, the model the two separate calls
+build, and its source. The third takes the three cases that are not copies
+-- a target that already holds something, a target given its own strengths,
+a source whose strengths were given -- and requires each to come out as the
+two calls leave it; it fails when the emptiness test is dropped and when a
+given strength is carried as if it were an estimate.
+
+`make test` and `make checked`: 502 tests, 502 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The
+gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.precopy.txt`.
+
+# Why the C test inventory was re-recorded for the by-layer sweep's scratch
+
+Re-recorded 2026-11-28. Two lines added, none removed or renamed:
+
+    + test_a_by_layer_sweep_reads_through_the_cached_homes             (test_rows_view)
+    + test_by_layer_masses_are_the_ones_the_private_scratch_gave       (test_rows_view)
+
+`beam_model_log_partition_by_layer` runs one sweep of one length, and for it
+resolved every row's home into a private copy and exponentiated every stored
+row into a linear copy the size of the tables, then dropped both. Python's
+`log_pseq_by_position` calls it once per scored sequence. On the foundation
+model that was 913 MB added for a 0.2-second call, every call.
+
+It now starts from the homes the cache keeps, as every other whole-model
+reader does, and makes the linear copy only when the copy has no more cells
+than the sweep has edges (`beam_row_lin_repays`); otherwise the sweep
+exponentiates what it reads. Every factor comes from `beam_lin_cell` either
+way, so the masses cannot differ.
+
+A digest of every length's layer masses and of 40 `log_pseq_by_position`
+results is unchanged on all three models. Measured while another job was
+loading the machine, so the times are indicative; the memory is not
+affected by that:
+
+                             every length     40 by-position    peak added
+    foundation (994 MB)      9.24 -> 3.48 s   12.72 -> 4.21 s   913 -> 46 MB
+    aa order 4, 5,000 seqs   1.71 -> 0.75 s    2.43 -> 0.86 s    57 -> 57 MB
+    nt order 6, 2,000 seqs   2.14 -> 0.49 s    1.04 -> 0.02 s    30 -> 31 MB
+
+The first test requires the homes to be in the cache after a by-layer call
+and the model itself to carry no scratch; it fails before the change. The
+second compares every length's masses, byte for byte, with what the
+function did before -- a private view with its own homes and the full linear
+copy -- on three models, and requires the lengths to go both ways (46 with
+the copy, 15 without). Both suites report nothing under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer.
+
+`make test` and `make checked`: 504 tests, 504 passed. The Python suite:
+1243 passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The
+gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.prebylayer.txt`.
+
+# Why the Python test inventory was re-recorded for the profile's one sweep
+
+Re-recorded 2026-11-28. Two lines added, none removed or renamed:
+
+    + tests/suites/math/test_mellin.py::test_diversity_profile_is_the_four_separate_calls
+    + tests/suites/math/test_mellin.py::test_diversity_profile_sweeps_for_the_entropy_once
+
+`diversity_profile()` returned `D1` from `hill_number(1.0)` and the entropy
+from `entropy()`. At order 1 `beam_model_hill_number` is the entropy sweep
+followed by `exp`, so the profile ran the model's most expensive sweep
+twice to report a number and its exponential. It now runs it once and takes
+`D1 = exp(H)` in Python, saturating to `inf` where Python's `exp` would
+raise, as the C side's does.
+
+That is the same double. CPython's `math.exp` is the C library's `exp`:
+over 2,000,000 arguments between -745 and 709 the two agree bit for bit
+here, and so do glibc's two versioned `exp` symbols over 20,000,000, which
+is the case of an interpreter built against an older glibc than the
+extension. On the two models measured all four entries are unchanged to the
+bit, and the gate's `diversity_profile` math value passes with nothing
+re-recorded.
+
+Wall seconds, eight threads, frontiers cached, smallest of three (the
+machine was busy with another job): 12.85 -> 6.38 on the 5,000-sequence
+amino-acid model, 2.31 -> 1.51 on the 2,000-sequence nucleotide one. What is
+removed is one of the call's three sweeps.
+
+The first test requires each entry to be, to the bit, what its own method
+returns; it passes before and after. The second counts the calls that reach
+the C entropy sweep -- `entropy`, or `hill_number` at order 1 -- and requires
+exactly one; before the change there were two.
+
+The Python suite: 1245 passed, 2 skipped. `make test` and `make checked`:
+504 tests, 504 passed. `verification/tests`: 131 passed, 5 skipped. The
+extension is byte-identical to the previous commit's.
+
+Previous version kept as `pytest_cases.preprofile.txt`.
+
+# Why the C test inventory was re-recorded for the expected counts' layout
+
+Re-recorded 2026-11-28. Three lines added, one removed, two renamed:
+
+    + test_every_cell_is_the_sum_the_serial_sweep_makes                (test_expected_counts_cells)
+    + test_the_answer_does_not_depend_on_the_thread_count              (test_expected_counts_cells)
+    + test_a_row_no_mass_reaches_is_left_out                           (test_expected_counts_cells)
+    - test_the_doubling_paths_refuse_too                               (test_expected_counts_budget)
+    + test_the_call_holds_the_answer_and_one_field_and_nothing_else    (test_expected_counts_budget)
+    ~ test_the_accumulators_refuse_and_say_it_was_the_budget
+        -> test_the_answer_is_refused_and_says_it_was_the_budget       (test_expected_counts_budget)
+    ~ test_the_sweep_and_the_accumulators_share_one_budget
+        -> test_the_sweep_and_the_answer_share_one_budget              (test_expected_counts_budget)
+
+`beam_model_expected_counts` added every edge's posterior into two hash maps
+keyed by table row, serially, with two probes per edge, and copied the maps
+out sorted at the end. The maps existed because the rows of the answer were
+taken to be a property of the corpus. Under the hierarchical prior they are a
+property of the model's shape -- `R^min(depth, order)` rows per depth, which
+`test_expected_counts_budget.c` had already written down as `reachable_rows`
+-- so the two blocks are now allocated at that size before the sweep starts
+and the sweep adds straight into them. A context's place among its depth's
+rows is its real digits read in base `R`.
+
+Within one length every cell an edge settles receives exactly one edge, so a
+layer's edges can be added in any order and the layer is swept in parallel,
+by the state's low digits, so that a thread owns every row it writes. The
+lengths are still taken in ascending order and the sink is still summed
+serially over states, so every cell receives the terms it always did in the
+order it always did.
+
+That is what the new suite holds it to. Its reference is the old serial
+sweep written into a table the shape of the model's own, addressing every
+cell through `beam_row` and `beam_ctx_backward_counts_from_state`; the
+library's answer has to be the reference's row for row and bit for bit, over
+both alphabets, for one length below, at and above the order and for the
+pooled answer. All three tests pass on the code before the change, which is
+what shows the reference to be the old function. A row that no mass reaches
+(every edge through it underflows to zero) was never created by the maps and
+is left out of the new blocks; the third test builds a model where some of
+the rows the trellis can form are like that, and requires that there be some.
+
+The removed test pinned that a map's doubling was charged; nothing doubles
+now. What replaces it is stronger: the call holds its answer and the
+backward field of one length and nothing else, to the byte, a budget of
+exactly that admits the call and one byte less refuses it. Before the change
+the same call held 2,134,004 bytes against 1,446,000. Making the figure
+exact exposed one allocation that had never been charged, the backward
+field's table of layer pointers (104 bytes here), which the slack in the
+maps' figure had been covering; `beam_fb_alloc` charges it now.
+
+Seven deliberate breakages each fail a test: the backward context packed
+nearest-first; the forward row ignoring the state's oldest residue; rows of
+zeros kept; lengths taken in descending order; the sink summed in descending
+state order; the answer not charged; the pointer table not charged.
+
+Digests of both blocks, the pooled answer unless a length is given, are
+unchanged on every model tried, here and on a 24-core AVX-512 machine with
+an older compiler and libm (ig05; gcc 11.5, glibc 2.34). Wall seconds and
+peak resident memory added by the call, eight threads here:
+
+                                       seconds          peak added      held by the C call
+    foundation (994 MB)             122.8 -> 12.4    2,012 -> 1,800 MB   2,017 -> 1,229 MB
+    aa order 4, 5,000 seqs          117.3 -> 12.2    2,012 -> 1,800 MB   2,017 -> 1,229 MB
+    aa order 4, one length (15)       5.5 ->  1.0      993 ->   863 MB     997 ->   611 MB
+    nt order 6, 2,000 seqs           13.9 ->  3.9      153 ->   122 MB     156 ->    96 MB
+    foundation, ig05, 24 threads     75.8 ->  5.6    2,006 -> 1,793 MB
+
+What is left of the peak is the Python side's copy of the answer while the C
+blocks are handed over.
+
+Both suites report nothing under AddressSanitizer, UndefinedBehaviorSanitizer
+and LeakSanitizer with the invariants on, and the race detector reports
+nothing over the 39 suites it runs.
+
+`make test` and `make checked`: 507 tests, 507 passed, here and on ig05. The
+Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
+skipped. The gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.preexpected.txt`.
+
+# Why the C test inventory was re-recorded for the jets a model remembers
+
+Re-recorded 2026-11-28. Seven lines added, none removed or renamed:
+
+    + test_a_jet_does_not_depend_on_the_order_carried_or_the_threads   (test_jet_memo)
+    + test_every_answer_is_the_one_computed_with_nothing_remembered    (test_jet_memo)
+    + test_a_remembered_jet_is_answered_without_a_sweep                (test_jet_memo)
+    + test_a_changed_model_forgets_its_jets                            (test_jet_memo)
+    + test_the_jets_a_model_keeps_are_bounded                          (test_jet_memo)
+    + test_a_tilt_remembered_for_some_lengths_is_completed             (test_jet_memo)
+    + test_readers_on_several_threads_get_the_same_answers             (test_jet_memo)
+
+Four C entry points start by running `jet_sweep` once per length at a tilt:
+`beam_model_surprisal_tilt`, `beam_model_surprisal_moments`,
+`beam_model_length_derivatives` and `beam_model_length_marginals`. In Python
+that is ten methods -- `cgf_jet`, `saddlepoint`, `surprisal_moments`,
+`surprisal_cumulants`, `surprisal_stats`, `length_moments`,
+`length_marginals`, `surprisal_distribution`, `surprisal_pdf`,
+`surprisal_cdf` -- and each call swept every length again, at the same tilt,
+for the same numbers. A table of summaries at tilt 1 ran the same sweep nine
+times.
+
+The four loops are now one, `beam_length_jets` (dp/jet.c), and the jets it
+sweeps are kept in the model's cache (memory/live_cache.c) with the frontiers
+and the rows' homes: the sixteen tilts asked about most recently, a few
+kilobytes each, counted against the same bound and released by the same drop
+when the model changes. A call copies out the lengths the model holds, sweeps
+the rest and remembers them.
+
+A remembered jet is the jet the call would have computed, because a jet is a
+function of the model, the length, the tilt and the order and of nothing
+else. The first test pins the two parts of that which are not obvious: the
+bits do not move with the thread count, and the moments up to order `j` are
+the same bits whether the sweep carried `j` of them or more, so a jet
+remembered at order 4 answers a call at order 2. It passes before the change.
+So does the second, which requires every answer of all four entry points and
+of the cumulants, called twice in two different sequences on a warm model, to
+be byte for byte the answer computed with the cache dropped before every
+call; and the last, which has four threads race to remember the same jets.
+
+The other four fail before the change. A tilt already swept answers under a
+budget one byte too small for any sweep, including at a lower order than the
+one remembered, while a tilt not yet swept is refused under it. A model that
+has more sequences added gives what a model built in one step gives, and
+holds no jets after the change. Asked about forty-eight tilts it keeps
+sixteen, the last one asked among them and the first one not. And an entry
+that holds only some lengths is completed by sweeping the others, whose slots
+the test fills with a value no sweep returns.
+
+Eight deliberate breakages each fail a test: any tilt answering any tilt; a
+lower order answering a higher; a higher-order entry read at the lower
+order's stride; lengths not swept read as held; nothing remembered; a full
+memory taking no new tilt; the newest tilt being the one replaced; the log
+mass not remembered.
+
+One thing other than speed changes. A call whose jets are all remembered no
+longer needs a sweep's memory, so under a budget too small for a sweep it now
+answers where it was refused. One Python test met that:
+`test_a_refusal_can_be_repeated_without_growing[cgf_jet]` lowers the budget
+and requires fifty refusals, on a model the tests before it had already asked
+for the same tilt, and it was answered. The test now calls `drop_caches()`
+first, since a refusal needs a model that has not swept the tilt; its name
+and the other six of its cases are unchanged.
+
+Digests of every result of fourteen Python calls made in sequence in one
+process are unchanged on both models, here and on ig05 (24 threads, gcc
+11.5, glibc 2.34). Wall seconds, eight threads here, 5,000-sequence
+amino-acid model; the nucleotide model and ig05 move in the same proportion:
+
+    surprisal_stats                14.0 -> 14.2     (first call at the tilt)
+    surprisal_cumulants            14.5 ->  8.7
+    surprisal_moments              14.2 ->  8.7
+    length_moments                 14.2 ->  8.7
+    length_marginals                4.4 ->  0.25
+    surprisal_distribution          4.1 ->  0.26
+    surprisal_pdf                   4.1 ->  0.23
+    surprisal_cdf                   4.1 ->  0.26
+    cgf_jet(0)                      3.9 ->  0.00
+    saddlepoint, first              49.1 -> 45.3
+    saddlepoint, second             45.1 -> 33.2
+    all fourteen                   205.9 -> 153.6
+
+What is left of the moments is their other sweep, the length weights
+(`beam_mellin_terms`), which is not remembered yet.
+
+The suite reports nothing under AddressSanitizer, UndefinedBehaviorSanitizer
+and LeakSanitizer with the invariants on, and the race detector reports
+nothing over the 40 suites it runs.
+
+`make test` and `make checked`: 514 tests, 514 passed, here and on ig05. The
+Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
+skipped. The gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.prejets.txt`.
+
+# Why the C test inventory was re-recorded for the length weights a model remembers
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_remembered_length_weights_are_answered_without_a_sweep      (test_jet_memo)
+
+The moments, the cumulants, the per-length moments and the per-depth profile
+each run two sweeps of every length: the jets, which the previous section
+made the model remember, and the length weights they mix their lengths by
+(`beam_mellin_terms`), each length's tilted mass from the real-order sweep.
+`beam_model_log_mellin` and `beam_model_log_mellin_many` are that second
+sweep and nothing else. It was run again on every call.
+
+The model now keeps the weights of the sixteen tilts asked about most
+recently, beside the jets and on the same terms: a vector of one double per
+length, counted against the cache's bound, released when the model changes.
+A call reads the tilts the model holds and sweeps only the others, together.
+They are kept apart from the jets, with their own room, because the two come
+from different sweeps -- the jet's log mass and this one are not the same
+arithmetic -- and so that a profile over many orders does not push the jets
+out.
+
+That a tilt swept in different company comes out the same to the bit is what
+makes this sound, and it is not new: it is the contract of
+`beam_model_log_mellin_many`, pinned by `test_mellin_many.c`.
+
+## The tests that hold one sweep to another had to be made to sweep
+
+Remembering a sweep empties any test that compares two calls on one model:
+the second is answered from the first, and the comparison is of a number
+with itself. Every such test was found and now forgets in between. This is
+the part of the change that could have gone wrong silently, so it is listed:
+
+    test_mellin_many.c    test_every_order_is_its_single_order_value_bitwise
+                          test_the_company_an_order_keeps_does_not_change_it
+                          test_threads_and_budget_do_not_change_an_order
+                          test_it_refuses_only_where_one_order_would_not_fit
+    test_hill_profile.py  test_log_mellin_many_is_log_mellin_bit_for_bit
+                          test_no_schedule_and_no_company_moves_a_bit
+    test_memory_budget.py every test, through a fixture that drops the shared
+                          model's caches first, and
+                          test_a_reduced_budget_changes_no_answer between its
+                          two rounds
+
+The C tests use a new hook, `beam_live_cache_forget_sweeps`, which clears the
+jets and the weights and keeps the frontiers, so that the budgets those tests
+set are still the sweep's alone. The Python tests call `drop_caches()` and
+then one `entropy()` to put the frontiers back. The last of these,
+`test_a_reduced_budget_changes_no_answer`, had been answering its second
+round from its first, for the calls built on jets, since the previous commit;
+the suite stayed green, which is exactly why it was looked for.
+
+With the forgetting in place a deliberate breakage shows they bite: scaling
+every weight swept in a batch of more than one order by 1 + 1e-13 fails three
+of the four `test_mellin_many.c` tests. Without it they would have passed.
+
+The other tests that call these functions were read one by one and need
+nothing: they compare an answer with an independent reference, or drop the
+whole cache already (`test_rows_view.c`, and the out-of-memory test in
+`test_model.c`).
+
+## What is pinned, and measured
+
+The new test fails before the change. After the moments at a tilt, the
+cumulants and the per-length moments there, and the transform at two tilts
+the model has swept, all answer under a budget one byte too small for any
+sweep, with the bits a fresh model gives; a transform asked for a held tilt
+and a new one together is refused, and so is the new one alone. The existing
+tests were extended: the every-answer comparison now includes the transform
+for one order and for three and the per-depth profile; a changed model must
+hold neither jets nor weights; and of forty-eight tilts' weights sixteen are
+kept, the last asked among them and the first not.
+
+Six deliberate breakages each fail a test: the one above; any tilt's weights
+answering any tilt; nothing remembered; swept orders put back in the wrong
+place; weights remembered under another order of the batch; forgetting that
+leaves the weights.
+
+Digests of fourteen Python calls made in sequence in one process are
+unchanged on both models, here and on ig05. Wall seconds, eight threads here,
+5,000-sequence amino-acid model, before either change, with the jets
+remembered, and with both:
+
+    surprisal_stats                14.0   14.2   14.1    (first at the tilt)
+    surprisal_cumulants            14.5    8.7    0.00
+    surprisal_moments              14.2    8.7    0.00
+    length_moments                 14.2    8.7    0.00
+    surprisal_moments(q=2, to 6)   16.2   15.9    7.1    (after stats at q=2)
+    all fourteen                  205.9  153.6  118.3
+    all fourteen, ig05, 24 thr    125.7   87.8   79.1
+
+Both suites report nothing under AddressSanitizer, UndefinedBehaviorSanitizer
+and LeakSanitizer with the invariants on, and the race detector reports
+nothing over the 40 suites it runs.
+
+`make test` and `make checked`: 515 tests, 515 passed, here and on ig05. The
+Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
+skipped. The gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.preweights.txt`.
+
+# Why the C test inventory was re-recorded for the thaw's reserved partitions
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_a_thaw_allocates_each_partition_once_at_its_size            (test_model)
+
+A model on disk holds its counts frozen, and loading it expands one count
+table per direction to smooth from. `beam_frozen_thaw` inserted the rows one
+at a time into partitions that started at eight rows and doubled, copying
+what they held at every doubling, and then copied each partition once more to
+trim the slack. The frozen form knows its rows, and its cursor walks their
+ids without decoding a value, so the thaw now counts the rows of each
+partition first and reserves it at that size. Nothing grows and the trim has
+nothing to do.
+
+The test sums what the thaw asks the allocator for, through the `malloc`
+wrapper `test_model.c` already links, and requires it to be the table, its
+directory and small change: before the change it asked for 1,155,880 bytes to
+build a table of 318,488. It also requires the table to be the one row-by-row
+insertion builds -- the same rows in the same slots, bit for bit -- which it
+is before and after. Counting only every other row, and reserving half as
+much again, each fail it.
+
+On the foundation model the two tables come out with unchanged digests, and
+thawing them takes 0.30 s each where it took 0.68 and 0.70; a load goes from
+6.4 s to 5.6 s (eight threads). `test_model`, `test_frozen_counts` and
+`test_lazy_thaw` report nothing under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer.
+
+`make test` and `make checked`: 516 tests, 516 passed. The Python suite: 1245
+passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The gate
+passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.prethaw.txt`.
+
+# Why the C test inventory was re-recorded for the blend of a depth's rows
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_finalized_tables_do_not_depend_on_the_thread_count          (test_model)
+
+Smoothing a direction (`finalize_sparse_hier`) goes depth by depth: it sums
+the depth's observed rows into the lower levels, solves those bottom-up, and
+then blends every observed top row with its parent, a logarithm and an
+exponential per positive cell. On the foundation model that last loop is 2.6
+million rows per direction and was the largest single-threaded piece of a
+load.
+
+The rows of a depth are now blended at once. Their places are still handed
+out serially and in destination order, because a slot is the next free one
+and that order is the table's layout; the table is reserved at its final size
+before the first depth, so no place moves afterwards. Each row is then
+written from its own counts and its parent, which the solve has finished,
+into its own place. Nothing about a row's arithmetic changed and no row
+depends on another.
+
+A digest of every row of both finalized tables, read back through
+`beam_lp_row`, with every `log_z` and `log_pi`, is unchanged on the
+foundation model and on the two small ones, at three, eight and twenty-four
+threads, here and on ig05 -- and is the same number on both machines.
+
+The new test builds one model at one, four and seven threads and requires
+every row of every depth in both directions, the strengths and the partition
+functions to be the same bytes. It passes before the change; it is there for
+what a parallel loop adds, a row written to another's place. Having one
+thread write its rows to the next row's place fails it. A mistake that is
+the same on every team cannot show in such a test and does not need to:
+blending each row from its neighbour's counts fails 21 of the existing tests
+that hold finalized cells to their definition.
+
+Loading the foundation model, seconds, with the thaw change of the previous
+section: 5.6 -> 5.0 here at eight threads; on ig05 5.6 -> 4.1 at eight
+threads and 5.3 -> 3.7 at twenty-four for the two changes together.
+
+`test_model`, `test_lazy_thaw` and `test_interning` report nothing under
+AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer, and the race
+detector reports nothing over the suites it runs, every one of which
+finalizes a model.
+
+`make test` and `make checked`: 517 tests, 517 passed, here and on ig05. The
+Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
+skipped. The gate passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.preblend.txt`.
+
+# Why the C test inventory was re-recorded for the evidence's shared row terms
+
+Re-recorded 2026-11-28. One line added, none removed or renamed:
+
+    + test_the_strengths_do_not_depend_on_sharing_a_rows_term          (test_model)
+
+Building a model fits each level's prior strength by maximising the evidence,
+which is evaluated about ninety times per level: a grid of sixty-one
+strengths and a golden section inside the best cell. On real repertoires that
+fit is 43% of a single-threaded build at 23 thousand sequences and 66% at 293
+thousand.
+
+The evidence is a term per observed row and a term per positive cell. A row's
+term, `lnG(a) - lnG(n + a)`, depends on the row only through its total `n`,
+and the totals repeat: the top level of the first repertoire is 66,757 rows
+over 530 distinct totals, of the second 283,848 rows over 1,680. Each
+evaluation computed the term again for every row. It now computes it once
+per distinct total and reads it back for each row
+(`evidence_index_totals`). What a row adds is the same double it added
+before -- the same function of the same two numbers -- and the rows are
+summed in the same order and the same chunks, so the evidence, the strength
+fitted to it and every table after it are unchanged to the bit. The cells'
+terms are left alone: their arguments are different for nearly every cell.
+
+On the two repertoires the five strengths, the partition functions and a
+digest of every finalized row are unchanged at one thread and at eight.
+Finalize, best of three, seconds:
+
+                               one thread        eight threads
+    23,164 sequences          3.49 -> 3.08       1.26 -> 1.21
+    293,183 sequences        10.20 -> 8.92       3.20 -> 2.96
+
+The test builds one corpus each way, through a switch that exists for it
+(`beam_finalize_share_row_terms`), with whole and with fractional weights,
+and requires the strengths, the partition functions and every finalized row
+to be the same bytes. No C test saw this before: indexing a row to the wrong
+total passed all 517, and only one Python test
+(`test_the_estimated_strengths_maximise_the_evidence`) failed. The new test
+fails on that and on a term computed for the wrong total.
+
+`test_model` reports nothing under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer.
+
+`make test` and `make checked`: 518 tests, 518 passed. The Python suite: 1245
+passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The gate
+passes with nothing else re-recorded.
+
+Previous version kept as `c_cases.preterms.txt`.

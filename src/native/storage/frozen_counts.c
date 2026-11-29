@@ -339,9 +339,33 @@ BeamError beam_frozen_thaw(const BeamFrozenCounts *src, uint32_t n_dense_rows,
     double *row = (double *)malloc((size_t)src->stride * sizeof *row);
     if (!row) { beam_sparse_destroy(out); return BEAM_EALLOC("a thaw buffer"); }
 
+    /*
+     * Each partition at its final size before a row goes in. The frozen form
+     * knows its rows, and walking their ids without decoding a value is
+     * cheap, so there is no reason to discover the sizes by outgrowing them:
+     * inserted blind, a partition started at eight rows and doubled, copying
+     * what it held each time, and was copied once more to trim the slack --
+     * three times the table asked of the allocator and moved, to build it.
+     */
     BeamFrozenCursor c;
-    beam_frozen_cursor_init(&c, src);
     uint32_t id = 0;
+    uint32_t *rows_in = (uint32_t *)calloc(n_parts ? n_parts : 1u,
+                                           sizeof *rows_in);
+    if (!rows_in) {
+        free(row); beam_sparse_destroy(out);
+        return BEAM_EALLOC("the thaw's partition sizes");
+    }
+    beam_frozen_cursor_init(&c, src);
+    while (beam_frozen_cursor_next(&c, &id, NULL)) {
+        const uint32_t part = part_of(id, ctx);
+        if (part < n_parts) rows_in[part]++;
+    }
+    for (uint32_t part = 0; part < n_parts && e == BEAM_OK; ++part)
+        e = beam_sparse_reserve(out, part, rows_in[part]);
+    free(rows_in);
+    if (e != BEAM_OK) { free(row); beam_sparse_destroy(out); return e; }
+
+    beam_frozen_cursor_init(&c, src);
     while (beam_frozen_cursor_next(&c, &id, row)) {
         double *dst = beam_sparse_row_mut(out, id, part_of(id, ctx), true);
         if (!dst) { free(row); beam_sparse_destroy(out);

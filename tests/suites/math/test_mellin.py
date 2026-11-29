@@ -65,6 +65,46 @@ def test_diversity_profile_is_ordered(model):
     assert model.effective_diversity() == pytest.approx(d["D1"], rel=1e-12)
 
 
+def test_diversity_profile_is_the_four_separate_calls(model):
+    """Each entry is, to the bit, what its own method returns."""
+    d = model.diversity_profile()
+    assert d["D0"].hex() == model.hill_number(0.0).hex()
+    assert d["D1"].hex() == model.hill_number(1.0).hex()
+    assert d["D2"].hex() == model.hill_number(2.0).hex()
+    assert d["entropy_nats"].hex() == model.entropy().hex()
+
+
+def test_diversity_profile_sweeps_for_the_entropy_once(model, monkeypatch):
+    """`D1` is `exp` of the entropy, and the entropy is in the profile too.
+
+    `hill_number(1.0)` runs the entropy sweep and exponentiates the result,
+    so asking for it and then for the entropy ran the model's most expensive
+    sweep twice to report one number and its exponential. The profile must
+    reach the C entropy sweep once: by `entropy`, or by `hill_number` at
+    order 1, but not both.
+    """
+    from BEAM.math import diversity as mod
+    real = mod._c
+    calls = []
+
+    class Spy:
+        def __getattr__(self, name):
+            fn = getattr(real, name)
+            if name not in ("entropy", "hill_number"):
+                return fn
+
+            def counted(*args):
+                calls.append((name,) + tuple(args[1:]))
+                return fn(*args)
+            return counted
+
+    monkeypatch.setattr(mod, "_c", Spy())
+    model.diversity_profile()
+    entropy_sweeps = [c for c in calls
+                      if c[0] == "entropy" or c == ("hill_number", 1.0)]
+    assert len(entropy_sweeps) == 1, calls
+
+
 def test_hill_curve_shape(model):
     c = model.hill_curve(orders=[0.0, 1.0, 2.0])
     assert list(c["orders"]) == [0.0, 1.0, 2.0]

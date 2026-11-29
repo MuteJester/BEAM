@@ -8,11 +8,10 @@
 
 
 BeamError beam_model_subtract(BeamModel *m, const BeamModel *o) {
-    {   /* Both operands are read and `m` is written, so both must be mutable. */
+    {   /* `m` is written, so its counts must be mutable. `o` is only read,
+         * and is read as it stands: see `BeamCountWalk`. */
         const BeamError ta = beam_model_thaw_counts(m);
         if (ta != BEAM_OK) return ta;
-        const BeamError tb = beam_model_thaw_counts((BeamModel *)o);
-        if (tb != BEAM_OK) return tb;
     }
 
     if (!m || !o)
@@ -68,12 +67,15 @@ BeamError beam_model_subtract(BeamModel *m, const BeamModel *o) {
     }
 
     for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
-        const uint32_t nr = beam_count_n_rows(m);
-        for (uint32_t row = 0; row < nr; ++row) {
+        /* The rows both models hold, in ascending order: walked from the
+         * operand's side, which is the same set met in the same order. */
+        BeamCountWalk walk;
+        beam_count_walk_begin(&walk, o, (BeamDir)d);
+        uint32_t row = 0;
+        const double *src;
+        while ((src = beam_count_walk_next(&walk, &row)) != NULL) {
             double *dst = beam_cnt_row_mut(m, d, row, false);
             if (!dst) continue;
-            const double *src = beam_cnt_row(o, d, row);
-            if (!src) continue;
             bool any = false;
             for (uint32_t x = 0; x < m->n_residues; ++x) {
                 const double v = dst[x] - src[x];
@@ -104,11 +106,10 @@ BeamError beam_model_subtract(BeamModel *m, const BeamModel *o) {
 }
 
 BeamError beam_model_add(BeamModel *m, const BeamModel *o) {
-    {   /* Both operands are read and `m` is written, so both must be mutable. */
+    {   /* `m` is written, so its counts must be mutable. `o` is only read,
+         * and is read as it stands: see `BeamCountWalk`. */
         const BeamError ta = beam_model_thaw_counts(m);
         if (ta != BEAM_OK) return ta;
-        const BeamError tb = beam_model_thaw_counts((BeamModel *)o);
-        if (tb != BEAM_OK) return tb;
     }
 
     if (!m || !o) return BEAM_ENULL(!m ? "model" : "operand");
@@ -143,10 +144,11 @@ BeamError beam_model_add(BeamModel *m, const BeamModel *o) {
         #undef ADD
     } else {
         for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
-            const uint32_t nr = beam_count_n_rows(m);
-            for (uint32_t row = 0; row < nr; ++row) {
-                const double *src = beam_cnt_row(o, d, row);
-                if (!src) continue;
+            BeamCountWalk walk;
+            beam_count_walk_begin(&walk, o, (BeamDir)d);
+            uint32_t row = 0;
+            const double *src;
+            while ((src = beam_count_walk_next(&walk, &row)) != NULL) {
                 bool any = false;
                 for (uint32_t x = 0; x < m->n_residues; ++x)
                     if (src[x] != 0.0) { any = true; break; }
@@ -180,4 +182,62 @@ BeamError beam_model_add(BeamModel *m, const BeamModel *o) {
     m->observe_nanos += o->observe_nanos;
     m->finalized = false;
     return BEAM_OK;
+}
+
+/**
+ * Whether `m` holds nothing at all: no sequence was ever observed into it and
+ * nothing was ever added or blended in. The length histogram answers for the
+ * count tables, because everything that puts a count in a table -- an
+ * observation, an add, a posterior -- puts its length in the histogram too.
+ */
+static bool model_is_blank(const BeamModel *m) {
+    if (m->n_observed != 0u || m->n_skipped != 0u || m->total_weight != 0.0)
+        return false;
+    for (uint32_t L = 0; L < m->n_len_slots; ++L)
+        if (m->cnt_length[L] != 0.0) return false;
+    return true;
+}
+
+BeamError beam_model_add_finalized(BeamModel *m, const BeamModel *o) {
+    /*
+     * Decided BEFORE the add, while `m` can still be seen to be empty.
+     *
+     * The strengths `o` holds are the estimates for `o`'s counts only if `o`
+     * is finalized and estimated them itself, and they are the estimates for
+     * `m` only if `m` is about to hold those counts and nothing else, in a
+     * model of the same shape that would itself have estimated. Each of the
+     * two kinds of strength -- the levels', the length prior's -- is carried
+     * on its own flag pair, since either may be given while the other is
+     * estimated.
+     */
+    const bool copy = m && o && m != o && o->finalized && !o->compacted
+        && !m->compacted && model_is_blank(m)
+        && m->cfg.alphabet == o->cfg.alphabet && m->order == o->order
+        && m->max_len == o->max_len;
+    const bool carry_levels = copy && m->cfg.alpha_auto && o->cfg.alpha_auto;
+    const bool carry_length = copy && m->cfg.alpha_length_auto
+                           && o->cfg.alpha_length_auto;
+
+    const BeamError e = beam_model_add(m, o);
+    if (e != BEAM_OK) return e;
+    if (!carry_levels && !carry_length) return beam_model_finalize(m);
+
+    /* As a load does it (io/model_file.c): finalize under the strengths, and
+     * put the flags back so that a later change to the counts is estimated
+     * as it would have been. */
+    const bool auto_levels = m->cfg.alpha_auto;
+    const bool auto_length = m->cfg.alpha_length_auto;
+    if (carry_levels) {
+        for (uint32_t k = 0; k <= BEAM_MAX_ORDER; ++k)
+            m->cfg.alpha[k] = o->cfg.alpha[k];
+        m->cfg.alpha_auto = false;
+    }
+    if (carry_length) {
+        m->cfg.alpha_length = o->cfg.alpha_length;
+        m->cfg.alpha_length_auto = false;
+    }
+    const BeamError fe = beam_model_finalize(m);
+    m->cfg.alpha_auto = auto_levels;
+    m->cfg.alpha_length_auto = auto_length;
+    return fe;
 }

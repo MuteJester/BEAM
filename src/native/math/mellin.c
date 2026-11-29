@@ -52,27 +52,21 @@ BeamLinePlan beam_real_plan(uint32_t S, uint32_t R, uint32_t A, uint32_t N,
 }
 
 /**
- * `ln Z_q(L)` terms for the real orders qs[0 .. nq), combined per order into
- * `terms[j * n_len_slots + L] = q c_L + ln Z_q(L)` and its maximum over the
- * lengths, `out_max[j]`. One routine for one order and for many, so the two
- * agree to the bit: an order's value depends on q alone (see jet_sweep_real).
+ * `ln Z_q(L)` for the real orders qs[0 .. nq): `lzs[j * n_len_slots + L]`,
+ * `-inf` for a length that carries no tilted mass. One routine for one order
+ * and for many, so the two agree to the bit: an order's value depends on q
+ * alone (see jet_sweep_real).
  *
  * One (length, stretch) at a time, each swept by every thread, in one
  * workspace; every length's live frontier is built first, in parallel.
  */
-static BeamError real_terms(const BeamModel *m, const double *qs, uint32_t nq,
-                            double *terms, double *out_max) {
+static BeamError real_lzs(const BeamModel *m, const double *qs, uint32_t nq,
+                          double *lzs) {
     const uint32_t n = m->n_len_slots;
-    for (size_t k = 0; k < (size_t)nq * n; ++k) terms[k] = -INFINITY;
-    for (uint32_t j = 0; j < nq; ++j) out_max[j] = -INFINITY;
     if (nq == 0u) return BEAM_OK;
 
     uint32_t *work = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
-    double *lzs = (double *)malloc((size_t)nq * n * sizeof(double));
-    if (!work || !lzs) {
-        free(work); free(lzs);
-        return BEAM_EALLOC("the per-length Mellin work list");
-    }
+    if (!work) return BEAM_EALLOC("the per-length Mellin work list");
     for (size_t k = 0; k < (size_t)nq * n; ++k) lzs[k] = -INFINITY;
     const uint32_t nw = beam_live_lengths_desc(m, work);
     /*
@@ -106,7 +100,7 @@ static BeamError real_terms(const BeamModel *m, const double *qs, uint32_t nq,
                                              beam_model_memory_budget());
     if (nw && plan.width == 0u) {
         const uint32_t at = work[0];
-        free(work); free(lzs);
+        free(work);
         return beam_budget_refuse("a tilted per-length sweep", at,
                                   beam_jet_real_bytes(m->n_states, m->n_residues,
                                                       m->n_alphabet,
@@ -128,12 +122,12 @@ static BeamError real_terms(const BeamModel *m, const double *qs, uint32_t nq,
                                                   m->n_alphabet, width, widest);
         if (!beam_budget_fits(need)) {
             const uint32_t at = work[0];
-            free(work); free(lzs);
+            free(work);
             return beam_budget_refuse("a tilted per-length sweep", at, need);
         }
         wk = beam_real_work_new(m, width, team);
         if (!wk) {
-            free(work); free(lzs);
+            free(work);
             return BEAM_EALLOC("the real-order sweep workspace");
         }
     }
@@ -147,11 +141,63 @@ static BeamError real_terms(const BeamModel *m, const double *qs, uint32_t nq,
     }
     beam_real_work_free(wk);
     free(work);
-    if (failed != BEAM_OK) {
-        free(lzs);
+    if (failed != BEAM_OK)
         return BEAM_FAIL(failed,
                         "a per-length tilted sweep could not be computed");
+    return BEAM_OK;
+}
+
+/**
+ * The same, combined per order into `terms[j * n_len_slots + L] = q c_L +
+ * ln Z_q(L)` and its maximum over the lengths, `out_max[j]`.
+ *
+ * The orders the model already holds length weights for are read from its
+ * cache (memory/live_cache.c) and only the rest are swept, together, and
+ * then remembered. That an order swept in different company comes out the
+ * same to the bit is `real_lzs`'s own property, the one that makes one
+ * order and many agree, so which of the two happened does not show.
+ */
+static BeamError real_terms(const BeamModel *m, const double *qs, uint32_t nq,
+                            double *terms, double *out_max) {
+    const uint32_t n = m->n_len_slots;
+    for (size_t k = 0; k < (size_t)nq * n; ++k) terms[k] = -INFINITY;
+    for (uint32_t j = 0; j < nq; ++j) out_max[j] = -INFINITY;
+    if (nq == 0u) return BEAM_OK;
+
+    double *lzs = (double *)malloc((size_t)nq * n * sizeof(double));
+    double *todo_q = (double *)malloc((size_t)nq * sizeof(double));
+    uint32_t *todo = (uint32_t *)malloc((size_t)nq * sizeof(uint32_t));
+    if (!lzs || !todo_q || !todo) {
+        free(lzs); free(todo_q); free(todo);
+        return BEAM_EALLOC("the per-length Mellin work list");
     }
+    uint32_t nt = 0;
+    for (uint32_t j = 0; j < nq; ++j) {
+        if (beam_live_cache_mellin(m, qs[j], lzs + (size_t)j * n)) continue;
+        todo_q[nt] = qs[j];
+        todo[nt++] = j;
+    }
+    if (nt) {
+        /* Swept into a block of their own, so that the orders not held are
+         * each other's only company, then put where the caller asked. */
+        double *swept = nt == nq
+            ? lzs : (double *)malloc((size_t)nt * n * sizeof(double));
+        BeamError e = swept ? real_lzs(m, todo_q, nt, swept)
+                            : BEAM_EALLOC("the per-length Mellin work list");
+        for (uint32_t k = 0; k < nt && e == BEAM_OK; ++k) {
+            const double *lz = swept + (size_t)k * n;
+            if (swept != lzs)
+                memcpy(lzs + (size_t)todo[k] * n, lz, (size_t)n * sizeof(double));
+            beam_live_cache_mellin_publish(m, todo_q[k], lz);
+        }
+        if (swept != lzs) free(swept);
+        if (e != BEAM_OK) {
+            free(lzs); free(todo_q); free(todo);
+            return e;
+        }
+    }
+    free(todo_q); free(todo);
+
     /* Per order, scanned in ascending length. */
     for (uint32_t j = 0; j < nq; ++j) {
         const double q = qs[j];
@@ -169,6 +215,7 @@ static BeamError real_terms(const BeamModel *m, const double *qs, uint32_t nq,
     return BEAM_OK;
 }
 
+
 BeamError beam_mellin_terms(const BeamModel *m, double q, double *terms,
                              double *out_max) {
     return real_terms(m, &q, 1u, terms, out_max);
@@ -177,6 +224,9 @@ BeamError beam_mellin_terms(const BeamModel *m, double q, double *terms,
 BeamError beam_model_log_mellin(const BeamModel *m, double q, double *out) {
     if (!m || !out) return BEAM_ENULL(!m ? "model" : "output buffer");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     double *terms = (double *)malloc(m->n_len_slots * sizeof(double));
     if (!terms) return BEAM_EALLOC("the per-length Mellin terms");
@@ -217,6 +267,9 @@ BeamError beam_model_log_mellin_many(const BeamModel *m, const double *qs,
     if (nq > UINT32_MAX)
         return BEAM_ERANGE("%s: %zu orders in one call; the limit is %u",
                            __func__, nq, (unsigned)UINT32_MAX);
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     const uint32_t n = m->n_len_slots;
     double *terms = (double *)malloc(nq * n * sizeof(double));
@@ -256,6 +309,9 @@ BeamError beam_model_log_mellin_complex(const BeamModel *m, const double *q_re,
     if (nq > UINT32_MAX)
         return BEAM_ERANGE("%s: %zu orders in one call; the limit is %u",
                            __func__, nq, (unsigned)UINT32_MAX);
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
     for (size_t j = 0; j < nq; ++j)
         if (!isfinite(q_re[j]) || !isfinite(q_im[j]))
             return BEAM_ERANGE("%s: order %zu is %g%+gi; orders must be finite",
@@ -427,6 +483,9 @@ BeamError beam_model_log_mellin_line(const BeamModel *m, double re, double im0,
     if (nq > UINT32_MAX)
         return BEAM_ERANGE("%s: %zu orders in one call; the limit is %u",
                            __func__, nq, (unsigned)UINT32_MAX);
+    /* Every sweep below reads the same rows; see `beam_rows_view`. */
+    BeamModel rows;
+    m = beam_rows_view(m, &rows);
 
     const uint32_t n = m->n_len_slots;
     const uint32_t N = (uint32_t)nq;

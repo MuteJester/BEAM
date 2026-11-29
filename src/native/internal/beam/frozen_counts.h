@@ -238,4 +238,33 @@ uint64_t  beam_model_frozen_bytes(const BeamModel *m);
 const BeamFrozenCounts *beam_model_frozen_table(const BeamModel *m,
                                                 BeamDir dir);
 
+/**
+ * A model's count rows in ascending row order, read where they lie.
+ *
+ * What `add`, `subtract` and `posterior` want from the model they only read:
+ * each row it holds, in the order of the row index. Mutable counts are read
+ * through `beam_cnt_row`, exactly as those loops read them. Frozen counts
+ * are decoded one row at a time through the cursor, which yields the same
+ * rows in the same order with the same values -- so the model is never
+ * thawed, never written, and holds what it held before the call. Thawing it
+ * instead cast away its `const` and left it at its thawed size for good.
+ */
+typedef struct {
+    const BeamModel *m;
+    BeamDir          dir;
+    bool             frozen;
+    BeamFrozenCursor cursor;
+    uint32_t         row;      /**< next row to try, when not frozen */
+    uint32_t         n_rows;
+    double           buf[BEAM_MAX_RESIDUES];
+} BeamCountWalk;
+
+void beam_count_walk_begin(BeamCountWalk *w, const BeamModel *m, BeamDir dir);
+
+/**
+ * The next row `m` holds: its cells, and its index in `*row`. NULL when there
+ * are no more. The pointer is good until the next call.
+ */
+const double *beam_count_walk_next(BeamCountWalk *w, uint32_t *row);
+
 #endif /* BEAM_INTERNAL_FROZEN_COUNTS_H */

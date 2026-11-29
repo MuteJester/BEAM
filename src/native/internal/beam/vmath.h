@@ -27,6 +27,49 @@
 typedef double    vm_v8d __attribute__((vector_size(64)));
 typedef long long vm_v8i __attribute__((vector_size(64)));
 
+typedef unsigned long long vm_v8u __attribute__((vector_size(64)));
+
+/*
+ * `*a < *b` as a mask, without a comparison.
+ *
+ * Written `a < b`, the compiler was doing these one lane at a time. A
+ * function cloned for several CPUs has its vector operations lowered before
+ * the clones exist, for the baseline target, and there an eight-lane
+ * comparison becomes eight scalar ones; the clones inherit that. Arithmetic
+ * is lowered to narrower vectors and widened again per clone, so only the
+ * comparisons were left scalar: sixteen `vcomisd` and twenty-four
+ * conditional moves in every eight-lane step of the real-order sweep, in the
+ * AVX2 copy and the AVX-512 copy alike.
+ *
+ * So `vm_lt` reads the decision off the sign of `a - b`, with integer
+ * operations every target has. A difference of two distinct doubles is never
+ * zero, and its sign is the sign of the comparison; equal operands give +0.
+ * A NaN on either side -- or inf - inf -- makes the difference NaN, whose
+ * sign bit means nothing, so NaN is masked out: below nothing, as `<` has it.
+ *
+ * ONE CASE IS NOT `<`: a = -0.0 with b = +0.0, where the difference is -0.0
+ * and this says "less". Neither use can meet it -- vm_exp8 compares against
+ * a nonzero constant, the real-order sweep subtracts from +0.0 -- and
+ * anything that could must not use this.
+ */
+#define VM_SIGN_MASK(v) (-(vm_v8i)((vm_v8u)(v) >> 63))
+/* Through pointers, for the reason given at vm_exp8. */
+__attribute__((always_inline))
+static inline void vm_lt(const vm_v8d *ap, const vm_v8d *bp, vm_v8i *out) {
+    const vm_v8i d = (vm_v8i)(*ap - *bp);
+    const vm_v8i inf = {0x7ff0000000000000LL, 0x7ff0000000000000LL,
+                        0x7ff0000000000000LL, 0x7ff0000000000000LL,
+                        0x7ff0000000000000LL, 0x7ff0000000000000LL,
+                        0x7ff0000000000000LL, 0x7ff0000000000000LL};
+    const vm_v8i mag = {0x7fffffffffffffffLL, 0x7fffffffffffffffLL,
+                        0x7fffffffffffffffLL, 0x7fffffffffffffffLL,
+                        0x7fffffffffffffffLL, 0x7fffffffffffffffLL,
+                        0x7fffffffffffffffLL, 0x7fffffffffffffffLL};
+    /* |d| above the bit pattern of infinity is NaN: inf - |d| is negative. */
+    const vm_v8i is_nan = VM_SIGN_MASK(inf - (d & mag));
+    *out = VM_SIGN_MASK(d) & ~is_nan;
+}
+
 #define VM_LOG2E   1.44269504088896338700e+00
 #define VM_LN2_HI  6.93147180369123816490e-01     /* 32 significant bits */
 #define VM_LN2_LO  1.90821492927058770002e-10
@@ -40,7 +83,8 @@ static inline void vm_exp8(const vm_v8d *xp, vm_v8d *yp) {
     const vm_v8d x = *xp;
     const vm_v8d lim = {VM_EXP_MIN, VM_EXP_MIN, VM_EXP_MIN, VM_EXP_MIN,
                         VM_EXP_MIN, VM_EXP_MIN, VM_EXP_MIN, VM_EXP_MIN};
-    const vm_v8i under = x < lim;                  /* lanes flushed to 0 */
+    vm_v8i under;                                  /* lanes flushed to 0 */
+    vm_lt(&x, &lim, &under);
     const vm_v8d xc = (vm_v8d)((under & (vm_v8i)lim) | (~under & (vm_v8i)x));
     /* Rounding by adding 1.5 * 2^52 leaves the integer n in the sum's low
      * bits, so n is read back by subtracting bit patterns: no conversion

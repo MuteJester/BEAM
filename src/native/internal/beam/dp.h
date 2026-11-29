@@ -258,6 +258,25 @@ BeamError jet_sweep(const BeamModel *m, uint32_t len, double q,
                           double *out_log_z);
 
 /**
+ * `jet_sweep` for every length in `work[0 .. nw)`, each written at its own
+ * slot: the moments into `jets[L * (order + 1) ..]` and the log mass into
+ * `lz[L]`. Slots of lengths not in `work` are left alone.
+ *
+ * The lengths the model already holds jets for at this tilt are copied out
+ * of its cache (memory/live_cache.c) and only the rest are swept, as many at
+ * once as the budget allows, and then remembered. A jet is a function of the
+ * model, the length, the tilt and the order, so which of the two happened
+ * does not show in a single bit of what is written.
+ *
+ * `what` names the sweep in a budget refusal and `failed` is the message
+ * when a sweep fails, both as the caller worded them before this existed.
+ */
+BeamError beam_length_jets(const BeamModel *m, double q, uint32_t order,
+                           const uint32_t *work, uint32_t nw,
+                           const char *what, const char *failed,
+                           double *jets, double *lz);
+
+/**
  * The least log cell any row of `m`'s finalized tables holds: the smallest
  * value a lookup can return, whichever (depth, context, residue) it is for.
  *
@@ -337,6 +356,18 @@ bool beam_row_lin_install(BeamModel *m);
 
 /** Release what `beam_row_lin_install` installed. Safe when nothing was. */
 void beam_row_lin_drop(BeamModel *m);
+
+/**
+ * Whether the linear copy is worth making for ONE sweep of `length`.
+ *
+ * Installing it exponentiates every cell of every stored row; a sweep
+ * without it exponentiates each edge it reads. The copy repays itself when
+ * it has no more cells than the sweep has edges, and costs more than it
+ * saves otherwise -- in memory as well: on the foundation model it is 852 MB
+ * for a sweep that reads 58 million edges of a 107-million-cell copy. Either
+ * way every factor comes from `beam_lin_cell`, so the result is the same.
+ */
+bool beam_row_lin_repays(const BeamModel *m, uint32_t length);
 
 /**
  * Install as much of the two as fits the memory budget beside `beside` bytes

@@ -82,8 +82,11 @@ static bool beam_model_error_is_reported(void) {
 void *__real_malloc(size_t n);
 static long g_alloc_fail_at = -1;      /* -1 = never fail */
 static long g_alloc_refused = 0;       /* how many calls it has failed */
+static bool g_alloc_counting = false;  /* sum what is asked for, when set */
+static unsigned long long g_alloc_asked = 0;
 
 void *__wrap_malloc(size_t n) {
+    if (g_alloc_counting) g_alloc_asked += n;
     if (g_alloc_fail_at >= 0) {
         if (g_alloc_fail_at == 0) { g_alloc_refused++; return NULL; }
         g_alloc_fail_at--;
@@ -394,6 +397,70 @@ static void test_log_z_splits_across_its_layers(void) {
     ASSERT_MSG(uneven > 0u,
                "every layer carried an even share, so the split this exists "
                "to replace would have done just as well");
+    beam_model_destroy(m);
+    PASS();
+}
+
+/*
+ * The same answer whichever way the counts are held.
+ *
+ * Frozen counts name their rows in one of two ways: a list of row ids when
+ * few rows are occupied, a bitmap of the dense table otherwise. The models
+ * above are three sequences and take the list. A production model takes the
+ * bitmap, and its depth occupancy is read by walking that bitmap -- which
+ * nothing here had ever done. So build a model dense enough to take it, ask
+ * the frozen counts, thaw them, and ask again: the thawed table is read by a
+ * different loop, and the two must agree at every depth in both directions.
+ */
+static void test_depth_occupancy_reads_a_bitmap_as_it_reads_thawed_counts(void) {
+    enum { N = 120, W = 12 };
+    static char buf[N][W + 1];
+    const char *s[N];
+    double w[N];
+    const char aa[] = "ACDEFGHIKLMNPQRSTVWY";
+    uint32_t x = 12345u;
+    for (uint32_t i = 0; i < N; ++i) {
+        x = x * 1664525u + 1013904223u;
+        const uint32_t len = 4u + (x >> 16) % (W - 3u);
+        for (uint32_t j = 0; j < len; ++j) {
+            x = x * 1664525u + 1013904223u;
+            buf[i][j] = aa[(x >> 16) % 20u];
+        }
+        buf[i][len] = '\0';
+        s[i] = buf[i]; w[i] = 1.0 + (double)(i % 3u);
+    }
+    BeamModelConfig c;
+    beam_model_config_default(&c);
+    c.max_length = W; c.order = 2u; c.sparse = true;
+    BeamModel *m = beam_model_new(&c);
+    ASSERT_MSG(m != NULL, "model did not build");
+    ASSERT_MSG(beam_model_observe(m, s, w, N) == BEAM_OK, "observe");
+    ASSERT_MSG(beam_model_finalize(m) == BEAM_OK, "finalize");
+
+    ASSERT_MSG(m->counts_frozen, "finalize leaves the counts frozen");
+    for (uint32_t d = 0; d < 2u; ++d) {
+        const BeamFrozenCounts *f = beam_model_frozen_table(m, (BeamDir)d);
+        ASSERT_MSG(f && f->row_id == NULL && f->present != NULL,
+                   "this model was meant to be dense enough for the bitmap");
+        ASSERT_MSG(f->n_rows > 64u,
+                   "and to span more than one word of it");
+    }
+
+    uint64_t fr[2u * W], fc[2u * W], tr[2u * W], tc[2u * W];
+    ASSERT_MSG(beam_model_depth_occupancy(m, fr, fc) == BEAM_OK,
+               "depth occupancy from frozen counts");
+    ASSERT_MSG(beam_model_thaw_counts(m) == BEAM_OK, "thaw");
+    ASSERT_MSG(!m->counts_frozen, "the counts are thawed");
+    ASSERT_MSG(beam_model_depth_occupancy(m, tr, tc) == BEAM_OK,
+               "depth occupancy from thawed counts");
+
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < 2u * W; ++i) {
+        ASSERT_MSG(fr[i] == tr[i], "rows per depth differ between the forms");
+        ASSERT_MSG(fc[i] == tc[i], "cells per depth differ between the forms");
+        total += fc[i];
+    }
+    ASSERT_MSG(total > 0, "the model observed something");
     beam_model_destroy(m);
     PASS();
 }
@@ -2350,6 +2417,501 @@ static void test_live_cache_returns_identical_answers(void) {
  * under the prior and an order-4 one costs 21 times as much to build for the
  * same question.
  */
+/* ── The other model of an add, a subtract or a posterior ────── */
+
+static const char *const OP_A[] = {
+    "CASSLF", "CASSQF", "CASLAF", "CASSLGF", "CSARDF", "CASSPGQF",
+};
+static const char *const OP_B[] = {
+    "CTTGWF", "CASSLF", "CASSYEQF", "CSVEDF",
+};
+static const double OP_WA[] = { 5, 3, 2, 4, 1, 2 };
+static const double OP_WB[] = { 2, 1, 3, 1 };
+
+typedef enum { OP_ADD, OP_SUBTRACT, OP_POSTERIOR } ModelOp;
+static const char *const OP_NAME[] = { "add", "subtract", "posterior" };
+
+/* The target is A alone, or A + B where the operation takes B away again. */
+static BeamModel *op_target(ModelOp op) {
+    BeamModel *m = build_tiny(3, 9, OP_A, OP_WA, 6);
+    if (m && op == OP_SUBTRACT
+        && (beam_model_observe(m, OP_B, OP_WB, 4) != BEAM_OK
+            || beam_model_finalize(m) != BEAM_OK)) {
+        beam_model_destroy(m);
+        return NULL;
+    }
+    return m;
+}
+
+static BeamError op_apply(ModelOp op, BeamModel *m, const BeamModel *o) {
+    const BeamError e = op == OP_ADD ? beam_model_add(m, o)
+                      : op == OP_SUBTRACT ? beam_model_subtract(m, o)
+                      : beam_model_posterior(m, o, 7.5);
+    return e != BEAM_OK ? e : beam_model_finalize(m);
+}
+
+/* Everything a finished model's numbers hang from, to be compared bitwise. */
+typedef struct {
+    double alpha[8], alpha_length, total_weight;
+    double log_z[16], log_pi[16], score[10];
+    uint64_t rows[2 * 9], cells[2 * 9];
+    uint64_t n_observed;
+} OpAnswer;
+
+static bool op_answer(const BeamModel *m, OpAnswer *a) {
+    memset(a, 0, sizeof *a);
+    for (uint32_t k = 0; k <= m->order && k < 8u; ++k) a->alpha[k] = m->cfg.alpha[k];
+    a->alpha_length = m->cfg.alpha_length;
+    a->total_weight = m->total_weight;
+    a->n_observed = m->n_observed;
+    for (uint32_t L = 0; L < m->n_len_slots && L < 16u; ++L) {
+        a->log_z[L] = m->log_z[L];
+        a->log_pi[L] = m->log_pi[L];
+    }
+    for (uint32_t k = 0; k < 6u; ++k) a->score[k] = beam_model_log_pseq(m, OP_A[k]);
+    for (uint32_t k = 0; k < 4u; ++k) a->score[6u + k] = beam_model_log_pseq(m, OP_B[k]);
+    return beam_model_depth_occupancy(m, a->rows, a->cells) == BEAM_OK;
+}
+
+/* ── Expanding a frozen count table ──────────────────────────── */
+
+/* Sequences random enough to put hundreds of contexts at every depth. */
+static BeamModel *build_many_rows(void) {
+    enum { N = 400, LMAX = 12 };
+    static char text[N][LMAX + 1];
+    static const char *seqs[N];
+    static const char AAS[] = "ACDEFGHIKLMNPQRSTVWY";
+    BeamRng rng;
+    beam_rng_seed(&rng, 20261128u);
+    for (int i = 0; i < N; ++i) {
+        const uint32_t len = 6u + (uint32_t)(beam_rng_next(&rng) % 7u);
+        for (uint32_t j = 0; j < len; ++j)
+            text[i][j] = AAS[beam_rng_next(&rng) % 20u];
+        text[i][len] = '\0';
+        seqs[i] = text[i];
+    }
+    return build_tiny(2, LMAX, seqs, NULL, N);
+}
+
+/* The same kind of corpus under clone sizes: weights that repeat, as counts
+ * do, and some that are not whole numbers. */
+static BeamModel *build_many_rows_weighted(void) {
+    enum { N = 400, LMAX = 12 };
+    static char text[N][LMAX + 1];
+    static const char *seqs[N];
+    static double w[N];
+    static const char AAS[] = "ACDEFGHIKLMNPQRSTVWY";
+    BeamRng rng;
+    beam_rng_seed(&rng, 20261129u);
+    for (int i = 0; i < N; ++i) {
+        const uint32_t len = 6u + (uint32_t)(beam_rng_next(&rng) % 7u);
+        for (uint32_t j = 0; j < len; ++j)
+            text[i][j] = AAS[beam_rng_next(&rng) % 20u];
+        text[i][len] = '\0';
+        seqs[i] = text[i];
+        const uint32_t r = (uint32_t)(beam_rng_next(&rng) % 16u);
+        w[i] = r < 9u ? 1.0 : r < 12u ? 2.0 : r < 14u ? 7.0 : r == 14u ? 2.5 : 131.0;
+    }
+    return build_tiny(2, LMAX, seqs, w, N);
+}
+
+/**
+ * A thaw allocates each partition once, at its size.
+ *
+ * A frozen table knows how many rows it holds, and one pass over its row ids
+ * says how many fall in each partition. Thawing used to ignore that: it
+ * inserted row by row into partitions that started at eight rows and doubled,
+ * copying what they held at every doubling, and then copied each once more
+ * to trim the slack. On the foundation model that was 1.3 gigabytes asked of
+ * the allocator, and copied, to build a 427 MB table, twice per load.
+ *
+ * What is asked for must be the table, its directory, and small change. And
+ * the table must be the one the row-by-row insertion builds: the same rows
+ * in the same slots, bit for bit.
+ */
+static void test_a_thaw_allocates_each_partition_once_at_its_size(void) {
+    BeamModel *m = build_many_rows();
+    ASSERT_MSG(m != NULL, "build");
+    ASSERT_MSG(m->counts_frozen, "a finished model's counts are frozen");
+    uint32_t wrong = 0;
+    uint64_t largest = 0;
+    for (int dir = 0; dir < 2; ++dir) {
+        BeamSparseRows t;
+        g_alloc_asked = 0;
+        g_alloc_counting = true;
+        const BeamError e = beam_model_thaw_count_table(m, (BeamDir)dir, &t);
+        g_alloc_counting = false;
+        const unsigned long long asked = g_alloc_asked;
+        ASSERT_MSG(e == BEAM_OK, beam_error_message());
+
+        /* The reference: every row inserted as it comes, nothing reserved. */
+        BeamSparseRows ref;
+        ASSERT_MSG(beam_sparse_init(&ref, t.n_dense_rows, t.n_parts, t.stride,
+                                    true) == BEAM_OK, "reference table");
+        BeamFrozenCursor c;
+        beam_frozen_cursor_init(&c, &m->frz[dir]);
+        double row[BEAM_MAX_RESIDUES];
+        uint32_t id = 0;
+        bool built = true;
+        while (beam_frozen_cursor_next(&c, &id, row)) {
+            double *dst = beam_sparse_row_mut(&ref, id, id / m->n_ctx, true);
+            if (!dst) { built = false; break; }
+            memcpy(dst, row, (size_t)t.stride * sizeof *row);
+        }
+
+        uint64_t table = 0;
+        bool exact = true, same = built;
+        for (uint32_t p = 0; p < t.n_parts; ++p) {
+            const uint32_t n = t.size[p];
+            if (n > largest) largest = n;
+            table += (uint64_t)n * (t.stride * sizeof(double) + sizeof(uint32_t));
+            exact = exact && t.capacity[p] == n;
+            same = same && ref.size[p] == n
+                && (n == 0u
+                    || (memcmp(t.row_ids[p], ref.row_ids[p],
+                               (size_t)n * sizeof(uint32_t)) == 0
+                        && memcmp(t.values[p], ref.values[p],
+                                  (size_t)n * t.stride * sizeof(double)) == 0));
+        }
+        same = same && memcmp(t.index, ref.index,
+                              (size_t)t.n_dense_rows * sizeof(uint32_t)) == 0;
+        const uint64_t directory = (uint64_t)t.n_dense_rows * sizeof(uint32_t);
+        if (!exact || !same || asked > table + directory + 4096u) {
+            printf("    direction %d: asked %llu bytes for a table of %llu and "
+                   "a directory of %llu; exact=%d same=%d\n", dir, asked,
+                   (unsigned long long)table, (unsigned long long)directory,
+                   exact, same);
+            wrong++;
+        }
+        beam_sparse_destroy(&ref);
+        beam_sparse_destroy(&t);
+    }
+    beam_model_destroy(m);
+    ASSERT_MSG(largest > 100u, "no partition outgrew its first allocation by "
+                               "much, so there was no growth to save and this "
+                               "proves nothing");
+    ASSERT_MSG(wrong == 0, "a thaw asked for more than the table it built, or "
+                           "built another table than row-by-row insertion");
+    PASS();
+}
+
+/**
+ * The strengths do not depend on how a row's term of the evidence is taken.
+ *
+ * The fit evaluates the evidence about ninety times per level, and a row's
+ * term in it depends on the row only through its total. The totals repeat --
+ * most rows of a repertoire hold one, two or three observations -- so the
+ * term is computed once per distinct total and read back for each row. That
+ * must change nothing: the same function of the same numbers, added in the
+ * same order. One model is built each way, with whole and with fractional
+ * weights, and the strengths, the partition functions and every finalized
+ * row have to be the same bytes.
+ */
+static void test_the_strengths_do_not_depend_on_sharing_a_rows_term(void) {
+    uint32_t wrong = 0;
+    for (int weighted = 0; weighted < 2; ++weighted) {
+        BeamModel *built[2] = { NULL, NULL };
+        for (int share = 0; share < 2; ++share) {
+            beam_finalize_share_row_terms(share == 1);
+            built[share] = weighted ? build_many_rows_weighted()
+                                    : build_many_rows();
+        }
+        beam_finalize_share_row_terms(true);
+        ASSERT_MSG(built[0] && built[1], "build");
+        const BeamModel *a = built[0], *b = built[1];
+        ASSERT_MSG(a->cfg.alpha_auto, "the strengths were not fitted, so this "
+                                      "proves nothing");
+        const uint32_t nres = a->n_residues;
+        if (memcmp(a->cfg.alpha, b->cfg.alpha, sizeof a->cfg.alpha) != 0
+            || memcmp(&a->cfg.alpha_length, &b->cfg.alpha_length, sizeof(double)) != 0
+            || memcmp(a->log_z, b->log_z, a->n_len_slots * sizeof(double)) != 0
+            || memcmp(a->log_pi, b->log_pi, a->n_len_slots * sizeof(double)) != 0) {
+            printf("    %s weights: strengths per row", weighted ? "fractional" : "whole");
+            for (uint32_t k = 0; k <= a->order; ++k) printf(" %.17g", a->cfg.alpha[k]);
+            printf(", shared");
+            for (uint32_t k = 0; k <= b->order; ++k) printf(" %.17g", b->cfg.alpha[k]);
+            printf("\n");
+            wrong++;
+        }
+        for (int dir = 0; dir < 2; ++dir)
+            for (uint32_t d = 0; d < a->max_len; ++d)
+                for (uint32_t c = 0; c < a->n_ctx; ++c) {
+                    const BeamLogRow ra = beam_lp_row(a, (BeamDir)dir, d, c);
+                    const BeamLogRow rb = beam_lp_row(b, (BeamDir)dir, d, c);
+                    double va[BEAM_MAX_RESIDUES], vb[BEAM_MAX_RESIDUES];
+                    beam_log_row_into(&ra, nres, va);
+                    beam_log_row_into(&rb, nres, vb);
+                    if (memcmp(va, vb, (size_t)nres * sizeof(double)) != 0) wrong++;
+                }
+        beam_model_destroy(built[0]);
+        beam_model_destroy(built[1]);
+    }
+    ASSERT_MSG(wrong == 0, "a strength or a finalized row changed with how a "
+                           "row's term of the evidence was computed");
+    PASS();
+}
+
+/**
+ * A finalized table does not depend on how many threads built it.
+ *
+ * Smoothing blends every observed row with its parent, and the rows of one
+ * depth are blended at once. Each row is its own arithmetic, so the team
+ * cannot change a bit of it -- but the rows are written into slots handed
+ * out beforehand, and a row written to another's slot, or blended against
+ * another depth's parents, is exactly what this would show. Every row of
+ * every depth is read back, in both directions, with the strengths and the
+ * partition functions that were computed from them.
+ */
+static void test_finalized_tables_do_not_depend_on_the_thread_count(void) {
+    const int before = beam_model_threads();
+    static const int TEAMS[3] = { 1, 4, 7 };
+    BeamModel *built[3] = { NULL, NULL, NULL };
+    for (int t = 0; t < 3; ++t) {
+        beam_model_set_threads(TEAMS[t]);
+        built[t] = build_many_rows();
+    }
+    beam_model_set_threads(before);
+    ASSERT_MSG(built[0] && built[1] && built[2], "build");
+
+    const BeamModel *ref = built[0];
+    const uint32_t nres = ref->n_residues;
+    uint32_t wrong = 0, rows = 0, present = 0;
+    for (int t = 1; t < 3; ++t) {
+        const BeamModel *m = built[t];
+        if (memcmp(ref->cfg.alpha, m->cfg.alpha, sizeof ref->cfg.alpha) != 0
+            || memcmp(ref->log_z, m->log_z, ref->n_len_slots * sizeof(double)) != 0
+            || memcmp(ref->log_pi, m->log_pi, ref->n_len_slots * sizeof(double)) != 0)
+            wrong++;
+        for (int dir = 0; dir < 2; ++dir)
+            for (uint32_t d = 0; d < ref->max_len; ++d)
+                for (uint32_t c = 0; c < ref->n_ctx; ++c) {
+                    const BeamLogRow a = beam_lp_row(ref, (BeamDir)dir, d, c);
+                    const BeamLogRow b = beam_lp_row(m, (BeamDir)dir, d, c);
+                    double va[BEAM_MAX_RESIDUES], vb[BEAM_MAX_RESIDUES];
+                    beam_log_row_into(&a, nres, va);
+                    beam_log_row_into(&b, nres, vb);
+                    rows++;
+                    if (a.present != b.present
+                        || memcmp(va, vb, (size_t)nres * sizeof(double)) != 0)
+                        wrong++;
+                }
+    }
+    /* Observed rows, which are the ones that are blended. */
+    uint64_t occ_rows[2 * 12], occ_cells[2 * 12];
+    if (ref->max_len <= 12u
+        && beam_model_depth_occupancy(ref, occ_rows, occ_cells) == BEAM_OK)
+        for (uint32_t k = 0; k < 2u * ref->max_len; ++k)
+            present += (uint32_t)occ_rows[k];
+    for (int t = 0; t < 3; ++t) beam_model_destroy(built[t]);
+    ASSERT_MSG(rows > 0u && present > 2000u,
+               "too few observed rows were compared to mean anything");
+    ASSERT_MSG(wrong == 0, "a finalized row, a strength or a partition "
+                           "function changed with the thread count");
+    PASS();
+}
+
+/**
+ * The model that is read is left as it was.
+ *
+ * `add`, `subtract` and `posterior` take the other model as `const`, and
+ * used to cast that away to thaw its counts -- and leave them thawed. A
+ * finished model's counts are frozen, at a fraction of their thawed size, so
+ * every model that had ever been an operand (and `copy()` makes its source
+ * one) went on holding the thawed table: the foundation went from 994 MB to
+ * 1,783 MB the first time it was copied. The operand must come back frozen
+ * and no larger.
+ */
+static void test_an_operand_is_left_frozen_and_no_larger(void) {
+    uint32_t wrong = 0;
+    for (int op = OP_ADD; op <= OP_POSTERIOR; ++op) {
+        BeamModel *m = op_target((ModelOp)op);
+        BeamModel *o = build_tiny(3, 9, OP_B, OP_WB, 4);
+        ASSERT_MSG(m && o, "build");
+        ASSERT_MSG(o->counts_frozen, "a finished model's counts are frozen");
+        const uint64_t before = beam_model_memory_bytes(o);
+        const BeamError e = op_apply((ModelOp)op, m, o);
+        const uint64_t after = beam_model_memory_bytes(o);
+        if (e != BEAM_OK || !o->counts_frozen || after != before) {
+            printf("    %s: err=%d, operand frozen=%d, bytes %llu -> %llu [%s]\n",
+                   OP_NAME[op], (int)e, (int)o->counts_frozen,
+                   (unsigned long long)before, (unsigned long long)after,
+                   e != BEAM_OK ? beam_error_message() : "");
+            wrong++;
+        }
+        beam_model_destroy(m);
+        beam_model_destroy(o);
+    }
+    ASSERT_MSG(wrong == 0u, "an operation changed the model it only reads");
+    PASS();
+}
+
+/**
+ * And the result is the one a thawed operand gives.
+ *
+ * Reading the frozen counts where they lie is a second way to walk the same
+ * rows in the same order. Each operation is run twice from identical
+ * operands, once with the other model as finalize left it and once with its
+ * counts thawed first -- the only form these loops used to read -- and
+ * everything the finished model's numbers hang from is compared bitwise.
+ */
+static void test_a_frozen_operand_gives_what_a_thawed_one_gives(void) {
+    uint32_t wrong = 0;
+    for (int op = OP_ADD; op <= OP_POSTERIOR; ++op) {
+        BeamModel *m1 = op_target((ModelOp)op), *m2 = op_target((ModelOp)op);
+        BeamModel *frozen = build_tiny(3, 9, OP_B, OP_WB, 4);
+        BeamModel *thawed = build_tiny(3, 9, OP_B, OP_WB, 4);
+        ASSERT_MSG(m1 && m2 && frozen && thawed, "build");
+        ASSERT_MSG(beam_model_thaw_counts(thawed) == BEAM_OK, "thaw");
+        ASSERT_MSG(frozen->counts_frozen && !thawed->counts_frozen,
+                   "one operand of each kind");
+        OpAnswer a1, a2;
+        const bool ok = op_apply((ModelOp)op, m1, frozen) == BEAM_OK
+                     && op_apply((ModelOp)op, m2, thawed) == BEAM_OK
+                     && op_answer(m1, &a1) && op_answer(m2, &a2);
+        if (!ok || memcmp(&a1, &a2, sizeof a1) != 0) {
+            printf("    %s: ok=%d, log_z[6] %a vs %a, score %a vs %a [%s]\n",
+                   OP_NAME[op], (int)ok, a1.log_z[6], a2.log_z[6], a1.score[0],
+                   a2.score[0], ok ? "" : beam_error_message());
+            wrong++;
+        }
+        /* The operation did something: the target is not what it was. */
+        BeamModel *ref = op_target((ModelOp)op);
+        OpAnswer a0;
+        ASSERT_MSG(ref && op_answer(ref, &a0), "reference");
+        if (memcmp(&a0, &a1, sizeof a0) == 0) {
+            printf("    %s left the target unchanged\n", OP_NAME[op]);
+            wrong++;
+        }
+        beam_model_destroy(ref);
+        beam_model_destroy(m1); beam_model_destroy(m2);
+        beam_model_destroy(frozen); beam_model_destroy(thawed);
+    }
+    ASSERT_MSG(wrong == 0u, "an operation's result depends on how the other "
+                            "model holds its counts");
+    PASS();
+}
+
+/* ── A copy: an empty model that another is added into ───────── */
+
+static BeamModel *blank_like(const BeamModel *o) {
+    BeamModelConfig cfg = o->cfg;
+    if (cfg.alpha_auto)
+        for (uint32_t k = 0; k <= BEAM_MAX_ORDER; ++k) cfg.alpha[k] = 1.0;
+    if (cfg.alpha_length_auto) cfg.alpha_length = 1.0;
+    return beam_model_new(&cfg);
+}
+
+/**
+ * A copy is finalized under the strengths its source estimated.
+ *
+ * Adding a finished model into an empty one configured the same gives a
+ * model with exactly the source's counts, so the strengths the source
+ * estimated are the estimates for it too -- and estimating them is most of a
+ * finalize. The copy must carry the source's strengths rather than derive
+ * its own. Shown by making the two differ: the source's strengths are
+ * overwritten after its finalize, which no real model's are, and the copy
+ * must come out with the overwritten values, still flagged as estimated.
+ */
+static void test_a_copy_is_finalized_under_its_sources_strengths(void) {
+    BeamModel *src = build_tiny(3, 9, OP_A, OP_WA, 6);
+    ASSERT_MSG(src != NULL, "build");
+    ASSERT_MSG(src->cfg.alpha_auto && src->cfg.alpha_length_auto,
+               "the default is to estimate both");
+    BeamModel *copy = blank_like(src);
+    ASSERT_MSG(copy != NULL, "blank");
+    src->cfg.alpha[1] *= 1.5;
+    src->cfg.alpha_length *= 0.75;
+    ASSERT_MSG(beam_model_add_finalized(copy, src) == BEAM_OK, "copy");
+    bool same = copy->cfg.alpha_length == src->cfg.alpha_length;
+    for (uint32_t k = 0; k <= src->order; ++k)
+        same = same && copy->cfg.alpha[k] == src->cfg.alpha[k];
+    const bool flags = copy->cfg.alpha_auto && copy->cfg.alpha_length_auto;
+    const bool done = copy->finalized && src->counts_frozen;
+    beam_model_destroy(copy);
+    beam_model_destroy(src);
+    ASSERT_MSG(same, "the copy derived strengths of its own");
+    ASSERT_MSG(flags, "the copy lost the flags that say they are estimated");
+    ASSERT_MSG(done, "the copy is not finalized, or the source was thawed");
+    PASS();
+}
+
+/**
+ * And is, bitwise, the model the two separate calls build.
+ *
+ * `add` then `finalize` re-derives the strengths from the same counts and
+ * arrives at the same ones, so every number of the copy must be the number
+ * that route gives -- and the number the source itself has.
+ */
+static void test_a_copy_is_the_model_add_then_finalize_builds(void) {
+    BeamModel *src = build_tiny(3, 9, OP_A, OP_WA, 6);
+    ASSERT_MSG(src != NULL, "build");
+    BeamModel *fast = blank_like(src), *slow = blank_like(src);
+    ASSERT_MSG(fast && slow, "blank");
+    ASSERT_MSG(beam_model_add_finalized(fast, src) == BEAM_OK, "one step");
+    ASSERT_MSG(beam_model_add(slow, src) == BEAM_OK
+               && beam_model_finalize(slow) == BEAM_OK, "two steps");
+    OpAnswer a_src, a_fast, a_slow;
+    ASSERT_MSG(op_answer(src, &a_src) && op_answer(fast, &a_fast)
+               && op_answer(slow, &a_slow), "answers");
+    const bool as_slow = memcmp(&a_fast, &a_slow, sizeof a_fast) == 0;
+    const bool as_src  = memcmp(&a_fast, &a_src, sizeof a_fast) == 0;
+    beam_model_destroy(fast); beam_model_destroy(slow); beam_model_destroy(src);
+    ASSERT_MSG(as_slow, "the copy is not the model add then finalize builds");
+    ASSERT_MSG(as_src, "the copy is not its source");
+    PASS();
+}
+
+/**
+ * Only a copy takes them. Everything else estimates as it did.
+ *
+ * The source's strengths are the estimates for the SOURCE's counts. A target
+ * that already holds something, one given its own strengths, or a source
+ * whose strengths were given rather than estimated, is not a copy in the
+ * sense that matters, and must come out exactly as the two calls leave it.
+ */
+static void test_only_a_copy_takes_its_sources_strengths(void) {
+    uint32_t wrong = 0;
+    for (int which = 0; which < 3; ++which) {
+        BeamModel *src = build_tiny(3, 9, OP_A, OP_WA, 6);
+        ASSERT_MSG(src != NULL, "build");
+        BeamModel *one = NULL, *two = NULL;
+        if (which == 0) {                     /* the target holds something */
+            one = build_tiny(3, 9, OP_B, OP_WB, 4);
+            two = build_tiny(3, 9, OP_B, OP_WB, 4);
+        } else if (which == 1) {              /* the target has its own */
+            BeamModelConfig cfg = src->cfg;
+            cfg.alpha_auto = false; cfg.alpha_length_auto = false;
+            for (uint32_t k = 0; k <= BEAM_MAX_ORDER; ++k) cfg.alpha[k] = 2.0 + k;
+            cfg.alpha_length = 3.0;
+            one = beam_model_new(&cfg); two = beam_model_new(&cfg);
+        } else {                              /* the source's were given */
+            const double given[4] = {0.5, 4.0, 9.0, 30.0};
+            ASSERT_MSG(beam_model_set_prior(src, given, 4u, 2.5) == BEAM_OK,
+                       "explicit strengths on the source");
+            BeamModelConfig cfg = src->cfg;
+            cfg.alpha_auto = true; cfg.alpha_length_auto = true;
+            one = beam_model_new(&cfg); two = beam_model_new(&cfg);
+        }
+        ASSERT_MSG(one && two, "targets");
+        OpAnswer a1, a2;
+        const bool ok = beam_model_add_finalized(one, src) == BEAM_OK
+            && beam_model_add(two, src) == BEAM_OK
+            && beam_model_finalize(two) == BEAM_OK
+            && op_answer(one, &a1) && op_answer(two, &a2);
+        if (!ok || memcmp(&a1, &a2, sizeof a1) != 0
+            || one->cfg.alpha_auto != two->cfg.alpha_auto
+            || one->cfg.alpha_length_auto != two->cfg.alpha_length_auto) {
+            printf("    case %d: ok=%d, alpha[1] %a vs %a [%s]\n", which,
+                   (int)ok, a1.alpha[1], a2.alpha[1],
+                   ok ? "" : beam_error_message());
+            wrong++;
+        }
+        beam_model_destroy(one); beam_model_destroy(two); beam_model_destroy(src);
+    }
+    ASSERT_MSG(wrong == 0u, "a model that is not a copy took, or lost, strengths");
+    PASS();
+}
+
 static void test_live_cache_is_dropped_by_every_mutation(void) {
     static const char *A_SEQ[] = { "CASSLF", "CASSQF", "CASLAF" };
     static const char *B_SEQ[] = { "CTTGWF", "CASSLF" };
@@ -3835,6 +4397,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_provenance_is_recorded_and_aggregated);
     RUN_TEST(test_log_z_splits_across_its_layers);
     RUN_TEST(test_depth_occupancy_sums_to_the_nonzero_cells);
+    RUN_TEST(test_depth_occupancy_reads_a_bitmap_as_it_reads_thawed_counts);
     RUN_TEST(test_a_compacted_model_cannot_report_depth_occupancy);
     RUN_TEST(test_single_anchor_weights_are_accepted);
     RUN_TEST(test_either_storage_layout_is_a_valid_configuration);
@@ -3876,6 +4439,14 @@ int main(int argc, char **argv) {
     RUN_TEST(test_live_frontier_invariants_hold_at_every_order);
     RUN_TEST(test_live_cache_returns_identical_answers);
     RUN_TEST(test_live_cache_is_dropped_by_every_mutation);
+    RUN_TEST(test_a_thaw_allocates_each_partition_once_at_its_size);
+    RUN_TEST(test_the_strengths_do_not_depend_on_sharing_a_rows_term);
+    RUN_TEST(test_finalized_tables_do_not_depend_on_the_thread_count);
+    RUN_TEST(test_an_operand_is_left_frozen_and_no_larger);
+    RUN_TEST(test_a_frozen_operand_gives_what_a_thawed_one_gives);
+    RUN_TEST(test_a_copy_is_finalized_under_its_sources_strengths);
+    RUN_TEST(test_a_copy_is_the_model_add_then_finalize_builds);
+    RUN_TEST(test_only_a_copy_takes_its_sources_strengths);
     RUN_TEST(test_live_cache_respects_the_memory_bound);
     RUN_TEST(test_hill_numbers);
 

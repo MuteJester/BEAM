@@ -15,17 +15,12 @@
  * `realloc` and `free`, measures the true live-byte peak of the call from the
  * allocator's side, and requires the reported figure to cover it.
  *
- * IT COVERS THE WHOLE PATH, which is the point: the backward field, the two
- * accumulator maps, both of their doubling paths, the directories the
- * doublings replace, and the two blocks emitted at the end. An allocation
- * added to any of them later without a charge fails this and nothing else.
- * That the doubling paths really run on the model here is asserted, not
- * assumed.
- *
- * One charge it does NOT pin is the blocks', because that one provably cannot
- * set the peak -- see the note in `rowmap_emit`. It is kept as a guard against
- * a future change to the emit ordering, and it is honest to say here that
- * nothing tests it.
+ * IT COVERS THE WHOLE PATH, which is the point: the backward field with its
+ * table of layer pointers, the two blocks the sweep adds into, and the row
+ * indices each block is given at the end. An allocation added to any of them
+ * later without a charge fails this and nothing else. It has already caught
+ * one: the field's pointer table, a hundred bytes that the slack in the old
+ * accumulators' figure had been hiding.
  *
  * The wrappers are armed only around the call under test. Frees of pointers
  * allocated before arming are ignored, so what is measured is this call's own
@@ -156,20 +151,16 @@ static uint64_t disarm(void) { armed = false; return peak; }
 /* ── The model ───────────────────────────────────────────────── */
 
 /*
- * The model `test_expected_counts_budget.c` uses, and for the same reason: it
- * drives the accumulators past their starting capacity, so the doubling paths
- * -- where an uncharged allocation would hide -- actually run.
+ * The model `test_expected_counts_budget.c` uses.
  *
  * Under the hierarchical prior every string up to `max_length` has mass, so
  * the sweep reaches every `(depth, context)` the trellis can form and the row
  * count is fixed by the shape: at order 2 over 20 residues, one row at depth
- * 0, 20 at depth 1 and 400 at every depth after, 4,021 per map at
- * `max_length` 12, where `rowmap_init` starts with room for 512. Each map's rows double three times and its key
- * directory is rehashed three times. A separate wide nucleotide model used to
- * stand here only to make the maps grow; this one does that on its own.
+ * 0, 20 at depth 1 and 400 at every depth after, 4,021 per block at
+ * `max_length` 12.
  *
- * Sparse storage, the default: the accumulators do not depend on how the
- * tables are stored, and sparse is the form a per-repertoire model is in.
+ * Sparse storage, the default: the answer does not depend on how the tables
+ * are stored, and sparse is the form a per-repertoire model is in.
  */
 #define N_TRAIN 20
 static const char *TRAIN[N_TRAIN] = {
@@ -203,20 +194,21 @@ static BeamModel *build(void) {
     return g_model;
 }
 
-/** Rows `rowmap_init` gives a map before its first doubling. */
-#define MAP_START_ROWS 512u
+/** Rows each block of the pooled answer has on this model. See above. */
+#define BLOCK_ROWS 4021u
 
 /* ── The tests ───────────────────────────────────────────────── */
 
 /**
  * The reported working set covers what the allocator actually handed out.
  *
- * `>=` and not `==` on purpose. The account charges a doubling's new array
- * before releasing the old, because `realloc` may move and hold both; when it
- * extends in place instead, the account has counted a copy that never
- * existed. Over-stating a memory figure is the safe direction and the one
- * this library takes everywhere. What is NOT allowed is the other direction,
- * and that is what the assertion pins.
+ * `>=` and not `==` on purpose. The account charges each block's row indices
+ * with its counts, before the sweep, and they are allocated only after the
+ * last backward field has been released, so at the peak the account holds a
+ * few bytes per row the allocator has not handed out yet. Over-stating a
+ * memory figure is the safe direction and the one this library takes
+ * everywhere. What is NOT allowed is the other direction, and that is what
+ * the assertion pins.
  */
 static void test_the_reported_working_set_covers_every_allocation(void) {
     BeamModel *m = build();
@@ -233,12 +225,12 @@ static void test_the_reported_working_set_covers_every_allocation(void) {
                             "measured peak is an undercount");
     ASSERT_MSG(measured > 0, "no allocation was seen at all, so the wrappers "
                              "are not reaching the library");
-    /* A map that never outgrew its first allocation never ran a doubling
-     * path, and those are the allocations this test most needs to have seen. */
-    ASSERT_MSG(ec.block[0].n_rows > MAP_START_ROWS
-               && ec.block[1].n_rows > MAP_START_ROWS,
-               "a map never grew past its starting capacity, so the doubling "
-               "paths were not measured");
+    /* Blocks short of the rows the trellis forms would mean the call measured
+     * was not the whole answer. */
+    ASSERT_MSG(ec.block[0].n_rows == BLOCK_ROWS
+               && ec.block[1].n_rows == BLOCK_ROWS,
+               "a block does not have every row the trellis can form, so the "
+               "allocations measured were not the whole answer's");
 
     static char msg[256];
     if (ec.working_set_bytes < measured) {
@@ -258,8 +250,8 @@ static void test_the_reported_working_set_covers_every_allocation(void) {
  *
  * Without this the assertion above passes by reporting `UINT64_MAX`, which is
  * how a bound that protects nothing usually gets written. Twice the true peak
- * is loose enough for the realloc over-count and tight enough that a figure
- * with nothing behind it fails.
+ * is far looser than the row indices need and tight enough that a figure with
+ * nothing behind it fails.
  */
 static void test_the_reported_working_set_is_not_a_meaningless_ceiling(void) {
     BeamModel *m = build();
@@ -290,7 +282,7 @@ static void test_the_reported_working_set_is_not_a_meaningless_ceiling(void) {
  * large enough.
  *
  * Pooling over every live length reaches every `(depth, context)` the trellis
- * can form, 4,021 per map here, where the shortest length reaches only the
+ * can form, 4,021 per block here, where the shortest length reaches only the
  * rows at its own few depths -- and it sweeps the longest field rather than
  * the shortest. So its working set is strictly larger. A reported figure that
  * did not move between the two would satisfy both assertions above and mean
