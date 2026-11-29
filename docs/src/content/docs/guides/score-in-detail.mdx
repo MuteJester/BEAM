@@ -130,6 +130,39 @@ its own grid:
 | `null.is_fine_grained` | Whether the grid has at least 16 bins per residue. When `False`, a deep tail read from it is set by the grid: use more `bins`, or read it with `bounds=True`. |
 | `null.resolution(length)` | `(length + 1) * spacing`: how far, in nats, a sequence's probability can sit from its own score. |
 
+### Reading only the lower tail
+
+When the one question is how often `source` scores at least as well as a given score, two
+keywords of `calibrate_against` answer it with a fraction of the work, and
+`lower_tail_against` asks it in one call.
+
+<Example src="detail/lower_tail" />
+
+- `max_surprisal=cap` keeps the grid up to `cap` nats. A read at or below the cap is the read
+  from the full calibration at the same `bins`, and the cost grows with the cap instead of
+  with the whole grid.
+- `bound="upper"` rounds every step of a sequence's score down to the grid. `pvalue` then
+  returns an upper bound on $P(U \le u)$: the true probability is at most that, and it lies
+  within `length + 1` cells of it, half the width of the bracket above. It is the number to
+  compare with a threshold directly.
+- `model.lower_tail_against(source, length, scores, bins=...)` is both at once for one
+  length, with the cap set to the largest score given, and returns the bound for each score.
+
+With either keyword the result is a `LowerTailCalibration`. It is read with `pvalue`, `scale`
+and `scale_score(seq, null, tail="lower")` like any calibration, the lower tail being its
+default, and it reports `null.max_surprisal`, `null.bound`, and `null.kept_bins` of
+`null.bins`. Above the cap it returns what is known there:
+
+| Read above the cap | Returns |
+|---|---|
+| `pvalue(..., bounds=True)` | `(low at the cap, 1.0)` |
+| `pvalue(...)` with `bound="upper"` | `1.0` |
+| `pvalue(...)` without `bound` | `nan` |
+
+Cost is proportional to the number of cells kept, so choose the cap from the scores you read
+and `bins` from how close the bound has to be: `null.pvalue(length, u, bounds=True)` shows
+both ends at any setting.
+
 ## Evidence of a model
 
 `log_evidence()` is the log probability of a model's counts under its

@@ -6161,3 +6161,125 @@ nothing else re-recorded.
 
 Previous versions kept as `pytest_cases.prelower.txt` and
 `c_cases.prelower.txt`.
+
+# Why the inventories were re-recorded for the lower tail of the cross-model null
+
+Re-recorded 2026-11-29. Lists of names only: `python_api.txt`
+(`BeamModel.lower_tail_against` added; `calibrate_against` gained the
+keywords `max_surprisal=None` and `bound=None` after `bins`),
+`pytest_cases.txt` (the 63 cases of `test_cross_null_capped.py`),
+`c_cases.txt` (five tests in `test_cross_spectrum.c`) and `gil_regions.txt`
+(`py_cross_lower_tail`, planned). The three lists kept by hand gained one
+name each: `cross_lower_tail` in `cbeam_methods.txt` and
+`beam_model_cross_lower_tail` in `c_public_symbols.txt` and `c_symbols.txt`.
+One signature gained two keyword-only arguments whose defaults are the old
+behaviour; no value moved.
+
+## What changed
+
+A caller of `calibrate_against` that reads the lower tail only, and never
+above a known score, was paying for the whole grid. Three additions, each
+opt-in:
+
+- `max_surprisal=` keeps the grid up to a cap. A step never lowers a path's
+  running surprisal, so what has risen past the last bin wanted is dropped
+  where it leaves. The one step that can lower it is the last, which adds
+  `ln Z - ln pi`; the walk keeps as many bins above the cap as the most
+  negative last step is long.
+- `bound="upper"` rounds every step down where the default splits it. A
+  sequence's whole mass is then in one bin `k` with `k <= x < k + length + 1`,
+  so the mass of bins `0..j` is never under the true lower tail at bin `j`:
+  the read is itself the cautious end, `length + 1` bins from the truth at
+  most where the split grid's bracket allows twice that.
+- `lower_tail_against(source, length, scores)` is the two for one length,
+  capped at the largest score.
+
+Both keywords return a `LowerTailCalibration`, a `Calibration` that holds
+the lower tail and refuses the rest. Without them `calibrate_against` runs
+the code it ran before: the walk is one function with two entry points, and
+`beam_model_cross_spectrum` calls it in the mode it always had.
+
+Rounded down, a target's incoming edges are moved in one pass that reads
+each source row once and writes the target once, where one pass per edge
+reads and rewrites the target each time. The terms are added in the same
+order, so the bins are the same to the bit (one hash over 540 calibrations, fused
+and not), and it is 1.6 times faster.
+
+## What is and is not equal to the uncapped call
+
+The mass in every kept bin is the uncapped grid's to the bit:
+`test_a_capped_grid_is_the_uncapped_one_below_the_cap` compares them with
+`memcmp` for sources of order 0 to 3, dense and sparse, one thread and
+three, and `test_a_last_step_that_moves_mass_down_is_still_exact` where the
+last step is 2.6 nats down.
+
+The probabilities read from them are equal to about 1e-15 and not to the
+bit. The uncapped call divides by the sum of all its bins, which a capped
+call never computes; the capped one divides by `exp` of the source's
+`log_length_prior`, which that sum equals
+(`test_the_bins_total_the_sources_prior_of_the_length`, to 1e-13). The
+tests hold the reads to 1e-13.
+
+## What it is held to
+
+- By enumeration in C, for sources of order 0 to 3: the rounded-down running
+  total is at least the true lower tail at every bin, and `length + 1` bins
+  earlier at most it.
+- By enumeration in Python, at every sequence's own score and beside it:
+  the bound is at least the true tail and at most today's `high`.
+- Capped and rounded down is the rounded-down grid below the cap, to the bit.
+- `lower_tail_against` is `calibrate_against(..., bound="upper",
+  max_surprisal=max(scores))` read at the scores, to the bit.
+- Which bins a read takes is pinned on a grid made by hand, because the
+  enumerated models never put a sequence within a bin of an edge.
+- 260 arrays of `calibrate_against` saved before the change are identical
+  after it.
+
+Each of twenty-two deliberate breakages is caught: ten of the walk (no room for
+the last step, one bin short of it, rounding up, a split where a round was
+asked for in the walk and at the sink, the top kept bin dropped, the fused
+pass a bin late, a margin skipped, a term summed twice, the unfused pass a
+bin up) and twelve of the reads and the grid's size. Two of those twelve,
+a read one bin over, passed every enumerated model and are what the grid
+made by hand was added for.
+
+## What it costs now
+
+One call, nucleotides, an order-3 model with `alpha=1.0` on observed
+lengths, an order-0 source, a cap of 1.75 nats per base, one thread, ms:
+
+                               length 21        length 51        length 90
+    members                    5       50       5       50       5       50
+    16,384 bins, no cap      44.5    47.1     118     120      214     211
+    96 bins per base          2.3     1.8     10.6     7.5     30.9    20.9
+    192 bins per base         4.0     2.7     20.8    13.3     83.3    43.3
+
+The bound over the true tail, at the scores where the tail is 1e-7 to 1e-2
+(the true tail taken as the low end of a 262,144-bin bracket):
+
+                               length 21        length 51        length 90
+    96 bins per base          1.1 - 1.5        1.1 - 1.5        1.4 - 1.9
+    192 bins per base         1.1 - 1.2        1.0 - 1.3        1.2 - 1.4
+
+At length 21 these are for tails of 1e-4 and above: below that the tail is
+a staircase of single sequences, as recorded for the lower-order source,
+and at 1e-5 the bound is 3.4 to 8.2 times the tail at 96 bins per base
+where 262,144 bins still leave 1.5 to 2.6.
+
+What depends on the source alone is 0.015 to 0.06 ms of a call, 0.2% to
+1.1%, so nothing is kept on the source model between calls.
+
+Tried and taken out: dropping, per state and layer, the bins that can no
+longer finish under the cap. It is exact (the same hash) and saved 2% to
+16% at this cap, which did not pay for seventy lines in the walk.
+
+`test_cross_spectrum` reports nothing under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer with the invariants on, and
+the race detector reports nothing over the 47 suites it runs.
+
+`make test` and `make checked`: 561 tests, 561 passed. The Python suite: 1531
+passed, 2 skipped. `verification/tests`: 138 passed; the documentation's
+tests: 71 passed. The gate passes with nothing else re-recorded.
+
+Previous versions kept as `python_api.precap.txt`, `pytest_cases.precap.txt`,
+`c_cases.precap.txt` and `gil_regions.precap.txt`.

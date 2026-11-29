@@ -31,6 +31,27 @@
  * models this is for are small, and the states that carry mass are the
  * source's, which no cache of the scored model's frontier describes. The
  * grids are charged to the memory budget and refused when they do not fit.
+ *
+ * THE LOWER TAIL ONLY (`beam_model_cross_lower_tail`). A caller that reads
+ * the lower tail up to a known score needs the first bins of the grid and
+ * nothing else, and that is far less work: a step never lowers a path's
+ * running surprisal, so what has risen past the last bin wanted cannot come
+ * back, and it is dropped where it leaves. The bins kept are the full
+ * grid's, to the bit -- each is the same products added in the same order,
+ * because a bin is only ever written from bins at or below it.
+ *
+ * The one step that CAN lower the running value is the last: it adds the
+ * length's constant `ln Z - ln pi`, of either sign. So the walk keeps as
+ * many bins above the last one wanted as the most negative last step is
+ * long, and the output is cut after it.
+ *
+ * ROUNDING DOWN. The split puts a path's mass in the bin its running value
+ * falls in and the one above. Rounding every step down instead puts the
+ * whole of it in ONE bin `k`, the sum of the whole parts of its `length + 1`
+ * steps, so `k <= x < k + length + 1` for a path whose surprisal is at `x`
+ * bins. The mass of bins `0..j` is then at least the true mass at or below
+ * `j` -- an upper bound on the lower tail from a single read, and half as
+ * far from the truth in bins as the bound the split allows.
  */
 #include <string.h>
 
@@ -77,11 +98,84 @@ static void cross_move(double *restrict dst, const double *restrict src,
     if (last >= p0 && last < p1) dst[last] += src[shi - 1u] * f * fac;
 }
 
-BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
-                                    uint32_t length, uint32_t bins,
-                                    double spacing, double *weights,
-                                    double *out_unspellable,
-                                    double *out_spacing) {
+/* dst[d] += the whole of one edge's share of src, `k` bins up, for d in
+ * [p0, p1): the step rounded down. */
+CROSS_CLONES
+static void cross_shift(double *restrict dst, const double *restrict src,
+                        int64_t k, double fac, uint32_t slo, uint32_t shi,
+                        int64_t p0, int64_t p1) {
+    int64_t d = (int64_t)slo + k > p0 ? (int64_t)slo + k : p0;
+    const int64_t end = (int64_t)shi + k < p1 ? (int64_t)shi + k : p1;
+    for (; d < end; ++d) dst[d] += src[d - k] * fac;
+}
+
+/* One target's incoming edge, rounded down: `src` moved `k` bins up, scaled
+ * by `fac`, landing in bins [lo, hi). */
+typedef struct {
+    const double *src;
+    int64_t k;
+    double fac;
+    int64_t lo, hi;
+} CrossEdge;
+
+/* The most edges one pass takes: every residue of the nucleotide radix.
+ * A wider alphabet moves its edges one at a time. */
+#define CROSS_FUSE_MAX 6u
+
+/* dst[d] = the sum of every edge's share, for d in [p0, p1) where ALL the
+ * edges land: one pass that reads each source once and writes the target
+ * once, where one `cross_shift` per edge reads and rewrites the target each
+ * time. The terms are added in the edges' order, which is the order the
+ * separate passes add them in, so the bin is the same to the bit. */
+#define CROSS_TERM(i) (e[i].src[d - e[i].k] * e[i].fac)
+#define CROSS_FUSE(n, sum)                                                  \
+    CROSS_CLONES                                                            \
+    static void cross_fuse##n(double *restrict dst, const CrossEdge *e,     \
+                              int64_t p0, int64_t p1) {                     \
+        for (int64_t d = p0; d < p1; ++d) dst[d] = (sum);                   \
+    }
+CROSS_FUSE(2, CROSS_TERM(0) + CROSS_TERM(1))
+CROSS_FUSE(3, (CROSS_TERM(0) + CROSS_TERM(1)) + CROSS_TERM(2))
+CROSS_FUSE(4, ((CROSS_TERM(0) + CROSS_TERM(1)) + CROSS_TERM(2)) + CROSS_TERM(3))
+CROSS_FUSE(5, (((CROSS_TERM(0) + CROSS_TERM(1)) + CROSS_TERM(2))
+               + CROSS_TERM(3)) + CROSS_TERM(4))
+CROSS_FUSE(6, ((((CROSS_TERM(0) + CROSS_TERM(1)) + CROSS_TERM(2))
+                + CROSS_TERM(3)) + CROSS_TERM(4)) + CROSS_TERM(5))
+
+/* Every edge of one target, rounded down, into a row that holds zeros
+ * wherever an edge lands. Where they all land, one fused pass; either side
+ * of that, each edge by itself. */
+static void cross_gather(double *restrict dst, const CrossEdge *e, uint32_t n) {
+    int64_t c0 = e[0].lo, c1 = e[0].hi;
+    for (uint32_t j = 1; j < n; ++j) {
+        if (e[j].lo > c0) c0 = e[j].lo;
+        if (e[j].hi < c1) c1 = e[j].hi;
+    }
+    if (n < 2u || c0 >= c1) { c0 = 0; c1 = 0; }
+    for (uint32_t j = 0; j < n; ++j) {
+        const uint32_t slo = (uint32_t)(e[j].lo - e[j].k);
+        const uint32_t shi = (uint32_t)(e[j].hi - e[j].k);
+        if (c0 >= c1) {
+            cross_shift(dst, e[j].src, e[j].k, e[j].fac, slo, shi, e[j].lo, e[j].hi);
+            continue;
+        }
+        if (e[j].lo < c0)
+            cross_shift(dst, e[j].src, e[j].k, e[j].fac, slo, shi, e[j].lo, c0);
+        if (c1 < e[j].hi)
+            cross_shift(dst, e[j].src, e[j].k, e[j].fac, slo, shi, c1, e[j].hi);
+    }
+    if (c0 >= c1) return;
+    switch (n) {
+    case 2: cross_fuse2(dst, e, c0, c1); break;
+    case 3: cross_fuse3(dst, e, c0, c1); break;
+    case 4: cross_fuse4(dst, e, c0, c1); break;
+    case 5: cross_fuse5(dst, e, c0, c1); break;
+    default: cross_fuse6(dst, e, c0, c1); break;
+    }
+}
+
+static BeamError cross_check(const BeamModel *m, const BeamModel *source,
+                             const double *weights, const char *who) {
     if (!m || !source || !weights)
         return BEAM_ENULL(!m ? "model" : (!source ? "source model"
                                                   : "weights buffer"));
@@ -93,23 +187,92 @@ BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
                          "max_length, and the source's order must not exceed "
                          "the scored model's; the scored one is %s order %u "
                          "max_length %u and the source is %s order %u "
-                         "max_length %u", __func__, m->alpha->name,
+                         "max_length %u", who, m->alpha->name,
                          (unsigned)m->order, (unsigned)m->max_len,
                          source->alpha->name, (unsigned)source->order,
                          (unsigned)source->max_len);
+    return BEAM_OK;
+}
+
+/* The walk. `whole` is `beam_model_cross_spectrum`: every one of `keep` bins
+ * is kept through the walk and the unspellable mass is carried beside them.
+ * Otherwise only the first `keep` bins are wanted: the histograms are that
+ * wide plus what the last step can bring back down, nothing is carried
+ * beside them, and `one_way` rounds each step down where it would split. */
+static BeamError cross_run(const BeamModel *m, const BeamModel *source,
+                           uint32_t length, double ds, uint32_t keep,
+                           bool whole, bool one_way, double *weights,
+                           double *out_unspellable);
+
+BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
+                                    uint32_t length, uint32_t bins,
+                                    double spacing, double *weights,
+                                    double *out_unspellable,
+                                    double *out_spacing) {
+    BeamError err = cross_check(m, source, weights, __func__);
+    if (err != BEAM_OK) return err;
     double ds = 0.0;
-    BeamError err = beam_spectrum_spacing(m, bins, spacing, &ds);
+    err = beam_spectrum_spacing(m, bins, spacing, &ds);
     if (err != BEAM_OK) return err;
     if (out_spacing) *out_spacing = ds;
     if (out_unspellable) *out_unspellable = 0.0;
     memset(weights, 0, (size_t)bins * sizeof(double));
     if (!beam_length_live(m, length)) return BEAM_EBADLEN(m, length);
     if (!beam_length_live(source, length)) return BEAM_EBADLEN(source, length);
+    return cross_run(m, source, length, ds, bins, true, false, weights,
+                     out_unspellable);
+}
 
+BeamError beam_model_cross_lower_tail(const BeamModel *m, const BeamModel *source,
+                                      uint32_t length, double spacing,
+                                      uint32_t keep, bool round_down,
+                                      double *weights) {
+    BeamError err = cross_check(m, source, weights, __func__);
+    if (err != BEAM_OK) return err;
+    if (keep == 0u)
+        return BEAM_ERANGE("%s: there must be at least one bin to keep",
+                           __func__);
+    if (!(spacing > 0.0) || !isfinite(spacing))
+        return BEAM_ERANGE("%s: the spacing must be a positive number of "
+                           "nats, got %g", __func__, spacing);
+    memset(weights, 0, (size_t)keep * sizeof(double));
+    if (!beam_length_live(m, length)) return BEAM_EBADLEN(m, length);
+    if (!beam_length_live(source, length)) return BEAM_EBADLEN(source, length);
+    return cross_run(m, source, length, spacing, keep, false, round_down,
+                     weights, NULL);
+}
+
+static BeamError cross_run(const BeamModel *m, const BeamModel *source,
+                           uint32_t length, double ds, uint32_t keep,
+                           bool whole, bool one_way, double *weights,
+                           double *out_unspellable) {
     const uint32_t A = m->n_alphabet, R = m->n_residues, S = m->n_states;
     const uint32_t SK = m->state_shift;
     /* The source's states: the low digits of the scored model's. */
     const uint32_t SB = source->n_states;
+    const double off_a = m->log_z[length] - m->log_pi[length];
+    const double off_b = source->log_z[length] - source->log_pi[length];
+
+    /* How wide a state's histogram is. All of the grid; or the bins wanted
+     * and, above them, as many as the last step can move mass DOWN by. */
+    uint32_t bins = keep;
+    if (!whole) {
+        double *tail = (double *)malloc((size_t)S * sizeof(double));
+        if (!tail) return BEAM_EALLOC("the cross-model tail weights");
+        beam_tail_weights(m, length, tail);
+        double down = 0.0;
+        for (uint32_t s = 0; s < S; ++s) {
+            if (tail[s] == -INFINITY) continue;
+            const double k = floor((-tail[s] + off_a) / ds);
+            if (k < down) down = k;
+        }
+        free(tail);
+        if (!(-down <= (double)(UINT32_MAX - keep)))
+            return BEAM_ERANGE("%s: at a spacing of %g nats the last step "
+                               "spans more bins than a grid can have",
+                               __func__, ds);
+        bins = keep + (uint32_t)(-down);
+    }
     const uint64_t need = 2ull * S * bins * sizeof(double)
                         + ((uint64_t)S + SB) * R * sizeof(double)
                         + (uint64_t)S * (3u * sizeof(double) + 2u * sizeof(CrossRange) + 1u)
@@ -125,7 +288,8 @@ BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
     double *tb = (double *)malloc((size_t)SB * sizeof(double));
     /* Mass that already met a transition the scored model cannot spell: its
      * surprisal is infinite whatever follows, so it is carried as one number
-     * per state beside the grid and never enters it. */
+     * per state beside the grid and never enters it. Only the whole grid
+     * reports it; below a cap it is one more thing above the cap. */
     double *ic = (double *)calloc(S, sizeof(double));
     double *in = (double *)calloc(S, sizeof(double));
     CrossRange *rc = (CrossRange *)malloc((size_t)S * sizeof(CrossRange));
@@ -145,6 +309,12 @@ BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
         rc[root].lo = 0; rc[root].hi = 1;
     }
 
+    /* A step that lowered the running value would bring back mass a capped
+     * walk has already dropped. No step does -- an edge's weight is a sum of
+     * log probabilities -- and a walk that met one says so. */
+    int fell = 0;
+    /* Rounded down, a target's edges are gathered and moved in one pass. */
+    const bool fuse = one_way && A <= CROSS_FUSE_MAX;
     for (uint32_t i = 0; i < length; ++i) {
         memset(avb, 0, SB);
         for (uint32_t s = 0; s < S; ++s) {
@@ -157,7 +327,8 @@ BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
          * one `rest` reads the same A source rows, and each target's row is
          * written by one thread only. */
 #ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 1) num_threads(beam_threads())
+        #pragma omp parallel for schedule(dynamic, 1) reduction(|:fell) \
+                num_threads(beam_threads())
 #endif
         for (int64_t rest64 = 0; rest64 < (int64_t)SK; ++rest64) {
             const uint32_t rest = (uint32_t)rest64;
@@ -168,6 +339,8 @@ BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
                 if (x >= R) continue;
                 double *dst = nxt + (size_t)t * bins;
                 double lost = 0.0;
+                CrossEdge edge[CROSS_FUSE_MAX];
+                uint32_t n_edge = 0;
                 for (uint32_t a = 0; a < A; ++a) {
                     const uint32_t s = a * SK + rest;
                     if (!av[s]) continue;
@@ -180,6 +353,7 @@ BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
                     const double *src = cur + (size_t)s * bins;
                     const double va = wa[(size_t)s * R + x];
                     if (va == -INFINITY) {
+                        if (!whole) continue;       /* above any cap */
                         double row = 0.0;
                         for (uint32_t d = sr.lo; d < sr.hi; ++d) row += src[d];
                         lost += row * fac;
@@ -187,15 +361,24 @@ BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
                     }
                     const double u = -va / ds;
                     const int64_t k = (int64_t)floor(u);
-                    int64_t lo = (int64_t)sr.lo + k, hi = (int64_t)sr.hi + k + 1;
+                    if (k < 0) fell |= 1;
+                    int64_t lo = (int64_t)sr.lo + k;
+                    int64_t hi = (int64_t)sr.hi + k + (one_way ? 0 : 1);
                     if (lo < 0) lo = 0;
                     if (hi > (int64_t)bins) hi = (int64_t)bins;
                     if (lo >= hi) continue;                 /* all off the grid */
-                    const double f = u - (double)k;
-                    cross_move(dst, src, k, f, 1.0 - f, fac, sr.lo, sr.hi, lo, hi);
+                    if (fuse) {
+                        edge[n_edge++] = (CrossEdge){ src, k, fac, lo, hi };
+                    } else if (one_way) {
+                        cross_shift(dst, src, k, fac, sr.lo, sr.hi, lo, hi);
+                    } else {
+                        const double f = u - (double)k;
+                        cross_move(dst, src, k, f, 1.0 - f, fac, sr.lo, sr.hi, lo, hi);
+                    }
                     if ((uint32_t)lo < rn[t].lo) rn[t].lo = (uint32_t)lo;
                     if ((uint32_t)hi > rn[t].hi) rn[t].hi = (uint32_t)hi;
                 }
+                if (n_edge) cross_gather(dst, edge, n_edge);
                 in[t] = lost;
             }
         }
@@ -215,8 +398,6 @@ BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
      * states in order, so a bin is summed in the order the spectrum sums it. */
     beam_tail_weights(m, length, ta);
     beam_tail_weights(source, length, tb);
-    const double off_a = m->log_z[length] - m->log_pi[length];
-    const double off_b = source->log_z[length] - source->log_pi[length];
     double lost = 0.0;
     for (uint32_t s = 0; s < S; ++s) {
         const CrossRange sr = rc[s];
@@ -234,16 +415,26 @@ BeamError beam_model_cross_spectrum(const BeamModel *m, const BeamModel *source,
         }
         const double u = (-ta[s] + off_a) / ds;
         const int64_t k = (int64_t)floor(u);
-        int64_t lo = (int64_t)sr.lo + k, hi = (int64_t)sr.hi + k + 1;
+        int64_t lo = (int64_t)sr.lo + k;
+        int64_t hi = (int64_t)sr.hi + k + (one_way ? 0 : 1);
         if (lo < 0) lo = 0;
-        if (hi > (int64_t)bins) hi = (int64_t)bins;
+        if (hi > (int64_t)keep) hi = (int64_t)keep;
         if (lo >= hi) continue;
-        const double f = u - (double)k;
-        cross_move(weights, src, k, f, 1.0 - f, fac, sr.lo, sr.hi, lo, hi);
+        if (one_way) {
+            cross_shift(weights, src, k, fac, sr.lo, sr.hi, lo, hi);
+        } else {
+            const double f = u - (double)k;
+            cross_move(weights, src, k, f, 1.0 - f, fac, sr.lo, sr.hi, lo, hi);
+        }
     }
     if (out_unspellable) *out_unspellable = lost;
 
     free(cur); free(nxt); free(wa); free(wb); free(ta); free(tb);
     free(ic); free(in); free(rc); free(rn); free(av); free(avb);
+    if (!whole && fell)
+        return BEAM_FAIL(BEAM_ERR_INTERNAL,
+                         "%s: a step lowered the running surprisal, which a "
+                         "capped walk cannot follow; please report this",
+                         __func__);
     return BEAM_OK;
 }

@@ -925,6 +925,34 @@ BeamError beam_model_cross_spectrum(const BeamModel *m,
                                     double *out_spacing);
 
 /**
+ * @brief The first `keep` bins of `beam_model_cross_spectrum`, for a caller
+ *        that reads the LOWER tail only.
+ *
+ * `weights[b]` for `b < keep` is the mass of bin `b` on a grid of `spacing`
+ * nats per bin: with `round_down` false, what `beam_model_cross_spectrum`
+ * returns in that bin at that spacing, to the bit. Everything above bin
+ * `keep - 1` -- higher surprisal, and what `m` cannot spell -- is left out,
+ * and the walk does not carry it, which is where the time goes: cost grows
+ * with `keep`, not with the grid the spacing was taken from.
+ *
+ * `round_down` rounds every step down where the default splits it, so a
+ * sequence's whole mass is in ONE bin `k` with `k <= x < k + length + 1`,
+ * `x` its surprisal in bins. The mass of bins `0..j` is then never below the
+ * true mass of the sequences at or below bin `j`, and the mass of bins
+ * `0..j - length - 1` never above it.
+ *
+ * The total the bins are a share of is `source`'s prior of the length,
+ * `exp` of its `log_length_prior`. The models must pair as for
+ * `beam_model_cross_spectrum`; `spacing` must be positive and finite and
+ * `keep` at least 1 (`BEAM_ERR_PARAM_OUT_OF_RANGE`).
+ */
+BeamError beam_model_cross_lower_tail(const BeamModel *m,
+                                      const BeamModel *source,
+                                      uint32_t length, double spacing,
+                                      uint32_t keep, bool round_down,
+                                      double *weights);
+
+/**
  * Both spectrum measures on ONE grid, split by the SAME fractions.
  *
  * `counting_weights` receives the measure that gives every producible

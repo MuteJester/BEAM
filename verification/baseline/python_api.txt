@@ -35,7 +35,7 @@ class BeamModel:
   def add_sequences(self, sequences: 'Iterable[str]', *, abundances: 'Iterable[float] | None' = None, finalize: 'bool' = True) -> 'None'
   property alphabet
   def calibrate(self, *, bins: 'int' = 512) -> 'Calibration'
-  def calibrate_against(self, source: 'BeamModel', *, bins: 'int | None' = None) -> 'Calibration'
+  def calibrate_against(self, source: 'BeamModel', *, bins: 'int | None' = None, max_surprisal: 'float | None' = None, bound: 'str | None' = None) -> 'Calibration'
   def cgf(self, t: 'float') -> 'float'
   def cgf_jet(self, t: 'float') -> 'dict[str, float]'
   def coarsened(self, order: 'int') -> 'BeamModel'
@@ -84,6 +84,7 @@ class BeamModel:
   def log_pseq_ratio_by_position(self, other: 'BeamModel', sequence) -> 'np.ndarray'
   def log_pseq_region(self, sequence: 'str', start: 'int', stop: 'int', *, given: 'tuple[int, int] | None' = None) -> 'float'
   def log_pseq_substitutions(self, sequence: 'str') -> 'np.ndarray'
+  def lower_tail_against(self, source: 'BeamModel', length: 'int', scores, *, bins: 'int | None' = None, max_surprisal: 'float | None' = None)
   property memory_bytes
   def merged(self, other: 'BeamModel') -> 'BeamModel'
   def metadata(self, *, lengths: 'bool' = True, support: 'bool' = False) -> 'dict[str, Any]'

@@ -372,3 +372,193 @@ class Calibration:
         return out
 
 
+
+
+class LowerTailCalibration(Calibration):
+    """The lower tail of a cross-model null, and only that.
+
+    Built by :meth:`BeamModel.calibrate_against` when it is given
+    ``max_surprisal=`` or ``bound=``, for a caller that asks one question of
+    the null: how often does a draw of the source score at least this well.
+    Holding nothing else is what makes it cheap.
+
+    It reads like a :class:`Calibration`, with ``tail="lower"`` the default
+    and the only tail there is::
+
+        null = model.calibrate_against(background, bins=4096,
+                                       max_surprisal=40.0, bound="upper")
+        null.pvalue(21, 12.7)           # P(U <= 12.7) is at most this
+
+    ``max_surprisal`` is the cap: the grid is kept up to it, and a read at
+    or below it is the uncapped call's at the same ``bins``. Above the cap
+    all that is known is that the tail is at least the tail at the cap and at
+    most 1, and a read says exactly that: ``bounds=True`` returns that pair,
+    a ``bound="upper"`` read returns 1, and a plain read, which would have to
+    name one number between them, returns ``nan``.
+
+    ``bound`` says how a step was rounded. ``None`` splits it between two
+    bins, as :meth:`BeamModel.calibrate` does, and the tail is read as it is
+    there. ``"upper"`` rounds every step down, so a sequence's whole mass
+    sits in one bin, at or below its own surprisal and fewer than ``length +
+    1`` bins under it: ``pvalue`` is then never below the true tail, and
+    ``bounds=True`` returns it as ``high`` with ``low`` taken ``length + 1``
+    bins earlier, half the width the split allows.
+
+    The upper tail, the quantiles and the robust score need the whole grid;
+    asking for them raises.
+    """
+
+    __slots__ = ("max_surprisal", "bound", "_sized_bins")
+
+    def __init__(self, *, surprisal, spacing, lower, prior, max_length,
+                 bins, max_surprisal=None, bound=None):
+        if bound not in (None, "upper"):
+            raise ValueError(f"bound must be None or 'upper', got {bound!r}")
+        self.surprisal = np.asarray(surprisal, dtype=np.float64)
+        self.spacing = float(spacing)
+        self.lower = {int(k): np.asarray(v, dtype=np.float64)
+                      for k, v in lower.items()}
+        self.prior = {int(k): float(v) for k, v in prior.items()}
+        self.max_length = int(max_length)
+        self.max_surprisal = (math.inf if max_surprisal is None
+                              else float(max_surprisal))
+        self.bound = bound
+        self._sized_bins = int(bins)
+        # No upper tail: see `_lower_only`.
+        self.survival = {}
+        self._pooled = None
+        self._stats = {}
+
+    def __repr__(self) -> str:
+        cap = ("" if math.isinf(self.max_surprisal)
+               else f", max_surprisal={self.max_surprisal:g}")
+        how = "" if self.bound is None else f", bound={self.bound!r}"
+        return (f"LowerTailCalibration(lengths={len(self.lower)}, "
+                f"bins={self.kept_bins} of {self.bins}{cap}{how})")
+
+    @staticmethod
+    def _lower_only(what: str):
+        return ValueError(
+            f"this calibration holds the lower tail only (it was built with "
+            f"max_surprisal= or bound=), and {what} needs the whole grid; "
+            f"build it with calibrate_against(source) alone for that")
+
+    @property
+    def lengths(self) -> tuple[int, ...]:
+        """Lengths this calibration covers."""
+        return tuple(sorted(self.lower))
+
+    @property
+    def bins(self) -> int:
+        """The ``bins`` the grid's spacing was taken from: what
+        :meth:`BeamModel.calibrate_against` was asked for, and what
+        :attr:`is_fine_grained` is judged by. :attr:`kept_bins` of them are
+        held."""
+        return self._sized_bins
+
+    @property
+    def kept_bins(self) -> int:
+        """How many bins are held: those up to the cap."""
+        return int(self.surprisal.size)
+
+    @property
+    def resolution_floor(self) -> float:
+        raise self._lower_only("the resolution floor of the upper tail")
+
+    @property
+    def pooled_survival(self) -> np.ndarray:
+        raise self._lower_only("the pooled survival function")
+
+    def quantile(self, length, probability):
+        raise self._lower_only("a quantile")
+
+    def median(self, length=None) -> float:
+        raise self._lower_only("the median")
+
+    def iqr(self, length=None) -> float:
+        raise self._lower_only("the interquartile range")
+
+    def pvalue(self, length: int, surprisal, *,
+               tail: str = "lower", bounds: bool = False):
+        """``P(U <= surprisal)`` for a sequence of this length.
+
+        At or below :attr:`max_surprisal` this is what the uncapped
+        calibration at the same ``bins`` returns. With ``bound="upper"`` it
+        is an upper bound on the true tail instead: the largest it could be,
+        which is the number to compare with a threshold when the claim is
+        that the tail is small.
+
+        ``bounds=True`` returns ``(low, high)`` with the true tail never
+        outside them.
+
+        Above the cap: ``(low at the cap, 1.0)`` with ``bounds=True``,
+        ``1.0`` with ``bound="upper"``, and ``nan`` otherwise. An infinite
+        surprisal returns 1, and a length the calibration does not cover
+        returns 1, or ``(0.0, 1.0)``, as in :meth:`Calibration.pvalue`.
+        """
+        _check_tail(tail)
+        if tail != "lower":
+            raise self._lower_only("the upper tail")
+        length = int(length)
+        u = np.atleast_1d(np.asarray(surprisal, dtype=np.float64))
+        cum = self.lower.get(length)
+        if cum is None:
+            low, high = np.zeros_like(u), np.ones_like(u)
+            point = high
+        else:
+            half = length + 1
+            top = float(cum[-1])
+            over = u > self.max_surprisal
+            # The bin holding the score; above the cap, the cap's, which is
+            # where the last thing known about the tail was read.
+            at = np.searchsorted(self.surprisal,
+                                 np.minimum(u, self.max_surprisal),
+                                 side="right") - 1
+            here = _take(cum, at, 0.0, top)
+            if self.bound == "upper":
+                low, high = _take(cum, at - half, 0.0, top), here
+                point = high = np.where(over, 1.0, high)
+            else:
+                low = _take(cum, at - half, 0.0, top)
+                high = np.where(over, 1.0, _take(cum, at + half, 0.0, top))
+                point = np.where(over, np.nan, here)
+            # Everything spellable scores below infinity.
+            inf = np.isposinf(u)
+            low, high = np.where(inf, 1.0, low), np.where(inf, 1.0, high)
+            point = np.where(inf, 1.0, point)
+            low, high = np.clip(low, 0.0, 1.0), np.clip(high, 0.0, 1.0)
+            point = np.clip(point, 0.0, 1.0)
+        scalar = _is_scalar_arg(surprisal)
+        if bounds:
+            return (float(low[0]), float(high[0])) if scalar else (low, high)
+        return float(point[0]) if scalar else point
+
+    def scale(self, length: int, surprisal, *, method: str = "pvalue",
+              tail: str = "lower", bounds: bool = False):
+        """``-log10`` of :meth:`pvalue`: higher means a score this good is
+        rarer.
+
+        With ``bound="upper"`` the score is a lower bound on the true one.
+        ``bounds=True`` returns ``(low, high)``, ``low`` from the largest
+        the tail could be and so the one to act on. ``nan`` above the cap
+        where :meth:`pvalue` is.
+        """
+        _check_tail(tail)
+        if tail != "lower":
+            raise self._lower_only("the upper tail")
+        if method != "pvalue":
+            if method != "robust":
+                raise ValueError(
+                    f"method must be 'pvalue' or 'robust', got {method!r}")
+            raise self._lower_only("the robust score")
+        scalar = _is_scalar_arg(surprisal)
+        with np.errstate(divide="ignore"):
+            if bounds:
+                p_low, p_high = self.pvalue(length, surprisal, bounds=True)
+                low = -np.log10(np.atleast_1d(p_high))
+                high = -np.log10(np.atleast_1d(p_low))
+                if scalar:
+                    return float(low[0]), float(high[0])
+                return low, high
+            out = -np.log10(np.atleast_1d(self.pvalue(length, surprisal)))
+        return float(out[0]) if scalar else out

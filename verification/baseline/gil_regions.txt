@@ -3,6 +3,7 @@ algorithm_bindings.c::py_top_k planned
 analytics_bindings.c::py_beta_contour_sums planned
 analytics_bindings.c::py_beta_contour_tail planned
 analytics_bindings.c::py_cohort_private_sums planned
+analytics_bindings.c::py_cross_lower_tail planned
 analytics_bindings.c::py_cross_spectrum planned
 analytics_bindings.c::py_entropy planned
 analytics_bindings.c::py_expected_counts planned

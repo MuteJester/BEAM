@@ -218,6 +218,38 @@ PyObject *py_cross_spectrum(PyObject *self, PyObject *args) {
     return Py_BuildValue("(Ndd)", raw, lost, ds);
 }
 
+/* (scored, source, length, spacing, keep, round_down) -> bytes of `keep`
+ * doubles: the first bins of the cross spectrum at that spacing. */
+PyObject *py_cross_lower_tail(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *src_cap; unsigned int length, keep; double spacing;
+    int round_down;
+    if (!PyArg_ParseTuple(args, "OOIdIp", &cap, &src_cap, &length, &spacing,
+                          &keep, &round_down))
+        return NULL;
+    BeamModel *m = edge_from_capsule(cap);
+    if (!m) return NULL;
+    BeamModel *src = edge_from_capsule(src_cap);
+    if (!src) return NULL;
+    if (keep < 1) {
+        PyErr_SetString(PyExc_ValueError, "there must be at least one bin to keep");
+        return NULL;
+    }
+    double *w = (double *)beam_py_alloc((uint64_t)keep * sizeof(double),
+                                       "the lower-tail histogram", keep, "bins");
+    if (!w) return NULL;
+    BeamError err;
+    BEAM_PY_PLANNED_BEGIN
+    err = beam_model_cross_lower_tail(m, src, length, spacing, keep,
+                                      round_down != 0, w);
+    BEAM_PY_PLANNED_END
+    if (err != BEAM_OK) { PyMem_Free(w); return set_beam_error(err); }
+    PyObject *raw = PyBytes_FromStringAndSize((const char *)w,
+                                              (Py_ssize_t)keep * (Py_ssize_t)sizeof(double));
+    PyMem_Free(w);
+    return raw;
+}
+
 PyObject *py_log_mellin(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap; double q;

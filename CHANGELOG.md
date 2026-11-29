@@ -44,6 +44,12 @@ exceptions are listed under Changed.
   `Calibration` reports its grid through `bins`, `spacing`,
   `bins_per_residue`, `is_fine_grained` (at least 16 bins per residue of
   `max_length`) and `resolution(length)`.
+- Reading only the lower tail of a cross-model null: `max_surprisal=` on
+  `calibrate_against` keeps the grid up to a cap, with every read at or
+  below it equal to the full calibration's, and `bound="upper"` rounds each
+  step down so the tail it returns is an upper bound on the true one.
+  `lower_tail_against(source, length, scores)` is both in one call. Cost
+  grows with the cap instead of with the whole grid.
 - `log_evidence()`: the log evidence the prior strengths are fitted to, at
   the model's own strengths or at given ones.
 - Nucleotide models of up to 512 bases, which covers the ~400-base reads
