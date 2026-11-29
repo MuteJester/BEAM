@@ -832,12 +832,15 @@ class BeamModel:
         it each one rebuilds that structure, which is most of their cost. But
         it is real memory, it appears only once an analytic has run, and it is
         bounded by a quarter of the memory budget -- one gigabyte at the
-        default. Measured: 15.1 MB on a per-repertoire model whose tables are
-        13.8 MB, and 382.1 MB on a foundation whose tables are 806.7 MB.
+        default. Its size follows the alphabet, the order and ``max_length``,
+        not what was observed: 41.5 MB for an amino-acid model at order 4
+        once an analytic has swept every length, on a per-repertoire model
+        whose tables are 13.2 MB and on the foundation alike.
 
-        Also counts an index of where each table row is stored, which the
-        analytics that sweep every length build once and share: 37 MB on a
-        nucleotide model at order 6 and ``max_length=100``.
+        Nearly all of that is an index of where each table row is stored,
+        which the analytics that sweep every length build once and share:
+        40 MB there, 21 MB on a nucleotide model at order 6 and
+        ``max_length=60``. The trellis structure itself is 1.4 MB and 0.2 MB.
 
         And the per-length moments of the tilts asked about most recently,
         a few kilobytes each, which the surprisal summaries start from: once

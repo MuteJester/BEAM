@@ -10,7 +10,8 @@
  *
  * NOT counted by `beam_model_memory_bytes`, which reports the model's tables.
  * `beam_model_live_cache_bytes` reports this, and on a per-repertoire model
- * it is the larger of the two: 15.1 MB of cache against a 13.8 MB model.
+ * it is the larger of the two: 41.5 MB of cache against a 13.2 MB model,
+ * nearly all of it the rows' homes.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -32,9 +33,13 @@
  * over one sweep rather than eight.
  *
  * WHAT IT COSTS. Index lists, edge masks and a one-bit-per-state liveness
- * map, summed over every live length: 7.9 MB for a fifteen-thousand-sequence
- * donor, 388 MB for the foundation, 422 MB for a 45%-live open-world model.
- * The bound below refuses anything past a quarter of the process budget and
+ * map. A model with no dead edge -- every model the library builds -- keeps
+ * them for its longest length only, and a shorter length reads the same
+ * arrays as far as its own last layer (dp/liveness.c): 1.4 MB for an
+ * amino-acid model at order 4, 0.2 MB for a nucleotide one at order 6,
+ * whatever was observed. It kept a copy per length before, 33 MB and 10 MB
+ * on those two. A model with a dead edge still keeps one per length. The
+ * bound below refuses anything past a quarter of the process budget and
  * falls back to building per call, so a model whose live structure does not
  * fit stays correct and merely stops being fast.
  *
@@ -84,6 +89,14 @@ typedef struct {
 struct BeamLiveCache {
     BeamLive **slot;     /* [n_slots], NULL until a length is first asked for */
     uint32_t   n_slots;
+    /* The frontier of the longest length, when every length's is a prefix
+     * of it (dp/liveness.c), or NULL. The slots that borrow hold its arrays
+     * and own none of them. Counted in `bytes`, once. */
+    BeamLive  *longest;
+    /* What it was found to need when it was last declined, or 0: a model
+     * whose longest frontier does not fit is not made to build it again on
+     * every read to learn the same thing. */
+    uint64_t   longest_needs;
     uint64_t   bytes;    /* what the published entries hold, for the bound    */
     /* The rows' homes (dp/row_home.c), or NULL. Held on the same terms as a
      * live set: immutable once published, counted in `bytes`. */
@@ -130,6 +143,10 @@ void beam_live_cache_drop(BeamModel *m) {
         beam_live_free(c->slot[i]);
         free(c->slot[i]);
     }
+    if (c->longest) {
+        beam_live_free(c->longest);
+        free(c->longest);
+    }
     for (uint32_t d = 0; d < BEAM_DIRS; ++d) free(c->home[d]);
     for (uint32_t k = 0; k < BEAM_JET_MEMO_ENTRIES; ++k) {
         free(c->jet[k].jets); free(c->jet[k].lz); free(c->jet[k].have);
@@ -150,9 +167,9 @@ uint64_t beam_live_cache_bytes(const BeamModel *m) {
  * A quarter of the process memory budget. The budget's other job is capping
  * how many per-length dynamic programs run at once, and the cache is a
  * PERSISTENT claim against the same pool, so it takes a minority share rather
- * than the whole of it. At the 4 GB default that is 1 GB, which holds the
- * foundation's 388 MB and the open-world model's 422 MB with room to spare;
- * lowering the budget lowers this with it.
+ * than the whole of it. At the 4 GB default that is 1 GB, where an
+ * amino-acid model at order 4 holds 41.5 MB; lowering the budget lowers
+ * this with it.
  */
 static uint64_t live_cache_cap(void) {
     return beam_model_memory_budget() / 4u;
@@ -201,6 +218,60 @@ const BeamLive *beam_live_cache_publish(const BeamModel *m, uint32_t len,
     }
     if (moved) { *took_ownership = true; return moved; }
     return hit;                       /* NULL means: keep and free your own */
+}
+
+/* Whether `bytes` more fit under the bound. Call with the lock held. */
+static bool live_cache_has_room(const BeamLiveCache *c, uint64_t bytes) {
+    const uint64_t used = c ? c->bytes : 0u;
+    return bytes <= live_cache_cap() && used <= live_cache_cap() - bytes;
+}
+
+const BeamLive *beam_live_cache_longest(const BeamModel *m, bool *worth_building) {
+    const BeamLive *hit = NULL;
+    *worth_building = false;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        const BeamLiveCache *c = m->live_cache;
+        if (c && c->longest) hit = c->longest;
+        else *worth_building = !c || c->longest_needs == 0u
+                            || live_cache_has_room(c, c->longest_needs);
+    }
+    return hit;
+}
+
+const BeamLive *beam_live_cache_longest_publish(const BeamModel *m,
+                                                const BeamLive *built,
+                                                uint64_t bytes,
+                                                bool *took_ownership) {
+    BeamModel *mm = (BeamModel *)m;
+    const BeamLive *held = NULL;
+    *took_ownership = false;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        BeamLiveCache *c = live_cache_ensure(mm);
+        if (c) {
+            if (!c->longest) {
+                if (live_cache_has_room(c, bytes)) {
+                    BeamLive *e = (BeamLive *)malloc(sizeof(BeamLive));
+                    if (e) {
+                        *e = *built;
+                        c->longest = e;
+                        c->bytes += bytes;
+                        c->longest_needs = 0u;
+                        *took_ownership = true;
+                    }
+                } else {
+                    c->longest_needs = bytes;
+                }
+            }
+            held = c->longest;         /* ours, another thread's, or none */
+        }
+    }
+    return held;
 }
 
 bool beam_live_cache_homes(const BeamModel *m, uint64_t bytes,

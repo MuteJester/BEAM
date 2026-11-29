@@ -3032,12 +3032,16 @@ static void test_live_cache_respects_the_memory_bound(void) {
      * too small for an entry declines it without changing any answer.
      *
      * The cache cap is a quarter of the budget, and the budget also REFUSES a
-     * sweep too large to fit. Under the prior every state is live, so an
-     * entry here grows with the length, from 2.5 kB at length 1 to 0.24 MB at
-     * length 6, while a path-counting sweep needs 0.26 MB and a topology
-     * sweep 37 kB at every length (measured on this model). At a 1 MB budget
-     * the 250 kB cap holds the four shortest lengths and has to decline the
-     * other two, and both sweeps still fit.
+     * sweep too large to fit.
+     *
+     * Under the prior every state is live, and the cache would rather hold
+     * the longest length's frontier, 72 kB here, and let every length read
+     * a prefix of it. To decline anything the cap has to be below that, so
+     * the budget below 288 kB, while a path-counting sweep needs 0.26 MB of
+     * it at every length and a topology sweep 37 kB (measured on this
+     * model). At 275 kB the cap is 69 kB: the longest does not fit, each
+     * length is built for itself as before, the three shortest are kept,
+     * the others declined, and both sweeps still run.
      */
     int ok_count = 1, ok_topo = 1, ok_ret = 1;
 
@@ -3055,7 +3059,7 @@ static void test_live_cache_respects_the_memory_bound(void) {
 
     /* The decline, at a budget whose cap is below the larger entries but
      * above both sweeps. */
-    beam_model_set_memory_budget(1000000u);
+    beam_model_set_memory_budget(275000u);
     beam_live_cache_drop(m);
     int ok_uncached = 1, ok_capped = 1;
     for (uint32_t L = 1; L <= W; ++L) {
@@ -3090,6 +3094,8 @@ static void test_live_cache_respects_the_memory_bound(void) {
     ASSERT_MSG(ok_capped, "the cache must stay within its cap");
     ASSERT_MSG(kept < W,
                "the starved cap must have declined at least one length");
+    ASSERT_MSG(kept > 0u,
+               "the starved cap was meant to keep the short lengths");
     ASSERT_MSG(beam_model_memory_budget() == saved, "budget restored");
     beam_model_destroy(m);
     PASS();
