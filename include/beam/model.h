@@ -820,6 +820,31 @@ BeamError beam_model_spectrum(const BeamModel *m,
 double beam_model_accumulator_max(const BeamModel *m);
 
 /**
+ * @brief One model's surprisal spectrum under ANOTHER model's draws.
+ *
+ * `weights[b]` is the probability, under `source`, of the sequences of
+ * `length` whose surprisal `-ln P` under `m` falls in bin `b`: the joint
+ * probability with the length, so the bins and `out_unspellable` together
+ * total `source`'s prior of that length. `out_unspellable` receives the
+ * probability of the sequences `source` generates and `m` cannot spell,
+ * whose surprisal is infinite and which no bin holds.
+ *
+ * The grid, the splitting and the order of every sum are
+ * `beam_model_spectrum`'s, so with `source == m` (or a copy of it) the
+ * weights are that function's generated measure to the bit.
+ *
+ * The two models must have the same alphabet, order and max_length
+ * (`BEAM_ERR_VARIANT_MISMATCH` otherwise), and both must generate `length`.
+ * One histogram is kept per state, charged to the memory budget.
+ */
+BeamError beam_model_cross_spectrum(const BeamModel *m,
+                                    const BeamModel *source,
+                                    uint32_t length, uint32_t bins,
+                                    double spacing, double *weights,
+                                    double *out_unspellable,
+                                    double *out_spacing);
+
+/**
  * Both spectrum measures on ONE grid, split by the SAME fractions.
  *
  * `counting_weights` receives the measure that gives every producible

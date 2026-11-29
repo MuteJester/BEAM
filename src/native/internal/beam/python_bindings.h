@@ -129,6 +129,7 @@ PyObject *py_set_threads(PyObject *self, PyObject *arg);
 PyObject *py_spectra_by_length(PyObject *self, PyObject *args);
 PyObject *py_spectrum(PyObject *self, PyObject *args);
 PyObject *py_spectrum_pair(PyObject *self, PyObject *args);
+PyObject *py_cross_spectrum(PyObject *self, PyObject *args);
 PyObject *py_subtract(PyObject *self, PyObject *args);
 PyObject *py_surprisal_by_depth(PyObject *self, PyObject *args);
 PyObject *py_surprisal_cumulants(PyObject *self, PyObject *args);

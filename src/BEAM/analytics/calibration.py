@@ -13,6 +13,11 @@ from ..math.saddlepoint import _normal_pdf, _normal_cdf
 from .._simulation_result import SimulationResult
 
 
+def _check_tail(tail) -> None:
+    if tail not in ("upper", "lower"):
+        raise ValueError(f"tail must be 'upper' or 'lower', got {tail!r}")
+
+
 class Calibration:
     """An exact length-conditioned null for the surprisal.
 
@@ -20,12 +25,21 @@ class Calibration:
     produce, the survival function of ``-ln P`` among sequences of exactly that
     length. Reconstructed by dynamic programming rather than simulated, so
     there is no sampling noise, no minimum-count rule, and nothing to tune.
+
+    ``survival[L][b]`` is ``P(U >= surprisal[b])`` and ``lower[L][b]`` is
+    ``P(U < surprisal[b + 1])``, the mass of bins ``0..b``. Each is summed
+    from its own end of the grid, so a very small tail on either side is a
+    sum of small numbers and not one minus a number near 1.
+
+    From :meth:`BeamModel.calibrate_against` the sequences are drawn from
+    another model and scored by this one.
     """
 
-    __slots__ = ("surprisal", "spacing", "survival", "prior", "_pooled",
-                 "_stats")
+    __slots__ = ("surprisal", "spacing", "survival", "lower", "prior",
+                 "_pooled", "_stats")
 
-    def __init__(self, *, surprisal, spacing, survival, prior=None):
+    def __init__(self, *, surprisal, spacing, survival, prior=None,
+                 lower=None):
         self.surprisal = np.asarray(surprisal, dtype=np.float64)
         self.spacing = float(spacing)
         self.survival = {int(k): np.asarray(v, dtype=np.float64)
@@ -35,6 +49,12 @@ class Calibration:
         self.prior = ({int(k): float(v) for k, v in prior.items()}
                       if prior is not None
                       else dict.fromkeys(self.survival, 1.0))
+        # The lower tail, where the caller did not sum it: from the survival
+        # function, which is all there is to take it from.
+        self.lower = ({int(k): np.asarray(v, dtype=np.float64)
+                       for k, v in lower.items()} if lower is not None
+                      else {k: 1.0 - np.append(v[1:], 0.0)
+                            for k, v in self.survival.items()})
         self._pooled: np.ndarray | None = None
         self._stats: dict[int | None, tuple[float, float]] = {}
 
@@ -120,7 +140,8 @@ class Calibration:
         """Interquartile range of the surprisal at this length."""
         return self._median_iqr(length)[1]
 
-    def scale(self, length: int, surprisal, *, method: str = "pvalue"):
+    def scale(self, length: int, surprisal, *, method: str = "pvalue",
+              tail: str = "upper"):
         """The SCALE anomaly score: higher means more surprising.
 
         ``method="pvalue"`` (the default) returns ``-log10 P(U >= surprisal)``
@@ -141,7 +162,23 @@ class Calibration:
         which is the one job this normalisation exists to do.
 
         An uncovered length falls back to the pooled mixture.
+
+        ``tail="lower"`` returns ``-log10 P(U <= surprisal)`` instead: higher
+        means a score this GOOD is rarer. It is the reading for a null made
+        with :meth:`BeamModel.calibrate_against`. A score below every sequence
+        the null can produce has probability exactly zero and scores ``inf``.
         """
+        _check_tail(tail)
+        if tail == "lower":
+            if method != "pvalue":
+                raise ValueError(
+                    "tail='lower' is a tail probability; method='robust' has "
+                    "no tail to choose")
+            p = np.atleast_1d(np.asarray(
+                self.pvalue(length, surprisal, tail="lower"), dtype=np.float64))
+            with np.errstate(divide="ignore"):
+                out = -np.log10(p)
+            return float(out[0]) if _is_scalar_arg(surprisal) else out
         if method == "robust":
             m, sd = self._median_iqr(length)
             u = np.atleast_1d(np.asarray(surprisal, dtype=np.float64))
@@ -163,16 +200,31 @@ class Calibration:
         out = np.where(np.isposinf(u), np.inf, out)
         return float(out[0]) if _is_scalar_arg(surprisal) else out
 
-    def pvalue(self, length: int, surprisal) -> float | np.ndarray:
-        """``P(U >= surprisal)`` for a sequence of this length.
+    def pvalue(self, length: int, surprisal, *,
+               tail: str = "upper") -> float | np.ndarray:
+        """``P(U >= surprisal)`` for a sequence of this length, or with
+        ``tail="lower"`` ``P(U <= surprisal)``.
 
         Returns 1.0 for a length the calibration does not cover, which is the
         conservative answer: an uncovered length is not evidence of anomaly.
+
+        Both are read at the grid's resolution. The upper tail is the mass
+        of the bins that start at or above ``surprisal``; the lower tail is
+        the mass of the bins up to and including the one holding it.
         """
+        _check_tail(tail)
         sf = self.survival.get(int(length))
         u = np.atleast_1d(np.asarray(surprisal, dtype=np.float64))
         if sf is None:
             out = np.ones_like(u)
+        elif tail == "lower":
+            low = self.lower[int(length)]
+            idx = np.searchsorted(self.surprisal, u, side="right") - 1
+            out = np.where(idx < 0, 0.0,
+                           np.clip(low[np.clip(idx, 0, len(low) - 1)], 0.0, 1.0))
+            # A sequence the scoring model cannot spell is no better than
+            # anything: everything scores at least as well.
+            out = np.where(np.isposinf(u), 1.0, out)
         else:
             idx = np.clip(np.searchsorted(self.surprisal, u, side="left"),
                           0, len(sf) - 1)
