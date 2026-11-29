@@ -812,3 +812,228 @@ BeamError beam_compute_log_z_many(BeamModel *m, const uint32_t *lens,
     free(h.fwd); free(h.bwd); free(h.bwd_depth);
     return err;
 }
+
+
+/* ── Every length of a model ─────────────────────────────────── */
+
+/**
+ * `ln Z(L)` for each length in `work`, which runs longest first, into
+ * `log_z[L]`. `m` is written: the rows' homes and linear weights are
+ * installed on it for the sweeps and dropped again, so a reader passes a
+ * view of its own (a shallow copy), never a model others can see. `who`
+ * names the caller in a failure.
+ *
+ * This was the tail of `beam_model_finalize`, moved here unchanged so that
+ * a caller wanting the partition functions of the same tables under other
+ * weights takes the same three routes to the same numbers.
+ */
+BeamError beam_partition_functions(BeamModel *m, const uint32_t *work,
+                                   uint32_t nw, double *log_z,
+                                   const char *who) {
+    /*
+     * Lengths that run at once divide the budget, like every other
+     * by-length driver in the library. This one did not, and ran at
+     * `beam_threads()` regardless: sixteen concurrent sweeps of 31 MB
+     * apiece is 294 MB of scratch that the budget never saw and that
+     * finalize did not need -- measured, eight threads finalize the
+     * foundation in 5.26 s against 5.34 s at sixteen.
+     *
+     * Refused HERE rather than inside the loop, for the reason the budget
+     * header gives: `beam_set_error` is thread-local, so the refusal a
+     * worker raises reaches this function as a bare code with its message
+     * -- the one naming the figure and the way out -- already lost.
+     */
+    const uint64_t per_len = beam_logz_sweep_bytes(m->n_states,
+                                                   m->n_residues,
+                                                   m->state_shift);
+    uint32_t conc = beam_budget_concurrency(per_len, nw ? nw : 1u);
+    if (nw && conc == 0u)
+        return beam_budget_refuse("the partition-function trellis", work[0],
+                                  per_len);
+
+    /*
+     * Every one of these sweeps reads the same rows: a row depends on
+     * its depth and context, not on the length being summed. So two
+     * things are worked out once, before any of them starts, and held
+     * for the loop (row_home.c):
+     *
+     *   - where each row lives. On a small corpus nearly all are
+     *     unobserved, and each read walked the hierarchy to its
+     *     ancestor again -- 80% of a finalize on a one-sequence
+     *     nucleotide model, four billion walks to nine million answers;
+     *   - each stored row as linear weights, so that a sweep multiplies
+     *     two of them per edge where it called `exp` on their sum.
+     *
+     * Both are scratch and come out of the budget before the sweeps
+     * divide the rest. Whatever does not fit beside at least one sweep
+     * is skipped rather than refused: without the homes a read walks to
+     * the same row, and without the linear copy a sweep exponentiates
+     * the cells it reads, to the same weights.
+     */
+    uint64_t held = 0u;
+    if (nw) {
+        held = beam_row_scratch_install(m, per_len);
+        const uint64_t room = beam_model_memory_budget() - held;
+        if (per_len && room / per_len < conc)
+            conc = (uint32_t)(room / per_len);
+    }
+
+    /*
+     * With the linear copy in place the lengths run independently: a
+     * sweep reads the rows its reached states need and multiplies, and
+     * there is nothing left for lengths to share. Measured on one
+     * thread and sixteen, against the sweep that called `exp` per edge:
+     *
+     *     nt order 6, one sequence     5.07 -> 1.70 s    1.31 -> 0.29 s
+     *     aa order 4, 5,000 sequences  17.2 -> 4.79 s    4.38 -> 2.16 s
+     *
+     * WITHOUT it -- a model whose stored rows do not fit the budget as
+     * doubles -- a sweep has to exponentiate what it reads, two cells
+     * per edge. Then the lengths are advanced together instead
+     * (`beam_compute_log_z_many`), sixteen at a time or one per thread
+     * where the team is wider, so that each layer's cells are
+     * exponentiated once for the group: 16.4 -> 7.40 s and 3.29 ->
+     * 2.72 s on that amino-acid model with the copy withheld. The group
+     * holds a block of weights per length, out of the budget like
+     * everything else here; where not even that fits, the lengths run
+     * independently and exponentiate as they go.
+     *
+     * Three routes, one arithmetic (`beam_lin_cell`): the partition
+     * functions do not depend on which was taken.
+     */
+    uint32_t group = 0u;
+    if (m->cfg.sparse && nw >= 2u && !m->row_lin_store[BEAM_FWD]) {
+        const uint64_t budget = beam_model_memory_budget();
+        uint32_t want = conc > 16u ? conc : 16u;
+        if (want > nw) want = nw;
+        const uint32_t least = conc > 2u ? conc : 2u;
+        for (uint32_t g = want; g >= least; --g) {
+            const uint64_t need = beam_logz_many_bytes(
+                m->n_states, m->n_residues, m->state_shift, g, g,
+                conc < g ? conc : g);
+            if (held < budget && need <= budget - held) { group = g; break; }
+        }
+    }
+
+    BeamWorst failed = BEAM_OK;
+    if (group) {
+        /* `work` is descending, so a group is a run of it spanning fewer
+         * than `group` values: the span a ring of `group` depths shares
+         * completely. */
+        double *z = (double *)malloc((size_t)group * sizeof(double));
+        if (!z) failed = BEAM_EALLOC("the per-group partition "
+                                     "functions");
+        for (uint32_t a = 0; a < nw && failed == BEAM_OK; ) {
+            uint32_t b = a + 1u;
+            while (b < nw && work[a] - work[b] < group) ++b;
+            const BeamError e = beam_compute_log_z_many(
+                m, work + a, b - a, group, conc, z);
+            if (e != BEAM_OK) { failed = e; break; }
+            for (uint32_t k = a; k < b; ++k) log_z[work[k]] = z[k - a];
+            a = b;
+        }
+        free(z);
+    } else {
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic, 1) \
+                reduction(max:failed) num_threads(conc ? (int)conc : 1)
+#endif
+        for (int64_t k = 0; k < (int64_t)nw; ++k) {
+            double z = 0.0;
+            const BeamError e = beam_compute_log_z(m, work[k], &z, NULL);
+            if (e != BEAM_OK) failed = beam_worst_of(failed, e);
+            else log_z[work[k]] = z;
+        }
+    }
+    beam_row_scratch_drop(m);
+    if (failed != BEAM_OK)
+        return BEAM_FAIL(beam_worst_error(failed),
+                        "%s: a partition function could not be computed", who);
+    return BEAM_OK;
+}
+
+/**
+ * The same for several models over the same lengths -- the same tables
+ * under different weights, which is what the orders of one Mellin call are
+ * -- into `log_z[j][L]` for model `j`.
+ *
+ * One model at a time, each waits for its longest length: a sweep is one
+ * thread's, so a team wider than the lengths has nothing to do, and ten
+ * orders cost ten times one. Here a few models are equipped together and
+ * every one of their (model, length) sweeps goes into ONE loop, longest
+ * lengths first.
+ *
+ * A FEW, and not as many as the budget holds (`BEAM_LOGZ_TOGETHER`). Each
+ * model's sweeps read that model's linear rows, and thirty-one copies in
+ * flight is thirty-one times the rows for the caches to hold. Measured on a
+ * 293,000-sequence repertoire whose rows are 107 MB, thirty-one orders on
+ * eight threads and on twenty-four: one at a time 11.2 s and 6.7 s, two at
+ * a time 10.7 s and 4.7 s, four 10.7 s and 4.7 s, all thirty-one 24.2 s and
+ * 23.2 s.
+ *
+ * A sweep is `beam_compute_log_z` on a model carrying its linear rows, as it
+ * is in `beam_partition_functions`, so each number is the one that function
+ * returns for that model alone. A model whose rows do not fit beside the
+ * others' is handed to that function by itself, which has two more routes
+ * to the same number.
+ */
+#define BEAM_LOGZ_TOGETHER 4u
+
+BeamError beam_partition_functions_together(BeamModel *const *ms, uint32_t n,
+                                            const uint32_t *work, uint32_t nw,
+                                            double *const *log_z,
+                                            const char *who) {
+    uint32_t done = 0;
+    while (done < n) {
+        const BeamModel *first = ms[done];
+        const uint64_t per_len = beam_logz_sweep_bytes(first->n_states,
+                                                       first->n_residues,
+                                                       first->state_shift);
+        /* How many of the models left can be equipped at once, beside a
+         * sweep. One alone is `beam_partition_functions`'s to equip. */
+        uint32_t k = 0;
+        uint64_t held = 0u;
+        while (nw && n - done > 1u && done + k < n && k < BEAM_LOGZ_TOGETHER) {
+            BeamModel *m = ms[done + k];
+            const uint64_t got = beam_row_scratch_install(m, per_len + held);
+            if (!m->row_lin_store[BEAM_FWD]) {
+                beam_row_scratch_drop(m);
+                break;
+            }
+            held += got;
+            ++k;
+        }
+        if (k == 0u) {
+            const BeamError e = beam_partition_functions(ms[done], work, nw,
+                                                         log_z[done], who);
+            if (e != BEAM_OK) return e;
+            ++done;
+            continue;
+        }
+
+        uint32_t conc = beam_budget_concurrency(per_len, k * nw);
+        const uint64_t room = beam_model_memory_budget() - held;
+        if (per_len && room / per_len < conc) conc = (uint32_t)(room / per_len);
+        BeamWorst failed = BEAM_OK;
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic, 1) \
+                reduction(max:failed) num_threads(conc ? (int)conc : 1)
+#endif
+        for (int64_t i = 0; i < (int64_t)k * nw; ++i) {
+            /* Every model's longest length before anyone's next. */
+            const uint32_t len = work[(uint32_t)i / k];
+            const uint32_t j = done + (uint32_t)i % k;
+            double z = 0.0;
+            const BeamError e = beam_compute_log_z(ms[j], len, &z, NULL);
+            if (e != BEAM_OK) failed = beam_worst_of(failed, e);
+            else log_z[j][len] = z;
+        }
+        for (uint32_t j = 0; j < k; ++j) beam_row_scratch_drop(ms[done + j]);
+        if (failed != BEAM_OK)
+            return BEAM_FAIL(beam_worst_error(failed),
+                            "%s: a partition function could not be computed",
+                            who);
+        done += k;
+    }
+    return BEAM_OK;
+}

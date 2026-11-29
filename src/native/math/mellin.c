@@ -52,6 +52,152 @@ BeamLinePlan beam_real_plan(uint32_t S, uint32_t R, uint32_t A, uint32_t N,
     return p;
 }
 
+/* Whether a positive order takes the partition-function route. Test hook. */
+static bool tilted_partition_route = true;
+
+void beam_tilted_take_partition_route(bool take) {
+    tilted_partition_route = take;
+}
+
+bool beam_tilted_takes_partition_route(void) { return tilted_partition_route; }
+
+/*
+ * A REAL ORDER'S SUM IS A PARTITION FUNCTION.
+ *
+ * `sum_s w(s)^q` over the sequences of one length, where `w(s)` is the
+ * product of the edge weights along `s`, and an edge weighs
+ * `exp(weight_forward * log F + weight_backward * log B)`. Raising it to `q`
+ * multiplies the two weights by `q` and changes nothing else: the sum is
+ * `Z` of the same tables under `q * weight_forward` and
+ * `q * weight_backward`.
+ *
+ * The sweep that used to compute it (`jet_sweep_real`) forms each edge's
+ * factor as `exp(q * w - max)`, once per edge per layer per length.
+ * `beam_model_finalize` stopped computing `Z` that way: it exponentiates
+ * each stored row once and a sweep multiplies two of them per edge
+ * (dp/partition.c, dp/row_home.c). On a 23,000-sequence amino-acid model at
+ * order 4, every length on one thread: 1.5 s that way against 12.9 s for a
+ * Hill number and 52.7 s for a transform.
+ *
+ * So an order is handed to the same driver, through a copy of the
+ * model that differs in its two weights. A copy, because the driver
+ * installs the rows' linear weights on what it is given and a reader may
+ * not write to the model; shallow, because the tables are the same. The
+ * rows' homes do not depend on the weights and are borrowed from the cache
+ * where it holds them.
+ *
+ * NOT THE OLD BITS. A product of two exponentials is not the exponential of
+ * a sum: both round, in different places. The two routes agree to about
+ * 1e-15 relative in `ln Z_q` (tests/native/test_tilted_logz.c).
+ *
+ * NOT LARGE ORDERS, AND NOT NEGATIVE ONES (`tilt_fits_linear`). The linear
+ * sweep multiplies factors as they are, where `jet_sweep_real` divides each
+ * layer's by the largest before it exponentiates. So the linear sweep is
+ * exact to rounding only while no factor is small enough to cost a term
+ * that matters, and it is wrong, not slow, past that: with every weight a
+ * thousand times its size it reports `-inf` for lengths that have paths, or
+ * a `ln Z` several per cent off (measured against an enumeration; the
+ * driver's `LOGZ_LINEAR_FLOOR` catches a layer that underflows whole, not
+ * one that underflows in part).
+ *
+ * The measure is the SPAN of an order (`beam_tilt_span`): the most nats an
+ * edge's tilted weight can lie below zero, `q (w_f + w_b) |least cell|`. An
+ * order is taken this way while its span is at most 230, so that no edge
+ * factor is under 1e-100 and a term has to be 1e-208 of its layer's largest
+ * to fall under a double. What a state can still gain on the others in the
+ * layers it has left is bounded, because a row sums to one and so has a
+ * cell of at least 1 / R: nowhere near 1e192. At the default weights and a
+ * least cell of -23 that is every order up to 10.
+ *
+ * A larger order keeps `jet_sweep_real`, and so does a negative one, which
+ * makes the largest factors of the smallest cells. Order zero is taken:
+ * every factor is exactly one there, in either sweep.
+ */
+double beam_tilt_span(const BeamModel *m, double q) {
+    if (!(q >= 0.0) || !isfinite(q)) return INFINITY;
+    const double wf = m->cfg.weight_forward, wb = m->cfg.weight_backward;
+    if (!(wf >= 0.0 && wb >= 0.0)) return INFINITY;
+    double least;
+    if (!beam_live_cache_least_cell(m, &least)) {
+        least = beam_rows_least_cell(m);
+        beam_live_cache_least_cell_publish(m, least);
+    }
+    /* A dead cell, a cell above zero or a NaN: no span to speak of. */
+    if (!(least <= 0.0) || least == -INFINITY) return INFINITY;
+    return q * (wf + wb) * -least;
+}
+
+/*
+ * AND NOT ON A LARGE MODEL. The linear rows are a copy per order, and a
+ * sweep reads them wherever its states' rows happen to lie. While they are
+ * small that costs nothing; on the foundation model they are 867 MB, and
+ * though one order is still summed five times faster this way, thirty-one
+ * in one call are not: `jet_sweep_real` carries eight orders through one
+ * traversal, and took 6.1 s for them on twenty-four threads against 9.0 s
+ * at best. An order's bits may not depend on its company, so the choice is
+ * the model's, for every order.
+ *
+ * Nor may they depend on whether the tables are sparse or dense, so the
+ * measure is not what is stored but what was observed: the top rows the
+ * corpus reached (`top_rows`), as doubles. Up to 96 MiB of them take this
+ * road. Thirty-one orders measure faster than before at 20 MB (a
+ * 23,000-sequence repertoire) and at 86 MB (293,000 sequences), on eight
+ * threads and on twenty-four; at 813 MB (the foundation) they do not. A
+ * model past the limit keeps `jet_sweep_real` for every order, and every
+ * bit it had.
+ */
+static uint64_t tilted_rows_limit = (uint64_t)96u << 20;
+
+void beam_tilted_set_rows_limit(uint64_t bytes) { tilted_rows_limit = bytes; }
+
+bool beam_tilt_is_partition(const BeamModel *m, double q) {
+    const uint64_t observed = (m->top_rows[BEAM_FWD] + m->top_rows[BEAM_BWD])
+                            * m->n_residues * sizeof(double);
+    return beam_tilt_span(m, q) <= BEAM_TILT_LINEAR_SPAN
+        && observed <= tilted_rows_limit;
+}
+
+static bool tilt_fits_linear(const BeamModel *m, double q) {
+    return beam_tilt_is_partition(m, q);
+}
+
+/** `held` with both weights multiplied by `q`, for the driver to equip. */
+static void tilted_copy(const BeamModel *held, double q, BeamModel *tilted) {
+    *tilted = *held;
+    tilted->cfg.weight_forward = q * held->cfg.weight_forward;
+    tilted->cfg.weight_backward = q * held->cfg.weight_backward;
+    /* Whatever the copy carries is somebody else's: homes are the cache's
+     * or the model's, never the copy's to free, and linear weights would be
+     * another order's. The driver installs what is missing and drops it. */
+    tilted->row_home_borrowed = tilted->row_home[BEAM_FWD] != NULL
+                             || tilted->row_home[BEAM_BWD] != NULL;
+    for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
+        tilted->row_lin_store[d] = NULL;
+        memset(tilted->row_lin[d], 0, sizeof tilted->row_lin[d]);
+    }
+}
+
+BeamError beam_tilted_log_zs(const BeamModel *m, double q, double *lz) {
+    if (!m || !lz) return BEAM_ENULL(!m ? "model" : "output buffer");
+    if (!m->finalized) return BEAM_ENOTBUILT();
+    if (!(q >= 0.0) || !isfinite(q))
+        return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                        "a tilt taken as a partition function must be finite "
+                        "and not negative, got %g", q);
+    const uint32_t n = m->n_len_slots;
+    for (uint32_t L = 0; L < n; ++L) lz[L] = -INFINITY;
+    uint32_t *work = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
+    if (!work) return BEAM_EALLOC("the per-length work list");
+    const uint32_t nw = beam_live_lengths_desc(m, work);
+
+    BeamModel rows, tilted;
+    tilted_copy(beam_rows_view(m, &rows), q, &tilted);
+    const BeamError e = beam_partition_functions(&tilted, work, nw, lz,
+                                                 "a tilted sum");
+    free(work);
+    return e;
+}
+
 /**
  * `ln Z_q(L)` for the real orders qs[0 .. nq): `lzs[j * n_len_slots + L]`,
  * `-inf` for a length that carries no tilted mass. One routine for one order
@@ -61,8 +207,74 @@ BeamLinePlan beam_real_plan(uint32_t S, uint32_t R, uint32_t A, uint32_t N,
  * One (length, stretch) at a time, each swept by every thread, in one
  * workspace; every length's live frontier is built first, in parallel.
  */
+static BeamError real_lzs_swept(const BeamModel *m, const double *qs,
+                                uint32_t nq, double *lzs);
+
 static BeamError real_lzs(const BeamModel *m, const double *qs, uint32_t nq,
                           double *lzs) {
+    const uint32_t n = m->n_len_slots;
+    if (nq == 0u) return BEAM_OK;
+    if (!tilted_partition_route) return real_lzs_swept(m, qs, nq, lzs);
+
+    /* The orders the linear sweep can carry as partition functions, their
+     * (order, length) sweeps in one loop; the rest together, as before,
+     * each other's only company. Either way an order's value is a function
+     * of the order alone. */
+    uint32_t n_lin = 0;
+    for (uint32_t j = 0; j < nq; ++j) n_lin += tilt_fits_linear(m, qs[j]) ? 1u : 0u;
+    const uint32_t n_rest = nq - n_lin;
+    if (n_lin) {
+        BeamModel *copy = (BeamModel *)malloc((size_t)n_lin * sizeof(BeamModel));
+        BeamModel **ms = (BeamModel **)malloc((size_t)n_lin * sizeof(BeamModel *));
+        double **out = (double **)malloc((size_t)n_lin * sizeof(double *));
+        uint32_t *work = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
+        if (!copy || !ms || !out || !work) {
+            free(copy); free(ms); free(out); free(work);
+            return BEAM_EALLOC("the per-length Mellin work list");
+        }
+        const uint32_t nw = beam_live_lengths_desc(m, work);
+        BeamModel rows;
+        const BeamModel *held = beam_rows_view(m, &rows);
+        uint32_t k = 0;
+        for (uint32_t j = 0; j < nq; ++j) {
+            if (!tilt_fits_linear(m, qs[j])) continue;
+            double *lz = lzs + (size_t)j * n;
+            for (uint32_t L = 0; L < n; ++L) lz[L] = -INFINITY;
+            tilted_copy(held, qs[j], &copy[k]);
+            ms[k] = &copy[k];
+            out[k++] = lz;
+        }
+        const BeamError e = beam_partition_functions_together(
+            ms, n_lin, work, nw, out, "a tilted sum");
+        free(copy); free(ms); free(out); free(work);
+        if (e != BEAM_OK) return e;
+    }
+    if (n_rest == 0u) return BEAM_OK;
+    if (n_rest == nq) return real_lzs_swept(m, qs, nq, lzs);
+    double *rq = (double *)malloc((size_t)n_rest * sizeof(double));
+    double *rl = (double *)malloc((size_t)n_rest * n * sizeof(double));
+    if (!rq || !rl) {
+        free(rq); free(rl);
+        return BEAM_EALLOC("the per-length Mellin work list");
+    }
+    uint32_t k = 0;
+    for (uint32_t j = 0; j < nq; ++j)
+        if (!tilt_fits_linear(m, qs[j])) rq[k++] = qs[j];
+    const BeamError e = real_lzs_swept(m, rq, n_rest, rl);
+    k = 0;
+    for (uint32_t j = 0; j < nq && e == BEAM_OK; ++j)
+        if (!tilt_fits_linear(m, qs[j]))
+            memcpy(lzs + (size_t)j * n, rl + (size_t)(k++) * n,
+                   (size_t)n * sizeof(double));
+    free(rq); free(rl);
+    return e;
+}
+
+/* The sweep that exponentiates each edge: every order it is given, in
+ * vectors of eight. What every real order took before, and what an order at
+ * or below zero still takes. */
+static BeamError real_lzs_swept(const BeamModel *m, const double *qs,
+                                uint32_t nq, double *lzs) {
     const uint32_t n = m->n_len_slots;
     if (nq == 0u) return BEAM_OK;
 

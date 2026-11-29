@@ -164,6 +164,18 @@ static bool cold_answers(BeamModel *m, Answers *a) {
 /* ── The tests ───────────────────────────────────────────────── */
 
 /**
+ * A budget one byte too small for any sweep a summary could start: the jet
+ * sweep the moments take, and the partition-function sweep a real order's
+ * length weights take since they became partition functions.
+ */
+static uint64_t no_sweep_fits(const BeamModel *m) {
+    const uint64_t jet = beam_jet_sweep_bytes(m->n_states, m->n_residues, 3u);
+    const uint64_t z = beam_logz_sweep_bytes(m->n_states, m->n_residues,
+                                             m->state_shift);
+    return (jet < z ? jet : z) - 1u;
+}
+
+/**
  * The moments up to order `j` are the same bits whether the sweep carried
  * `j` of them or more, and whatever the thread count.
  *
@@ -291,8 +303,7 @@ static void test_a_remembered_jet_is_answered_without_a_sweep(void) {
         : BEAM_ERR_ALLOC;
     if (fresh) beam_model_destroy(fresh);
 
-    beam_model_set_memory_budget(
-        beam_jet_sweep_bytes(m->n_states, m->n_residues, 3u) - 1u);
+    beam_model_set_memory_budget(no_sweep_fits(m));
     const BeamError e_again = beam_model_surprisal_tilt(m, 0.4, &again[0],
                                                        &again[1], &again[2]);
     double low[3] = {0};
@@ -353,8 +364,7 @@ static void test_remembered_length_weights_are_answered_without_a_sweep(void) {
     beam_model_destroy(fresh);
     const uint32_t kept = beam_live_cache_mellin_entries(m);
 
-    beam_model_set_memory_budget(
-        beam_jet_sweep_bytes(m->n_states, m->n_residues, 3u) - 1u);
+    beam_model_set_memory_budget(no_sweep_fits(m));
     const BeamError e_cum = beam_model_surprisal_cumulants(m, 1.7, 4u, cum);
     const BeamError e_len = beam_model_length_derivatives(m, 1.7, 4u, len);
     const BeamError e_held = beam_model_log_mellin_many(m, held, 2u, mellin);
@@ -458,8 +468,7 @@ static void test_the_jets_a_model_keeps_are_bounded(void) {
     const uint64_t bytes_all = beam_live_cache_bytes(m);
     /* Under a budget no sweep fits in, the tilt asked last is still answered
      * and the one asked first, long since pushed out, is not. */
-    beam_model_set_memory_budget(
-        beam_jet_sweep_bytes(m->n_states, m->n_residues, 3u) - 1u);
+    beam_model_set_memory_budget(no_sweep_fits(m));
     const BeamError e_newest = beam_model_surprisal_tilt(
         m, 0.5 + 0.01 * (ASKED - 1), &v[0], &v[1], &v[2]);
     const BeamError e_oldest = beam_model_surprisal_tilt(
@@ -476,8 +485,7 @@ static void test_the_jets_a_model_keeps_are_bounded(void) {
         const uint32_t held = beam_live_cache_mellin_entries(m);
         if (held > most_weights) most_weights = held;
     }
-    beam_model_set_memory_budget(
-        beam_jet_sweep_bytes(m->n_states, m->n_residues, 3u) - 1u);
+    beam_model_set_memory_budget(no_sweep_fits(m));
     const BeamError w_newest = beam_model_log_mellin(
         m, 0.5 + 0.01 * (ASKED - 1), &v[0]);
     const BeamError w_oldest = beam_model_log_mellin(m, 0.5, &v[1]);
@@ -547,8 +555,7 @@ static void test_a_tilt_remembered_for_some_lengths_is_completed(void) {
     const BeamError e_part = beam_model_surprisal_tilt(m, 0.4, &part[0],
                                                       &part[1], &part[2]);
     /* And now it holds every length, so it answers without a sweep. */
-    beam_model_set_memory_budget(
-        beam_jet_sweep_bytes(m->n_states, m->n_residues, 3u) - 1u);
+    beam_model_set_memory_budget(no_sweep_fits(m));
     const BeamError e_whole = beam_model_surprisal_tilt(m, 0.4, &whole[0],
                                                        &whole[1], &whole[2]);
     beam_model_set_memory_budget(0);

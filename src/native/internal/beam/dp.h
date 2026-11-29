@@ -448,6 +448,67 @@ BeamError beam_compute_log_z_many(BeamModel *m, const uint32_t *lens,
                                   uint32_t n_lens, uint32_t ring,
                                   uint32_t conc, double *out);
 
+/**
+ * `ln Z_q(L)` for every live length of `m` into `lz[L]` (`n_len_slots`
+ * entries; `-inf` elsewhere): the partition functions of the same tables
+ * with both expert weights multiplied by `q`, which is `ln sum_s w(s)^q`
+ * over the sequences of length `L`. `q` must be finite and not negative,
+ * and is the caller's to keep within what the linear sweep carries
+ * (`beam_tilt_span`). math/mellin.c.
+ */
+BeamError beam_tilted_log_zs(const BeamModel *m, double q, double *lz);
+
+/**
+ * How many nats below zero an edge's weight can lie at order `q`:
+ * `q (w_f + w_b) |least cell|`, or infinity for a negative order or a table
+ * with a dead cell. Up to 230 the order is summed as a partition function;
+ * up to 700 no factor `exp(q w - max)` of a layer can underflow, which is
+ * what a sweep that divides by the layer's largest needs to be exact.
+ */
+double beam_tilt_span(const BeamModel *m, double q);
+
+/**
+ * Whether order `q` of `m` is summed as a partition function: its span is
+ * at most 230 and the top rows the corpus observed are, as doubles, no
+ * larger than the limit (96 MiB; math/mellin.c says why).
+ */
+bool beam_tilt_is_partition(const BeamModel *m, double q);
+
+/** That limit, in bytes. Process-wide and not synchronised: for tests. */
+void beam_tilted_set_rows_limit(uint64_t bytes);
+#define BEAM_TILT_LINEAR_SPAN 230.0   /* -ln 1e-100 */
+#define BEAM_TILT_EXP_SPAN    700.0   /* under what exp can hold, 708 */
+
+/**
+ * Whether a positive real order takes those partition functions (the
+ * default) or the sweep that exponentiates each edge, which it replaced.
+ * The two agree to rounding, not to the bit; this exists so a test can ask
+ * for both. Process-wide and not synchronised: for tests only.
+ */
+void beam_tilted_take_partition_route(bool take);
+bool beam_tilted_takes_partition_route(void);
+
+/**
+ * `log_z[L]` for every length in `work` (longest first), by whichever of the
+ * three routes the memory budget allows: rows as linear weights, lengths
+ * advanced together, or each sweep exponentiating what it reads. One
+ * arithmetic (`beam_lin_cell`), so the route does not show in the result.
+ * Installs scratch on `m` and drops it; see dp/partition.c.
+ */
+BeamError beam_partition_functions(BeamModel *m, const uint32_t *work,
+                                   uint32_t nw, double *log_z,
+                                   const char *who);
+
+/**
+ * `beam_partition_functions` for `n` models over the same lengths, into
+ * `log_z[j]` for model `j`: the same numbers, with every (model, length)
+ * sweep in one loop where the models' linear rows fit the budget together.
+ */
+BeamError beam_partition_functions_together(BeamModel *const *ms, uint32_t n,
+                                            const uint32_t *work, uint32_t nw,
+                                            double *const *log_z,
+                                            const char *who);
+
 /** Peak bytes one `beam_compute_log_z_many` call holds. */
 uint64_t beam_logz_many_bytes(uint32_t n_states, uint32_t n_residues,
                               uint32_t state_shift, uint32_t n_lens,

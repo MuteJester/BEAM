@@ -36,10 +36,10 @@
  ],
  "o2/default/moments": [
   "0x1.0000000000000p+0",
-  "0x1.84eae781896e6p+3",
-  "0x1.3b784c4104822p+7",
-  "0x1.12af1a34ce392p+11",
-  "0x1.01911f494b15dp+15"
+  "0x1.84eae781896e5p+3",
+  "0x1.3b784c4104821p+7",
+  "0x1.12af1a34ce390p+11",
+  "0x1.01911f494b15cp+15"
  ],
  "o2/default/public": [
   "0x1.deae71abd793ep+64",
@@ -118,7 +118,7 @@
  "o2/uneven/hill": [
   "0x1.deae71abd7943p+64",
   "0x1.ba3a0d9c72e96p+19",
-  "0x1.0ddf02d3d99acp+15",
+  "0x1.0ddf02d3d99a3p+15",
   "0x1.833ead2c7e3b4p+13"
  ],
  "o2/uneven/lenpmf": [
@@ -142,9 +142,9 @@
  "o2/uneven/moments": [
   "0x1.0000000000000p+0",
   "0x1.b6ed1755f124cp+3",
-  "0x1.95429f89ca272p+7",
-  "0x1.936c2a04ef998p+11",
-  "0x1.b06e49bad0cc7p+15"
+  "0x1.95429f89ca273p+7",
+  "0x1.936c2a04ef99ap+11",
+  "0x1.b06e49bad0cc8p+15"
  ],
  "o2/uneven/public": [
   "0x1.deae71abd793ap+64",
@@ -224,7 +224,7 @@
   "0x1.deae71abd7943p+64",
   "0x1.a6b654ece7705p+10",
   "0x1.5b71d41b4b516p+10",
-  "0x1.370e079768d40p+10"
+  "0x1.370e079768d44p+10"
  ],
  "o3/default/lenpmf": [
   "0x0.0p+0",
@@ -247,9 +247,9 @@
  "o3/default/moments": [
   "0x1.0000000000000p+0",
   "0x1.dbb60af35c09ap+2",
-  "0x1.bf3638b335c32p+5",
-  "0x1.ab2ecc7f572e1p+8",
-  "0x1.a1c1a2677add0p+11"
+  "0x1.bf3638b335c30p+5",
+  "0x1.ab2ecc7f572dfp+8",
+  "0x1.a1c1a2677adcdp+11"
  ],
  "o3/default/public": [
   "0x1.deae71abd7945p+64",
@@ -328,7 +328,7 @@
  "o3/uneven/hill": [
   "0x1.deae71abd7943p+64",
   "0x1.6f2cd92521ff0p+18",
-  "0x1.1333c77b7c69fp+14",
+  "0x1.1333c77b7c68ep+14",
   "0x1.b77e3ee7901e8p+12"
  ],
  "o3/uneven/lenpmf": [
@@ -351,10 +351,10 @@
  ],
  "o3/uneven/moments": [
   "0x1.0000000000000p+0",
-  "0x1.9acb40365bb72p+3",
-  "0x1.661dda06670e2p+7",
-  "0x1.53e32140d5c3bp+11",
-  "0x1.5eadbdbe078e7p+15"
+  "0x1.9acb40365bb70p+3",
+  "0x1.661dda06670dcp+7",
+  "0x1.53e32140d5c31p+11",
+  "0x1.5eadbdbe078d9p+15"
  ],
  "o3/uneven/public": [
   "0x1.deae71abd7942p+64",
@@ -433,8 +433,8 @@
  "o4/default/hill": [
   "0x1.deae71abd7943p+64",
   "0x1.9f5959805bb74p+10",
-  "0x1.756127d2fa05dp+10",
-  "0x1.5f1d2a2c1bfbfp+10"
+  "0x1.756127d2fa063p+10",
+  "0x1.5f1d2a2c1bfbap+10"
  ],
  "o4/default/lenpmf": [
   "0x0.0p+0",
@@ -456,8 +456,8 @@
  ],
  "o4/default/moments": [
   "0x1.0000000000000p+0",
-  "0x1.da9622b117e19p+2",
-  "0x1.ba6e2d1a2f77ep+5",
+  "0x1.da9622b117e1ap+2",
+  "0x1.ba6e2d1a2f77dp+5",
   "0x1.9f5de82f5cb4dp+8",
   "0x1.8989346bbf933p+11"
  ],
@@ -538,8 +538,8 @@
  "o4/uneven/hill": [
   "0x1.deae71abd7943p+64",
   "0x1.a3c869254a946p+10",
-  "0x1.734951d1cfac5p+10",
-  "0x1.5cdfb8b76e9e2p+10"
+  "0x1.734951d1cfacbp+10",
+  "0x1.5cdfb8b76e9e7p+10"
  ],
  "o4/uneven/lenpmf": [
   "0x0.0p+0",
@@ -562,9 +562,9 @@
  "o4/uneven/moments": [
   "0x1.0000000000000p+0",
   "0x1.db441b689d2cdp+2",
-  "0x1.bd47505d5970bp+5",
-  "0x1.a7cc76b7bb43bp+8",
-  "0x1.9fc033cc6e962p+11"
+  "0x1.bd47505d5970cp+5",
+  "0x1.a7cc76b7bb43ep+8",
+  "0x1.9fc033cc6e967p+11"
  ],
  "o4/uneven/public": [
   "0x1.deae71abd7883p+64",
