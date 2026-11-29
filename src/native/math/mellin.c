@@ -4,6 +4,7 @@
  */
 #include "beam/internal.h"
 #include "beam/math_internal.h"
+#include "beam/modulus.h"
 
 
 
@@ -409,7 +410,7 @@ BeamError beam_model_log_mellin_complex(const BeamModel *m, const double *q_re,
             ar += mod * cos(ph);
             ai += mod * sin(ph);
         }
-        const double a = hypot(ar, ai);
+        const double a = beam_modulus(ar, ai);
         if (!(a > 0.0)) { out_re[j] = -INFINITY; out_im[j] = 0.0; continue; }
         out_re[j] = mx + log(a);
         out_im[j] = atan2(ai, ar);
@@ -606,7 +607,7 @@ BeamError beam_model_log_mellin_line(const BeamModel *m, double re, double im0,
             ar += mod * cos(ph);
             ai += mod * sin(ph);
         }
-        const double a = hypot(ar, ai);
+        const double a = beam_modulus(ar, ai);
         if (!(a > 0.0)) { out_re[j] = -INFINITY; out_im[j] = 0.0; continue; }
         out_re[j] = mx + log(a);
         out_im[j] = atan2(ai, ar);

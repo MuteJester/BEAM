@@ -36,7 +36,15 @@ CHECKED ?= 0
 
 # gcc spells it -fopenmp; clang against libomp needs -fopenmp=libomp.
 OMPFLAG  ?= -fopenmp
-CFLAGS   = -O2 -Wall -Wextra -std=c11 -mpopcnt -Iinclude -Isrc/native/internal
+# -ffp-contract=off IS NOT AN OPTIMISATION SETTING. The core relies on no
+# fused multiply-add anywhere: it is what makes its SIMD and scalar copies,
+# and a value on two machines, agree to the bit (setup.py passes the same
+# flag). GCC already behaves so under -std=c11. Clang does not -- it fuses
+# `a * b + c` within a statement unless told otherwise, and folds a constant
+# one at compile time as if fused even for a target with no such
+# instruction -- and `make tsan` builds with Clang: the instrumented
+# test_modulus returned a different last bit for a pair it holds to a value.
+CFLAGS   = -O2 -Wall -Wextra -std=c11 -ffp-contract=off -mpopcnt -Iinclude -Isrc/native/internal
 CFLAGS  += $(OMPFLAG) $(SANFLAGS)
 ifeq ($(CHECKED),1)
 CFLAGS  += -DBEAM_CHECKED=1

@@ -343,7 +343,7 @@
  },
  "o3/log_mellin_line": {
   "dtype": "complex128",
-  "sha256": "5f1bf09590324685fc765e1b1ec8f4eff45880fb0e755833562cbf7f2d033311",
+  "sha256": "cdad1599659987e69d20420be47efed658b8287add76f04fb6246cb3bbee4357",
   "shape": [
    8
   ]

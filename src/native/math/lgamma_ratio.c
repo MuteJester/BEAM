@@ -29,6 +29,7 @@
  * runtime routine to handle infinities, which cannot arise here.
  */
 #include "beam/internal.h"
+#include "beam/modulus.h"
 
 /* B_2k / (2k (2k - 1)), k = 1 .. 8. */
 static const double LGR_C[8] = {
@@ -292,7 +293,7 @@ void beam_cohort_private_sums(size_t nt, const double *zr, const double *zi,
             const double c = cos(ai), s = sin(ai);
             const double er = em * c - 2.0 * sh * sh;
             const double ei = (em + 1.0) * s;
-            const double ae = hypot(er, ei);
+            const double ae = beam_modulus(er, ei);
             const double bm = exp(lbr[t] + lmr[t]);
             const double ph = lbi[t] + lmi[t];
             sv -= wt[t] * bm * (cos(ph) * er - sin(ph) * ei);
