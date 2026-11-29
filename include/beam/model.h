@@ -805,6 +805,10 @@ BeamError beam_model_entropy(const BeamModel *m, double *out);
  * Hill number of order `alpha`: the effective number of sequences.
  * `alpha = 0` gives the support size, `alpha = 1` the exponential of the
  * entropy, `alpha = 2` the inverse collision probability.
+ *
+ * At a positive order `beam_model_log_mellin` sums as a partition function
+ * (see `beam_model_log_mellin_many`), and at very large ones, it is
+ * `exp(beam_model_log_mellin(alpha) / (1 - alpha))` to the bit.
  */
 BeamError beam_model_hill_number(const BeamModel *m,
                                     double alpha, double *out);
@@ -822,20 +826,31 @@ BeamError beam_model_hill_number(const BeamModel *m,
 BeamError beam_model_log_mellin(const BeamModel *m, double q, double *out);
 
 /**
- * `beam_model_log_mellin` at every order in `qs`, from one traversal of each
- * length's trellis where calling it per order makes `nq`.
+ * `beam_model_log_mellin` at every order in `qs`.
  *
  * `out[i]` is bit-identical to `beam_model_log_mellin(m, qs[i], ...)` for
  * every `i` -- the same bits, whatever the thread count, the memory budget,
- * or which other orders share the call. The layer of edge weights and the
- * frontier are built once per layer; each order keeps its own per-layer
- * rescaling, because each has its own dynamic range.
+ * or which other orders share the call.
  *
- * A concurrent sweep holds one mass vector per order where the single-order
- * form holds one in all, and the memory budget is divided accordingly: orders
- * are fused as widely as leaves room for one sweep per thread, and split into
- * blocks when they are not. Refuses with BEAM_ERR_BUDGET only when a sweep
- * carrying a single order does not fit.
+ * An order whose span `q (w_f + w_b) |least log cell|` is between 0 and
+ * 230, on a model whose observed top rows are at most 96 MiB as doubles, is
+ * summed as a partition function: per length, `sum_s w(s)^q` is `Z` of the
+ * same tables with both expert weights multiplied by `q`, computed by the
+ * sweep `beam_model_finalize` computes `Z` with. That reaches order 9.5 on
+ * a 5,000-sequence repertoire and 3.9 on one of 293,000 sequences, and
+ * leaves out the foundation model altogether.
+ *
+ * The other orders -- larger, negative, or a large model's -- are swept
+ * together, from one
+ * traversal of each length's trellis: the layer of edge weights and the
+ * frontier are built once per layer and each order keeps its own per-layer
+ * rescaling, because each has its own dynamic range. Such a sweep holds one
+ * mass vector per order, and the memory budget is divided accordingly:
+ * orders are fused as widely as leaves room for one sweep per thread, and
+ * split into blocks when they are not.
+ *
+ * Refuses with BEAM_ERR_BUDGET only when a sweep carrying a single order
+ * does not fit.
  *
  * `nq = 0` succeeds and writes nothing; `qs` and `out` may then be NULL.
  */

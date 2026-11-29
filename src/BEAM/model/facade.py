@@ -1541,10 +1541,22 @@ class BeamModel:
 
         Bit-identical to ``[self.log_mellin(q) for q in orders]`` -- the same
         bits, not the same numbers to rounding -- whatever the thread count,
-        the memory budget, or which other orders share the call. What changes
-        is the work: each length's trellis is traversed once for all the
-        orders instead of once per order, with the layer of edge weights built
-        once and every order riding it under its own rescaling.
+        the memory budget, or which other orders share the call.
+
+        A small order of a model that is not large is summed as a partition
+        function: per length, ``sum_s w(s)**q`` is ``Z`` of the same tables
+        with both expert weights multiplied by ``q``, and it is computed by
+        the sweep that computes ``Z`` when a model is built, several times
+        faster than the alternative. "Small" is the model's:
+        ``q * (w_f + w_b) * |least log cell|`` from 0 to 230, which reaches
+        order 9.5 on a 5,000-sequence repertoire and 3.9 on one of 293,000
+        sequences. "Not large" is up to 96 MiB of observed table rows, which
+        that second repertoire is within and the foundation model is not.
+
+        Every other order -- larger, negative, or on a large model -- is
+        swept with its fellows, each length's trellis traversed once for all
+        of them, with the layer of edge weights built once and every order
+        riding it under its own rescaling.
 
         Orders must be finite. Returns a float64 array the length of
         ``orders``; an empty sequence returns an empty array.
@@ -1616,10 +1628,10 @@ class BeamModel:
     def hill_numbers(self, orders: Iterable[float]) -> np.ndarray:
         """Hill numbers at several orders at once.
 
-        One :meth:`hill_number` per order, each its own pass over every
-        length. :meth:`hill_profile` computes the same profile from one pass
-        per length and agrees with this to machine precision, not bit for bit;
-        keep this where a number has to reproduce one already published.
+        One :meth:`hill_number` per order. :meth:`hill_profile` returns the
+        same bits at every order :meth:`log_mellin_many` sums as a partition
+        function and at very large ones, and agrees to machine precision
+        elsewhere, where ``hill_number`` keeps a sweep of its own.
         """
         return _diversity.hill_numbers(self, orders)
 
@@ -1632,26 +1644,23 @@ class BeamModel:
         ``exp(log_mellin(q) / (1 - q))`` with all of those orders' Mellin
         values from one :meth:`log_mellin_many` call.
 
-        The two corners are bit-identical to :meth:`hill_numbers`. The rest
-        agree with it to MACHINE PRECISION, NOT BIT FOR BIT: ``hill_number``
-        reaches ``sum P**q`` through a different tilted sweep
-        (``tilted_log_z`` in math/diversity.c), which rescales each layer by a
-        different maximum and so rounds differently. Over nine models -- both
-        alphabets, both worlds, orders 2 to 4, and a donor-scale model -- the
-        two values of ``ln sum P**q`` differ by at most 7.1e-15, and on the
-        default grid of 0 to 3 in steps of 0.1 the Hill numbers by at most
-        1.1e-14 relative. Closed-world models mostly agree exactly.
+        Bit-identical to :meth:`hill_numbers` at the two corners and at every
+        order :meth:`log_mellin_many` sums as a partition function (a small
+        order of a model that is not large; see there), because there
+        ``hill_number`` is made from the same per-length terms. It is
+        bit-identical at very large orders too, where ``hill_number`` is made
+        from them for a different reason: its own sweep is not accurate
+        there.
 
-        NEAR ``q = 1`` THE RELATIVE DIFFERENCE GROWS as ``1 / |1 - q|``,
-        because ``D_q = exp(ln M / (1 - q))`` magnifies any rounding in
-        ``ln M`` by that factor on both routes: 1.3e-12 was measured at
-        ``q = 1.001`` on a model with every sequence in its support. Neither route is the more
-        accurate one there. Use :meth:`hill_numbers` where a profile has to
-        reproduce one already published from it to the last bit.
+        Elsewhere -- moderate orders, orders below zero, and a large model --
+        ``hill_number`` keeps its own sweep (``tilted_log_z`` in
+        math/diversity.c), which rescales each layer by a different maximum
+        and so rounds differently: the two agree to MACHINE PRECISION, NOT
+        BIT FOR BIT, by under 1e-14 relative on the models measured.
 
-        On a donor-scale model (180,000 sequences, order 4, 16 threads) the
-        default 31-order profile takes 0.42 s here against 4.25 s for
-        :meth:`hill_numbers`.
+        NEAR ``q = 1`` ANY ROUNDING IS MAGNIFIED by ``1 / |1 - q|``, because
+        ``D_q = exp(ln M / (1 - q))``: a value at ``q = 1.001`` holds three
+        digits fewer than one at ``q = 2``.
         """
         return _diversity.hill_profile(self, orders)
 

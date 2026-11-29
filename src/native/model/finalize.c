@@ -328,6 +328,7 @@ static BeamError finalize_sparse_hier(BeamModel *st, BeamDir dir,
             for (int64_t j = 0; j < (int64_t)n_todo; ++j)
                 blend_top(st, &h, todo[j].c, todo[j].counts, todo[j].tot,
                           todo[j].lp);
+            st->top_rows[dir] += n_todo;
         }
         a = b;
     }
@@ -400,7 +401,11 @@ static BeamError finalize_dense_direction(BeamModel *st, BeamDir dir) {
             const double *counts = top_counts(st, dir, NULL, d * nc + j, &c);
             double *lp = st->lp[dir] + ((size_t)d * nc + j) * R;
             const double tot = row_total(counts, R);
-            if (tot > 0.0) { blend_top(st, &h, c, counts, tot, lp); continue; }
+            if (tot > 0.0) {
+                blend_top(st, &h, c, counts, tot, lp);
+                st->top_rows[dir]++;
+                continue;
+            }
             const double *anc = hier_ancestor(&h, st, c);
             for (uint32_t x = 0; x < R; ++x)
                 lp[x] = anc ? anc[x] : st->base_row[x];
@@ -856,6 +861,7 @@ static BeamError finalize_tables(BeamModel *st) {
      * whose cells are positive, down to the uniform row. */
     st->tables_all_finite = true;
     for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
+        st->top_rows[d] = 0u;
         BeamError e = st->cfg.sparse
                    ? finalize_sparse_direction(st, d)
                    : finalize_dense_direction(st, d);
@@ -987,6 +993,7 @@ static BeamError finalize_body(BeamModel *m) {
     m->log_z  = st.log_z;
     m->cfg    = st.cfg;              /* the strengths finalize estimated */
     m->tables_all_finite = st.tables_all_finite;
+    for (uint32_t d = 0; d < BEAM_DIRS; ++d) m->top_rows[d] = st.top_rows[d];
     m->finalized = true;
     beam_free_tables(&prev);
     /* Keep growth slack while a builder is ingesting repeated batches; doing

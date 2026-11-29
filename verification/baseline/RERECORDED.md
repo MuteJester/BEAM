@@ -5376,3 +5376,237 @@ passed, 2 skipped. `verification/tests`: 138 passed. The gate passes with
 nothing else re-recorded.
 
 Previous version kept as `c_cases.preonefrontier.txt`.
+
+# Why the Hill numbers, the Mellin transform and the summaries built on its length weights were re-recorded
+
+Re-recorded 2026-11-29. The values move in the last digits, by design; this
+section says which, how far and why.
+
+`numeric.json`, 11 of 78 keys: `hill` and `moments` of the six models there
+(all but `o2/default/hill`), by at most 3.5e-15 relative. `math_values.json`,
+19 of 58 keys, on the two recorded models:
+
+                              values moved       largest change (relative)
+    hill_profile               3 of 6, 1 of 6         5.3e-15
+    hill_numbers, hill_curve   0, 1 of 6 and 12       7.3e-16
+    log_mellin:q1              1 of 1                 (2.3e-14 absolute; the value is 0)
+    log_mellin_many            4 and 2 of 6           (2.3e-14 absolute, at q = 1)
+    cgf                        1 of 1, 0              5.0e-16
+    surprisal_moments          4 and 3 of 5           4.1e-16
+    surprisal_cumulants        4 and 3 of 4           2.0e-13
+    surprisal_stats            5 and 4 of 5           1.9e-13
+    length_moments             14 and 15 of 112       2.9e-14
+    surprisal_by_depth         14 and 16 of 32        2.9e-14
+
+The cumulants and the statistics made of them move further than the rest
+because they are differences of moments: a change of 4e-16 in a moment is
+2e-13 of what is left after the subtraction. Everything else the gate
+records is unchanged, the entropy, the saddlepoint, the densities and the
+spectra among it.
+
+The C test inventory gains ten lines, and the Python one two:
+
+    + test_a_tilt_is_the_tempered_models_partition_functions           (test_tilted_logz)
+    + test_the_answers_are_the_old_sweeps_to_rounding                  (test_tilted_logz)
+    + test_the_transform_is_the_sum_of_the_partition_functions         (test_tilted_logz)
+    + test_a_hill_number_is_made_from_the_transform                    (test_tilted_logz)
+    + test_the_bits_do_not_depend_on_threads_or_budget                 (test_tilted_logz)
+    + test_orders_summed_together_are_the_orders_summed_alone          (test_tilted_logz)
+    + test_an_order_the_linear_sweep_cannot_carry_keeps_its_sweep      (test_tilted_logz)
+    + test_a_model_with_large_rows_keeps_its_sweeps                    (test_tilted_logz)
+    + test_order_zero_counts_what_it_counted                           (test_tilted_logz)
+    + test_a_hill_number_falls_as_its_order_rises                      (test_tilted_logz)
+    + test_a_refusal_can_be_repeated_without_growing[hill_number_below_zero]
+    + test_a_refusal_can_be_repeated_without_growing[log_mellin_below_zero]
+
+## What changed
+
+`sum_s P(s)^q` is, length by length, `sum_s w(s)^q` over the sequences of
+that length, and `w(s)` is a product of edge weights
+`exp(w_f log F + w_b log B)`. Raising it to `q` multiplies the two expert
+weights by `q` and changes nothing else. So the sum over one length is the
+partition function of the same tables under `q w_f` and `q w_b`.
+
+`beam_model_finalize` computes partition functions by exponentiating each
+stored row once and multiplying two rows per edge. The real-order Mellin
+transform and the Hill numbers each had a sweep of their own that called
+`exp` once per edge per layer per length. They now take finalize's sweep
+(`beam_partition_functions`, which is the end of finalize moved into a
+function of its own in the commit before this one, bit for bit), through a
+shallow copy of the model that differs in its two weights
+(`beam_tilted_log_zs`, math/mellin.c).
+
+A product of two exponentials is not the exponential of a sum: both are
+rounded, in different places. That is the whole of what moves, and it is
+what moved `log_z` itself when finalize changed over.
+
+## Which orders, and which models
+
+The linear sweep multiplies factors as they are, where the old one divided
+each layer's by the largest first. It is exact to rounding while no factor
+is small enough to cost a term that matters, and past that it is wrong, not
+slow (below). An order's SPAN is the most nats an edge's tilted weight can
+lie under zero, `q (w_f + w_b) |least cell|`. An order is summed the new way
+while its span is at most 230: no edge factor under 1e-100, so a term must
+be 1e-208 of its layer's largest to be lost, and since every row has a cell
+of at least `1 / R` no state can make that up in the layers it has left. At
+the default weights that is every order from 0 up to 230 over the least
+cell: 9.5 on the 5,000-sequence model, 4.6 and 3.9 on two real repertoires
+whose least cells are -49 and -59. A larger order, and a negative one, keep
+the sweep they had and the bits they had.
+
+And only on a model whose observed rows are small. The linear rows are a
+copy per order, and several orders in one call each need theirs, where the
+old sweep carried eight orders through one traversal. On the foundation
+model, whose rows are 867 MB, one order is summed four to six times faster
+the new way and thirty-one in one call are slower however they are scheduled (9.0 s
+at best against 6.1 s, twenty-four threads). An order's bits may not depend
+on its company, and may not depend on whether the tables are sparse or
+dense, so the choice is the model's and is made on what the corpus
+observed: the top rows a finalize blended from counts (`top_rows`, the same
+number in both layouts), as doubles, up to 96 MiB. Past that every order
+keeps the old sweep, and the foundation model's answers do not move at all.
+
+Several orders in one call are swept together, four models' worth of
+(order, length) sweeps in one loop (`beam_partition_functions_together`):
+enough for a team wider than the lengths to have work, and few enough that
+the copies' rows do not push each other out of the caches. All thirty-one at
+once took 24.2 s where four at a time took 10.7 s.
+
+The Hill number is now made from the transform's own per-length terms
+wherever the transform is a partition function, so
+`D_q = exp(ln M(q) / (1 - q))` holds to the bit there and a tilt the model
+already holds length weights for is not swept again. Between that and a
+span of 700, and below zero, it keeps its own sweep, which is the faster of
+the two old ones and exact there.
+
+The surprisal moments, cumulants, statistics, per-length moments and
+per-depth profile, and `cgf`, mix their lengths by the same length weights
+(`beam_mellin_terms`). They take the new weights with them, which is why
+they are in the table above.
+
+## Two things found at orders nobody uses
+
+Both are older than this change.
+
+**`hill_number` at a very large order was wrong.** Its own sweep forms
+`exp(q (w - max))` per edge, with the maximum taken over the layer, and once
+`q` times the layer's spread passes what `exp` holds it drops every edge
+more than `708 / q` nats under the layer's best -- at a large order, edges
+of the most probable sequence among them. On the first model of
+`test_tilted_logz.c`, whose mode has probability 0.239, `hill_number(3000)`
+returned 9,713, above `hill_number(40) = 4.34`; Hill numbers fall with the
+order, and the answer is 4.19. Past a span of 700 the Hill number is now
+made from the transform, whose sweep keeps a maximum per order and is right
+there (`test_large_orders_stay_finite_and_in_bounds`).
+
+**`beam_model_temper` at a very large exponent is wrong, and is NOT fixed
+here.** It uses the linear sweep at any exponent. Against an enumeration of
+every sequence up to length 4 on an order-2 amino-acid model it is right to
+2e-16 up to `t = 100`; at `t = 1000` the dense model reports `log_z = -inf`
+for lengths that have sequences and the sparse one is 355 nats off. The
+driver's floor (`LOGZ_LINEAR_FLOOR`) catches a layer that underflows whole,
+not one that underflows in part. It was sending a transform down this road
+at `q = 3000` that showed it, and is why the span guard exists.
+
+## What it saves
+
+Measured on ig05, idle, the old and new builds run alternately, each call
+on a dropped cache, seconds. A 5,000-sequence amino-acid model at order 4,
+eight threads and one:
+
+                               8 threads          1 thread
+    hill_number(2)            3.08 -> 0.32      18.2 -> 2.8
+    log_mellin(0.5)           4.59 -> 0.31      32.2 -> 2.8
+    cgf(0.5)                  4.63 -> 0.31      37.7 -> 2.0
+    log_mellin_many, 10       7.49 -> 2.69      52.0 -> 24.9
+    hill_numbers, 10         26.91 -> 5.77     186.7 -> 42.9
+    hill_curve()             64.99 -> 9.44     539.1 -> 70.2
+    diversity_profile()       6.45 -> 3.81      48.1 -> 28.3
+    surprisal_stats()        10.75 -> 6.62      69.2 -> 38.7
+
+Two real repertoires, eight threads and twenty-four:
+
+                               23,164 sequences                293,183 sequences
+    hill_number(2)         3.08 -> 0.34   1.93 -> 0.21     3.17 -> 0.41   1.99 -> 0.25
+    log_mellin(0.5)        4.60 -> 0.34   2.14 -> 0.21     4.74 -> 0.41   2.19 -> 0.25
+    log_mellin_many, 31   13.10 -> 8.89   5.80 -> 4.02    13.25 -> 10.69  5.87 -> 4.65
+    hill_profile, 31      16.38 -> 11.81  7.91 -> 5.98    16.68 -> 13.58  7.98 -> 6.62
+    surprisal_stats()     10.74 -> 6.64   6.05 -> 4.18    11.00 -> 6.79   6.12 -> 4.25
+
+What is left in `hill_profile`, `diversity_profile` and the summaries is
+the entropy and the moment sweeps, which this does not touch.
+
+On the 5,000-sequence model and a 2,000-sequence nucleotide one a transform
+moved by at most 5.1e-15 relative and a Hill number at orders 0.5 and 2 by
+at most 1.4e-14. Over a grid of orders that passes near one a Hill number
+moved by up to 5.5e-13, since `1 / (1 - q)` multiplies whatever `ln M`
+moved by; the skewness and kurtosis moved by up to 8e-13.
+
+On the foundation model, twenty-four threads, seventeen of nineteen calls
+return the bits they returned and take the time they took, within 2%. The
+other two are the Hill number at orders 20 and 40, next.
+
+**Two calls are slower.** The Hill number at an order past a span of 700
+-- order 29 and up on the 5,000-sequence model, and already order 20 on
+the foundation -- is made from the transform, for the reason in the section
+above, and the transform's sweep is the slower of the two old ones:
+`hill_number(40)` 3.04 -> 5.06 s on the small model, `hill_number(20)`
+2.27 -> 2.43 s on the foundation. Its value there was right before; it is
+the next orders up that were not, and nothing in the old sweep says where
+that starts.
+
+## What is pinned
+
+`test_tilted_logz.c`, ten tests. A tilt's partition functions are the
+`log_z` of a tempered copy of the model, bit for bit at the default weights
+(halving is exact, so the two sweeps see the same factors) and to 1e-13 at
+weights that are not a power of two. The transform and the Hill number at
+seven orders on four models agree with the old sweeps' to 8.4e-15 and
+1.5e-14 relative, through a switch that exists for the comparison
+(`beam_tilted_take_partition_route`). The transform is, bit for bit, the sum
+over lengths of those partition functions, which is what says the orders
+took this road. The Hill number is the transform's. The bits do not depend
+on the thread count, on which of the driver's three routes the memory
+budget allows, or on which other orders share the call. An order below zero
+or past the span keeps its bits, and so does every order of a model past
+the size limit (lowered to a byte for the test); a sparse and a dense model
+of one corpus count the same observed rows. Order zero still counts the
+sequences. And a Hill number falls as its order rises, to just above one
+over the mode's probability -- which fails before this change.
+
+Twelve deliberate breakages each fail a test: the weights not multiplied
+by the order; only the forward weight multiplied; the span not asked; the
+size of the rows not asked; the swept orders put back in the wrong place;
+the comparison's switch ignored; a negative order sent the linear way; one
+order's answers written to another's place; a sweep run on the wrong copy
+when copies go together; a length skipped there; the Hill number keeping its
+own sweep past a span of 700; the Hill number never made from the
+transform. A thirteenth fails under AddressSanitizer: the copy taking the
+cache's homes for its own, which frees them twice.
+
+Two tests in `test_jet_memo.c` set "a budget no sweep fits in" one byte
+under the jet sweep; the partition sweep is smaller, so the budget is now
+one byte under the smaller of the two. The Python table of which refusal
+each call reaches under a starved budget
+(`test_a_refusal_can_be_repeated_without_growing`) gained two rows: a
+positive order of the Hill number or the transform now refuses in the
+partition sweep, and an order below zero is what still reaches the two
+refusals the table was written for.
+
+The size limit was first put on the linear rows as stored. A dense model
+stores every row, so it and its sparse twin fell on opposite sides and
+`test_sparse_is_bit_identical_to_dense` failed; the measure became the rows
+the corpus observed.
+
+`test_tilted_logz`, `test_mellin_many`, `test_jet_memo`, `test_logz_many`
+and `test_model` report nothing under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer with the invariants on, and the
+race detector reports nothing over the 42 suites it runs.
+
+`make test` and `make checked`: 540 tests, 540 passed. The Python suite: 1247
+passed, 2 skipped. `verification/tests`: 138 passed. The gate passes with
+nothing else re-recorded.
+
+Previous versions kept as `numeric.pretilt.json`, `math_values.pretilt.json`,
+`c_cases.pretilt.txt` and `pytest_cases.pretilt.txt`.

@@ -201,6 +201,16 @@ struct BeamModel_ {
     bool     tables_all_finite;
 
     /**
+     * How many top rows of each direction the corpus observed: the rows a
+     * finalize blended from counts, as against the ones that are their
+     * nearest observed ancestor's. A fact about the corpus, so the same
+     * number whether the tables are kept sparse or dense -- which the size
+     * of what is stored is not -- and what a choice that must come out the
+     * same for both layouts is made on (math/mellin.c).
+     */
+    uint64_t top_rows[BEAM_DIRS];
+
+    /**
      * Per-length live trellis structure, built on demand by `dp/liveness.c`.
      *
      * Mutable through a `const BeamModel *`, because building it is what

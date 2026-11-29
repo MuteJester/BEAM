@@ -1,0 +1,526 @@
+{
+ "o2/cgf": "-0x1.52b63c759496bp+2",
+ "o2/cgf_jet": {
+  "K": "0x1.1c6191fce396fp+3",
+  "K1": "0x1.cd987d15f6255p+4",
+  "K2": "0x1.3bfa98f37b4e8p+6"
+ },
+ "o2/diversity_profile": {
+  "D0": "0x1.deae71abd7943p+64",
+  "D1": "0x1.72af2135cc0d8p+17",
+  "D2": "0x1.1d3bee27c9129p+14",
+  "entropy_nats": "0x1.84eae781896e5p+3"
+ },
+ "o2/effective_diversity": "0x1.72af2135cc0d8p+17",
+ "o2/entropy": "0x1.84eae781896e5p+3",
+ "o2/entropy:base2": "0x1.188b7443cfaf4p+4",
+ "o2/hill_curve": {
+  "hill": {
+   "dtype": "float64",
+   "sha256": "4f78796967da557cf0d69304203e8ee83bb1bd66c28244074157bb3b0dab56eb",
+   "shape": [
+    6
+   ]
+  },
+  "orders": {
+   "dtype": "float64",
+   "sha256": "4d1c9fe700016aaffef79b0e9798435c433962f4a4dd424c5417e2f9024ac027",
+   "shape": [
+    6
+   ]
+  }
+ },
+ "o2/hill_number:q1": "0x1.72af2135cc0d8p+17",
+ "o2/hill_number:q2": "0x1.1d3bee27c9129p+14",
+ "o2/hill_numbers": {
+  "dtype": "float64",
+  "sha256": "4f78796967da557cf0d69304203e8ee83bb1bd66c28244074157bb3b0dab56eb",
+  "shape": [
+   6
+  ]
+ },
+ "o2/hill_profile": {
+  "dtype": "float64",
+  "sha256": "818c4dc6f0d9e07a0b2dffea94fad2114c6d8058671779fad84d64a9ceab770b",
+  "shape": [
+   6
+  ]
+ },
+ "o2/length_moments": {
+  "length": {
+   "dtype": "int64",
+   "sha256": "f23d672bb9b341f9afa8498423b75deb80e726145969391d4b9392464c2298ee",
+   "shape": [
+    16
+   ]
+  },
+  "moments": {
+   "dtype": "float64",
+   "sha256": "44e3807266f29a7f392b0a4ed16ed3e8ccd1156616ee282fe3c9f14fa05915ae",
+   "shape": [
+    16,
+    5
+   ]
+  },
+  "share": {
+   "dtype": "float64",
+   "sha256": "703682a62f6cd2d0bfc5fd886e98451448cfe78970df404e407a55554790e3d6",
+   "shape": [
+    16
+   ]
+  }
+ },
+ "o2/log_mellin:q1": "0x1.0000000000000p-50",
+ "o2/log_mellin:q2": "-0x1.39fd7ce2e3566p+3",
+ "o2/log_mellin_complex": {
+  "dtype": "complex128",
+  "sha256": "d6e49de81ba0a686e68afe39d123b5253e6ed254adaf6c46701e78b7383e5024",
+  "shape": [
+   3
+  ]
+ },
+ "o2/log_mellin_line": {
+  "dtype": "complex128",
+  "sha256": "9015a82f37e11f2ce59a9e23884135546f66984f53aea1f6231216f6989c92bd",
+  "shape": [
+   8
+  ]
+ },
+ "o2/log_mellin_many": {
+  "dtype": "float64",
+  "sha256": "3a9855979d1b3e4b716d4675d63bde646dc65b0d2f2faf1b5d5c67a47dc0403b",
+  "shape": [
+   6
+  ]
+ },
+ "o2/saddlepoint": {
+  "cdf": "0x1.fffffffffffdfp-1",
+  "converged": "True",
+  "pdf": "0x1.89e03d9459b7dp-49",
+  "range": [
+   "0x1.a15296761a834p+2",
+   "0x1.fce5eb5405428p+6"
+  ],
+  "sf": "0x1.0800000000000p-48",
+  "t": "0x1.719a99c9db23cp-1",
+  "x": "0x1.0b7d8a5db3756p+6"
+ },
+ "o2/spectra_by_length": {
+  "measure": "'generated'",
+  "spacing": "0x1.9f42c83845d40p+1",
+  "surprisal": {
+   "dtype": "float64",
+   "sha256": "f8fb86a0ef7e958621d0c2601ddd93a4b8a8f5c966cf7480d52fc7ba74226405",
+   "shape": [
+    64
+   ]
+  },
+  "weights": {
+   "dtype": "float64",
+   "sha256": "aa43802eb667537ee6522da8141fc1b5f2aa9e3b06e7f5bc09de84d890cd02b0",
+   "shape": [
+    9,
+    64
+   ]
+  }
+ },
+ "o2/spectrum": {
+  "measure": "'generated'",
+  "spacing": "0x1.9f42c83845d40p+1",
+  "surprisal": {
+   "dtype": "float64",
+   "sha256": "f8fb86a0ef7e958621d0c2601ddd93a4b8a8f5c966cf7480d52fc7ba74226405",
+   "shape": [
+    64
+   ]
+  },
+  "total": "0x1.fe93ec6ff2726p-1",
+  "weights": {
+   "dtype": "float64",
+   "sha256": "78ce967bc46cdaa9ca48a57c64a113ef2d56ca5a38f6fd894961fa679a77b965",
+   "shape": [
+    64
+   ]
+  }
+ },
+ "o2/spectrum_pair": {
+  "counting": {
+   "dtype": "float64",
+   "sha256": "8010c632e1492df14ac5b4ee67164cc63d42d037971b8f9bbef4bba7cb28cb45",
+   "shape": [
+    64
+   ]
+  },
+  "generated": {
+   "dtype": "float64",
+   "sha256": "78ce967bc46cdaa9ca48a57c64a113ef2d56ca5a38f6fd894961fa679a77b965",
+   "shape": [
+    64
+   ]
+  },
+  "spacing": "0x1.9f42c83845d40p+1",
+  "surprisal": {
+   "dtype": "float64",
+   "sha256": "f8fb86a0ef7e958621d0c2601ddd93a4b8a8f5c966cf7480d52fc7ba74226405",
+   "shape": [
+    64
+   ]
+  }
+ },
+ "o2/surprisal_by_depth": {
+  "by_depth": {
+   "dtype": "float64",
+   "sha256": "06f0f1278903a0ef2fdfdcafd17b5c5cfa6c55a7bad04bf2043098de7fd17ad6",
+   "shape": [
+    15
+   ]
+  },
+  "depth": {
+   "dtype": "int64",
+   "sha256": "4107167d6f03f7cb8e829358a6fb9c09ff16b19adc550b79d4874e76e96849bb",
+   "shape": [
+    15
+   ]
+  },
+  "length_constant": "-0x1.fe05ab0112cffp+1",
+  "total": "0x1.84eae781896e0p+3"
+ },
+ "o2/surprisal_cdf": {
+  "dtype": "float64",
+  "sha256": "4bcba66b4c6e18e8482d670ba501c3bb9d3909c8f5697351e0ffd7daacad5e66",
+  "shape": [
+   3
+  ]
+ },
+ "o2/surprisal_cumulants": {
+  "dtype": "float64",
+  "sha256": "5a15d00549c801461bc23dac86409b6509ec10414f63f0438a3c9deff147c891",
+  "shape": [
+   4
+  ]
+ },
+ "o2/surprisal_distribution": {
+  "length": {
+   "dtype": "int64",
+   "sha256": "fdb5fe2efd7fd0ffa98784e5da857e0d6c24011baeffb6c354a000d2275daaf3",
+   "shape": [
+    15
+   ]
+  },
+  "mean": {
+   "dtype": "float64",
+   "sha256": "65449386ba327170ecdb3ab8170db9a2deabbea1d317051bc78e303e8caf3aa4",
+   "shape": [
+    15
+   ]
+  },
+  "std": {
+   "dtype": "float64",
+   "sha256": "e8e21cbb59373eff3d146c94c5188a981b793622f6e8db3db67b05ecfad18875",
+   "shape": [
+    15
+   ]
+  },
+  "variance": {
+   "dtype": "float64",
+   "sha256": "ea862ad0d51a9b227e315b760c306bdf8a1faa8ebed15da33c21c1ac4d868ebc",
+   "shape": [
+    15
+   ]
+  },
+  "weight": {
+   "dtype": "float64",
+   "sha256": "1fee1572444a6d0a5ab40b7d2a743e07f77265b65336551b5c5894b0a67b772b",
+   "shape": [
+    15
+   ]
+  }
+ },
+ "o2/surprisal_moments": {
+  "dtype": "float64",
+  "sha256": "a755dfea43983b3f64dcdefc316ff0e7c778212c1905a9d133522a9b8e84ec24",
+  "shape": [
+   5
+  ]
+ },
+ "o2/surprisal_pdf": {
+  "dtype": "float64",
+  "sha256": "7a71a14987821a9920166ae91eed6f8fd4abb278127cc1f67c69b3c1af138bd6",
+  "shape": [
+   3
+  ]
+ },
+ "o2/surprisal_range": [
+  "0x1.a15296761a834p+2",
+  "0x1.fce5eb5405428p+6"
+ ],
+ "o2/surprisal_stats": {
+  "excess_kurtosis": "0x1.c3c631265b187p+0",
+  "mean": "0x1.84eae781896e6p+3",
+  "skewness": "0x1.28b0e18f45ed9p+0",
+  "std": "0x1.953d5bda3a8cbp+1",
+  "variance": "0x1.40bd99aab21b0p+3"
+ },
+ "o3/cgf": "-0x1.d42f17e7c2500p+1",
+ "o3/cgf_jet": {
+  "K": "0x1.0b2945cb01e43p+2",
+  "K1": "0x1.0669361ca139dp+4",
+  "K2": "0x1.fb59314e8f9f6p+7"
+ },
+ "o3/diversity_profile": {
+  "D0": "0x1.deae71abd7943p+64",
+  "D1": "0x1.a6b654ece7705p+10",
+  "D2": "0x1.5b71d41b4b516p+10",
+  "entropy_nats": "0x1.dbb60af35c09ap+2"
+ },
+ "o3/effective_diversity": "0x1.a6b654ece7705p+10",
+ "o3/entropy": "0x1.dbb60af35c09ap+2",
+ "o3/entropy:base2": "0x1.57272cb1ff91dp+3",
+ "o3/hill_curve": {
+  "hill": {
+   "dtype": "float64",
+   "sha256": "be43c2414f3f4fc6cdbe94a942a70cb21a46159e928da18d0f08863c098c0c23",
+   "shape": [
+    6
+   ]
+  },
+  "orders": {
+   "dtype": "float64",
+   "sha256": "4d1c9fe700016aaffef79b0e9798435c433962f4a4dd424c5417e2f9024ac027",
+   "shape": [
+    6
+   ]
+  }
+ },
+ "o3/hill_number:q1": "0x1.a6b654ece7705p+10",
+ "o3/hill_number:q2": "0x1.5b71d41b4b516p+10",
+ "o3/hill_numbers": {
+  "dtype": "float64",
+  "sha256": "be43c2414f3f4fc6cdbe94a942a70cb21a46159e928da18d0f08863c098c0c23",
+  "shape": [
+   6
+  ]
+ },
+ "o3/hill_profile": {
+  "dtype": "float64",
+  "sha256": "4d2a1996704cce4409464f42a59e1b066824dc777145d669a6d174d79d621413",
+  "shape": [
+   6
+  ]
+ },
+ "o3/length_moments": {
+  "length": {
+   "dtype": "int64",
+   "sha256": "f23d672bb9b341f9afa8498423b75deb80e726145969391d4b9392464c2298ee",
+   "shape": [
+    16
+   ]
+  },
+  "moments": {
+   "dtype": "float64",
+   "sha256": "825a20c36837a0e2aeab06cae8fcae7aadaaa0cb076fe98122b55fbf8e1990e3",
+   "shape": [
+    16,
+    5
+   ]
+  },
+  "share": {
+   "dtype": "float64",
+   "sha256": "19a17fee94fe032c5bc06a505b9dc61a44954b560caadd6b1b567b73d38ec7b9",
+   "shape": [
+    16
+   ]
+  }
+ },
+ "o3/log_mellin:q1": "0x1.9800000000000p-46",
+ "o3/log_mellin:q2": "-0x1.cf295d68d5512p+2",
+ "o3/log_mellin_complex": {
+  "dtype": "complex128",
+  "sha256": "d702ba14346dd88127201b272f5fbe8e0bab333cdde083dae3a9c1d7bdffef93",
+  "shape": [
+   3
+  ]
+ },
+ "o3/log_mellin_line": {
+  "dtype": "complex128",
+  "sha256": "cdad1599659987e69d20420be47efed658b8287add76f04fb6246cb3bbee4357",
+  "shape": [
+   8
+  ]
+ },
+ "o3/log_mellin_many": {
+  "dtype": "float64",
+  "sha256": "2acf96750ffcb9890bc303c1321cbc2c299d75dac91c26259717a28f6f9c6838",
+  "shape": [
+   6
+  ]
+ },
+ "o3/saddlepoint": {
+  "cdf": "0x1.0000000000000p+0",
+  "converged": "True",
+  "pdf": "0x1.deef911528b03p-58",
+  "range": [
+   "0x1.a0a70ab22b3dcp+2",
+   "0x1.17448aa721886p+7"
+  ],
+  "sf": "0x0.0p+0",
+  "t": "0x1.5fca85f8742e4p-1",
+  "x": "0x1.2449c2fcb2e25p+6"
+ },
+ "o3/spectra_by_length": {
+  "measure": "'generated'",
+  "spacing": "0x1.c7c3d3f209ab6p+1",
+  "surprisal": {
+   "dtype": "float64",
+   "sha256": "a785f75da27e125c4700e9722a6c88798d2f06113d018e2e4b3701d1668f00a0",
+   "shape": [
+    64
+   ]
+  },
+  "weights": {
+   "dtype": "float64",
+   "sha256": "2d286f092dcba5acfc98804b608e3ea3a78752c3928f65003bc65a98fb7c1d71",
+   "shape": [
+    9,
+    64
+   ]
+  }
+ },
+ "o3/spectrum": {
+  "measure": "'generated'",
+  "spacing": "0x1.c7c3d3f209ab6p+1",
+  "surprisal": {
+   "dtype": "float64",
+   "sha256": "a785f75da27e125c4700e9722a6c88798d2f06113d018e2e4b3701d1668f00a0",
+   "shape": [
+    64
+   ]
+  },
+  "total": "0x1.fffffffd581aep-1",
+  "weights": {
+   "dtype": "float64",
+   "sha256": "cb2009980be3028f776b85054542f8137c86fd9ff537439fee887e67e471c86c",
+   "shape": [
+    64
+   ]
+  }
+ },
+ "o3/spectrum_pair": {
+  "counting": {
+   "dtype": "float64",
+   "sha256": "1de45a4ac09acb97564d6e2a5a4e12e9933fb6e79629346abc941bf2190e2d54",
+   "shape": [
+    64
+   ]
+  },
+  "generated": {
+   "dtype": "float64",
+   "sha256": "cb2009980be3028f776b85054542f8137c86fd9ff537439fee887e67e471c86c",
+   "shape": [
+    64
+   ]
+  },
+  "spacing": "0x1.c7c3d3f209ab6p+1",
+  "surprisal": {
+   "dtype": "float64",
+   "sha256": "a785f75da27e125c4700e9722a6c88798d2f06113d018e2e4b3701d1668f00a0",
+   "shape": [
+    64
+   ]
+  }
+ },
+ "o3/surprisal_by_depth": {
+  "by_depth": {
+   "dtype": "float64",
+   "sha256": "92403d234330169184a89c0bcdf9f746a6f72f37d3beeaf4da3ce0eb96b6456f",
+   "shape": [
+    15
+   ]
+  },
+  "depth": {
+   "dtype": "int64",
+   "sha256": "4107167d6f03f7cb8e829358a6fb9c09ff16b19adc550b79d4874e76e96849bb",
+   "shape": [
+    15
+   ]
+  },
+  "length_constant": "-0x1.9a7fef8f7d9e4p-2",
+  "total": "0x1.dbb60af35c054p+2"
+ },
+ "o3/surprisal_cdf": {
+  "dtype": "float64",
+  "sha256": "1cb9526002749bf7db3add02746edb3f16074ca43b7879618e71190e56ed2191",
+  "shape": [
+   3
+  ]
+ },
+ "o3/surprisal_cumulants": {
+  "dtype": "float64",
+  "sha256": "e706d40c2f0c8765081e9ab543505c59f07ca2955fef139bfa14668714cd8771",
+  "shape": [
+   4
+  ]
+ },
+ "o3/surprisal_distribution": {
+  "length": {
+   "dtype": "int64",
+   "sha256": "fdb5fe2efd7fd0ffa98784e5da857e0d6c24011baeffb6c354a000d2275daaf3",
+   "shape": [
+    15
+   ]
+  },
+  "mean": {
+   "dtype": "float64",
+   "sha256": "b3f0125975ad4747fa0ae5a1471dc64fc316dfa632efcc4685cf3f46927eb94c",
+   "shape": [
+    15
+   ]
+  },
+  "std": {
+   "dtype": "float64",
+   "sha256": "bb4d91c7a999dc0981e7364a843faa79844ee93caf16e73061ff0d2fad72bc1e",
+   "shape": [
+    15
+   ]
+  },
+  "variance": {
+   "dtype": "float64",
+   "sha256": "c5b8233018c9628977ba386dd09075f84ad6d2bda2031076c275fb870073be4d",
+   "shape": [
+    15
+   ]
+  },
+  "weight": {
+   "dtype": "float64",
+   "sha256": "1fee1572444a6d0a5ab40b7d2a743e07f77265b65336551b5c5894b0a67b772b",
+   "shape": [
+    15
+   ]
+  }
+ },
+ "o3/surprisal_moments": {
+  "dtype": "float64",
+  "sha256": "6eab4b94670ed6b71e6c38c655ca6c151c8566c1653f38d2970480e9dfd63e1b",
+  "shape": [
+   5
+  ]
+ },
+ "o3/surprisal_pdf": {
+  "dtype": "float64",
+  "sha256": "6b4587c572329b38184734954b06f3a981a52d05381a175c44f10fe2e81a90c0",
+  "shape": [
+   3
+  ]
+ },
+ "o3/surprisal_range": [
+  "0x1.a0a70ab22b3dcp+2",
+  "0x1.17448aa721886p+7"
+ ],
+ "o3/surprisal_stats": {
+  "excess_kurtosis": "0x1.f9de45985de97p+4",
+  "mean": "0x1.dbb60af35c09ap+2",
+  "skewness": "0x1.df572bed5d163p+1",
+  "std": "0x1.9d7bd85665fedp-1",
+  "variance": "0x1.4dec69f82f780p-1"
+ }
+}

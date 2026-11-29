@@ -951,3 +951,89 @@ BeamError beam_partition_functions(BeamModel *m, const uint32_t *work,
                         "%s: a partition function could not be computed", who);
     return BEAM_OK;
 }
+
+/**
+ * The same for several models over the same lengths -- the same tables
+ * under different weights, which is what the orders of one Mellin call are
+ * -- into `log_z[j][L]` for model `j`.
+ *
+ * One model at a time, each waits for its longest length: a sweep is one
+ * thread's, so a team wider than the lengths has nothing to do, and ten
+ * orders cost ten times one. Here a few models are equipped together and
+ * every one of their (model, length) sweeps goes into ONE loop, longest
+ * lengths first.
+ *
+ * A FEW, and not as many as the budget holds (`BEAM_LOGZ_TOGETHER`). Each
+ * model's sweeps read that model's linear rows, and thirty-one copies in
+ * flight is thirty-one times the rows for the caches to hold. Measured on a
+ * 293,000-sequence repertoire whose rows are 107 MB, thirty-one orders on
+ * eight threads and on twenty-four: one at a time 11.2 s and 6.7 s, two at
+ * a time 10.7 s and 4.7 s, four 10.7 s and 4.7 s, all thirty-one 24.2 s and
+ * 23.2 s.
+ *
+ * A sweep is `beam_compute_log_z` on a model carrying its linear rows, as it
+ * is in `beam_partition_functions`, so each number is the one that function
+ * returns for that model alone. A model whose rows do not fit beside the
+ * others' is handed to that function by itself, which has two more routes
+ * to the same number.
+ */
+#define BEAM_LOGZ_TOGETHER 4u
+
+BeamError beam_partition_functions_together(BeamModel *const *ms, uint32_t n,
+                                            const uint32_t *work, uint32_t nw,
+                                            double *const *log_z,
+                                            const char *who) {
+    uint32_t done = 0;
+    while (done < n) {
+        const BeamModel *first = ms[done];
+        const uint64_t per_len = beam_logz_sweep_bytes(first->n_states,
+                                                       first->n_residues,
+                                                       first->state_shift);
+        /* How many of the models left can be equipped at once, beside a
+         * sweep. One alone is `beam_partition_functions`'s to equip. */
+        uint32_t k = 0;
+        uint64_t held = 0u;
+        while (nw && n - done > 1u && done + k < n && k < BEAM_LOGZ_TOGETHER) {
+            BeamModel *m = ms[done + k];
+            const uint64_t got = beam_row_scratch_install(m, per_len + held);
+            if (!m->row_lin_store[BEAM_FWD]) {
+                beam_row_scratch_drop(m);
+                break;
+            }
+            held += got;
+            ++k;
+        }
+        if (k == 0u) {
+            const BeamError e = beam_partition_functions(ms[done], work, nw,
+                                                         log_z[done], who);
+            if (e != BEAM_OK) return e;
+            ++done;
+            continue;
+        }
+
+        uint32_t conc = beam_budget_concurrency(per_len, k * nw);
+        const uint64_t room = beam_model_memory_budget() - held;
+        if (per_len && room / per_len < conc) conc = (uint32_t)(room / per_len);
+        BeamWorst failed = BEAM_OK;
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic, 1) \
+                reduction(max:failed) num_threads(conc ? (int)conc : 1)
+#endif
+        for (int64_t i = 0; i < (int64_t)k * nw; ++i) {
+            /* Every model's longest length before anyone's next. */
+            const uint32_t len = work[(uint32_t)i / k];
+            const uint32_t j = done + (uint32_t)i % k;
+            double z = 0.0;
+            const BeamError e = beam_compute_log_z(ms[j], len, &z, NULL);
+            if (e != BEAM_OK) failed = beam_worst_of(failed, e);
+            else log_z[j][len] = z;
+        }
+        for (uint32_t j = 0; j < k; ++j) beam_row_scratch_drop(ms[done + j]);
+        if (failed != BEAM_OK)
+            return BEAM_FAIL(beam_worst_error(failed),
+                            "%s: a partition function could not be computed",
+                            who);
+        done += k;
+    }
+    return BEAM_OK;
+}

@@ -3,6 +3,7 @@
  * @brief Entropy and Hill numbers.
  */
 #include "beam/internal.h"
+#include "beam/math_internal.h"
 
 
 /* ── Entropy and Hill numbers ────────────────────────────────── */
@@ -358,6 +359,43 @@ BeamError beam_model_hill_number(const BeamModel *m, double alpha,
     double mx = -INFINITY;
     double *terms = (double *)malloc(m->n_len_slots * sizeof(double));
     if (!terms) return BEAM_EALLOC("the per-length Hill terms");
+
+    /*
+     * WHICH SUM, by the order's span (`beam_tilt_span`, math/mellin.c).
+     *
+     * Up to 230, on a model the transform sums as partition functions
+     * (`beam_tilt_is_partition`), the Mellin transform's: its per-length
+     * terms, added up as
+     * the transform adds them, so that D_q = exp(ln M(q) / (1 - q)) holds
+     * to the bit, a tilt the model already holds weights for is not swept
+     * again, and the terms are partition functions, several times faster
+     * than the sweep below.
+     *
+     * Past 700 the transform's as well, for another reason: the sweep below
+     * divides a layer's weights by the largest and exponentiates, and once
+     * the span passes what `exp` can hold it drops every edge more than
+     * 708 / q nats under the layer's best -- including, at a large order,
+     * the edges of the most probable sequence. `hill_number(3000)` came
+     * back 9,713 on a model whose mode has probability 0.239, above
+     * `hill_number(40)`; Hill numbers fall with the order. The transform's
+     * sweep keeps a maximum per order and is right there.
+     *
+     * In between, and below zero, the sweep below, as before: nothing in it
+     * can underflow, and it is the faster of the two.
+     */
+    const double span = alpha > 0.0 ? beam_tilt_span(m, alpha) : INFINITY;
+    if (alpha > 0.0 && beam_tilted_takes_partition_route()
+        && (beam_tilt_is_partition(m, alpha) || span > BEAM_TILT_EXP_SPAN)) {
+        const BeamError e = beam_mellin_terms(m, alpha, terms, &mx);
+        if (e != BEAM_OK) { free(terms); return e; }
+        if (mx == -INFINITY) { free(terms); *out = 0.0; return BEAM_OK; }
+        double acc = 0.0;
+        for (uint32_t L = 0; L < m->n_len_slots; ++L)
+            if (terms[L] != -INFINITY) acc += exp(terms[L] - mx);
+        free(terms);
+        *out = exp((mx + log(acc)) / (1.0 - alpha));
+        return BEAM_OK;
+    }
     for (uint32_t L = 0; L < m->n_len_slots; ++L) terms[L] = -INFINITY;
 
     uint32_t *work = (uint32_t *)malloc((size_t)m->n_len_slots * sizeof(uint32_t));
