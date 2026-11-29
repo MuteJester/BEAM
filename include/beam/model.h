@@ -533,6 +533,35 @@ BeamError beam_model_finalize(BeamModel *m);
 /** True once `beam_model_finalize` has succeeded. */
 bool beam_model_is_finalized(const BeamModel *m);
 
+/**
+ * @brief The log evidence of the model's counts under its prior.
+ *
+ * The quantity `beam_model_finalize` maximises to choose the prior's
+ * strengths, evaluated at any strengths. Every row of the model is a
+ * Dirichlet posterior centred on its parent, level k keeping the k residues
+ * nearest the scored one. `out_levels[k]`, for k = 0..order, is the
+ * Dirichlet-multinomial log likelihood of level k's observed rows -- the
+ * rows of BOTH experts, at every depth -- given centres built with the
+ * strengths below k:
+ *
+ *     sum_rows [ lnG(a) - lnG(n + a)
+ *                + sum_{x: n_x > 0} ( lnG(n_x + a m_x) - lnG(a m_x) ) ]
+ *
+ * with `a = alpha[k]`, `n_x` the row's counts and `m` its parent's
+ * prediction (the even 1/R below level 0). `out_length` is the same
+ * expression for the one row of the length histogram against the even
+ * distribution over the lengths the model prepares; it is 0 for a model on
+ * observed lengths, whose length prior has no strength. The hyperprior the
+ * fit adds is not included.
+ *
+ * `alpha` holds order + 1 strengths, or NULL for the model's own;
+ * `alpha_length` points at one, or is NULL for the model's own. Nothing of
+ * the model is changed.
+ */
+BeamError beam_model_log_evidence(const BeamModel *m, const double *alpha,
+                                  const double *alpha_length,
+                                  double *out_levels, double *out_length);
+
 /** Which lengths a finalize prepares; see `beam_model_set_lengths`. */
 typedef enum {
     BEAM_LENGTHS_ALL = 0,      /**< every length 1..max_length (the default) */

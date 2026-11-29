@@ -2739,6 +2739,95 @@ class BeamModel:
             surprisal=np.arange(bins) * spacing,
             spacing=spacing, survival=survival, prior=prior, lower=lower)
 
+    # ── Evidence ────────────────────────────────────────────────
+
+    def log_evidence(self, *, alpha=None, alpha_length=None,
+                     parts: bool = False):
+        """The log evidence of this model's counts under its prior: what the
+        prior strengths are fitted to, at any strengths.
+
+        Every row of a model is a Dirichlet posterior centred on its parent
+        row. Level ``k`` (``0..order``) keeps the ``k`` residues nearest the
+        scored one; its parent is level ``k - 1``, and below level 0 the even
+        ``1/n_residues``. The evidence of level ``k`` is the
+        Dirichlet-multinomial log likelihood of that level's observed rows
+        given those centres::
+
+            sum over rows of  lnG(a) - lnG(n + a)
+                              + sum over x with n_x > 0 of
+                                lnG(n_x + a * m_x) - lnG(a * m_x)
+
+        with ``a = alpha[k]``, ``n_x`` the row's counts, ``n`` their total
+        and ``m`` the parent's prediction, built with ``alpha[0..k-1]``.
+
+        What the number covers:
+
+        * **Tables**: every level ``0..order``, summed. A level's rows are
+          those of BOTH experts at every depth, so each residue of each
+          training sequence is counted twice per level: once predicted from
+          the residues before it at its distance from the start, once from
+          the residues after it at its distance from the end.
+        * **Lengths**: the one row of the length histogram against the even
+          distribution over the lengths the model prepares, at
+          ``alpha_length``. A model built with ``lengths="observed"`` has no
+          length strength and its length term is 0.
+        * **Not included**: the weak hyperprior the fit adds to each
+          strength, and the expert weights, which do not enter the counts.
+
+        Level 0 is centred on the even distribution, which no data moves,
+        so its term is a marginal likelihood outright. A higher level is
+        centred on the level below as estimated from the same counts, which
+        is what the fit maximises level by level; its term is a likelihood
+        given those centres. So for a merge,
+        ``evidence(a + b) - evidence(a) - evidence(b)`` at the SAME
+        strengths: the level-0 term is a log Bayes factor and its sign
+        reads directly, and the higher levels rank merges (a larger gain is a
+        better merge) without their zero being a boundary. ``parts=True``
+        gives the levels separately.
+
+        Args:
+            alpha: One strength for every level, or ``order + 1`` of them.
+                ``None`` uses the model's own (fitted or given).
+            alpha_length: The length strength. ``None`` uses the model's own.
+            parts: Return the terms instead of their sum.
+
+        Returns:
+            The total as a ``float``; or, with ``parts=True``, a dict with
+            ``levels`` (array of ``order + 1``), ``length`` and ``total``,
+            where ``total`` is the levels added in order and then the length.
+
+        Example:
+            >>> both = a.copy(); both.add(b)
+            >>> s = dict(alpha=1.0, alpha_length=1.0)
+            >>> both.log_evidence(**s) - a.log_evidence(**s) - b.log_evidence(**s)
+            41.7
+
+        Raises:
+            ValueError: if a strength is not finite and positive, if
+                ``alpha`` has the wrong number of entries, or if
+                ``alpha_length`` is given to a model on observed lengths.
+        """
+        from .config import _alpha_length, _alpha_levels
+        if isinstance(alpha, str) or isinstance(alpha_length, str):
+            raise ValueError("log_evidence() takes numbers for alpha and "
+                             "alpha_length, or None for the model's own")
+        cfg = self.config
+        levels = _alpha_levels(alpha, int(cfg["order"]))
+        length = _alpha_length(alpha_length)
+        if length is not None and cfg["lengths"] == "observed":
+            raise ValueError(
+                "this model takes the observed lengths as its length prior, "
+                "which has no strength and no evidence: leave alpha_length out")
+        got, length_term = _c.log_evidence(self._g, levels, length)
+        total = 0.0
+        for v in got:
+            total += v
+        total += length_term
+        if not parts:
+            return total
+        return {"levels": np.array(got, dtype=np.float64),
+                "length": length_term, "total": total}
+
     # ── Set operations ──────────────────────────────────────────
 
     def add(self, other: BeamModel, *, finalize: bool = True) -> None:

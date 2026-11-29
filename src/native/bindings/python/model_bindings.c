@@ -350,6 +350,49 @@ PyObject *py_subtract(PyObject *self, PyObject *args) {
     if (err != BEAM_OK) return set_beam_error(err);
     Py_RETURN_NONE;
 }
+/* (model, alpha: tuple of order + 1 floats or None, alpha_length: float or
+ * None) -> (tuple of order + 1 floats, float). */
+PyObject *py_log_evidence(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *alpha_obj, *len_obj;
+    if (!PyArg_ParseTuple(args, "OOO", &cap, &alpha_obj, &len_obj)) return NULL;
+    BeamModel *m = edge_from_capsule(cap);
+    if (!m) return NULL;
+    const uint32_t n = (uint32_t)beam_model_config(m)->order + 1u;
+    double alpha[BEAM_MAX_ORDER + 1], levels[BEAM_MAX_ORDER + 1];
+    double alpha_length = 0.0, length = 0.0;
+    if (alpha_obj != Py_None) {
+        if (!PyTuple_Check(alpha_obj) || (uint32_t)PyTuple_GET_SIZE(alpha_obj) != n) {
+            PyErr_Format(PyExc_ValueError, "alpha must be a tuple of %u floats",
+                         (unsigned)n);
+            return NULL;
+        }
+        for (uint32_t k = 0; k < n; ++k) {
+            alpha[k] = PyFloat_AsDouble(PyTuple_GET_ITEM(alpha_obj, k));
+            if (alpha[k] == -1.0 && PyErr_Occurred()) return NULL;
+        }
+    }
+    if (len_obj != Py_None) {
+        alpha_length = PyFloat_AsDouble(len_obj);
+        if (alpha_length == -1.0 && PyErr_Occurred()) return NULL;
+    }
+    BeamError err;
+    BEAM_PY_PLANNED_BEGIN
+    err = beam_model_log_evidence(m, alpha_obj != Py_None ? alpha : NULL,
+                                  len_obj != Py_None ? &alpha_length : NULL,
+                                  levels, &length);
+    BEAM_PY_PLANNED_END
+    if (err != BEAM_OK) return set_beam_error(err);
+    PyObject *out = PyTuple_New(n);
+    if (!out) return NULL;
+    for (uint32_t k = 0; k < n; ++k) {
+        PyObject *v = PyFloat_FromDouble(levels[k]);
+        if (!v) { Py_DECREF(out); return NULL; }
+        PyTuple_SET_ITEM(out, k, v);
+    }
+    return Py_BuildValue("(Nd)", out, length);
+}
+
 PyObject *py_add(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap, *other_cap;
