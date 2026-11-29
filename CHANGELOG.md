@@ -15,6 +15,27 @@ thirteen significant digits rather than to the last bit; that and the other
 exceptions are listed under Changed.
 
 ### Added
+- Changing a model in place: `add_sequences` and `remove_sequences` take raw
+  sequences, and they, `add` and `subtract` accept `finalize=False` to
+  postpone the rebuild to `finalize()` or to the next call that needs the
+  model. The result is the model built from scratch, to the bit.
+- `lengths=` on the constructor: `"observed"` prepares only the lengths in
+  the data, with exactly their observed frequencies, and a list prepares
+  exactly the lengths listed. A length that was not prepared scores `-inf`.
+- Nucleotide models at order 1 and order 0. At order 0 each expert is one
+  residue distribution per position. `coarsened(order)` derives a
+  lower-order model from a model's counts.
+- Scoring helpers: `BEAM.log_pseq_matrix` and
+  `BEAM.log_pseq_by_position_matrix` (many models at once),
+  `log_pseq_by_position_batch`, `log_pseq_ratio_by_position`,
+  `log_pseq_region` (a stretch of a sequence, and one stretch given
+  another), `log_pseq_substitutions` (every single-residue change),
+  `log_pseq_leave_one_out` and `consensus`.
+- `calibrate_against(source)`: the exact distribution of one model's score
+  among another model's sequences, with `tail="lower"` on `pvalue`, `scale`
+  and `scale_score` for the share that scores at least as well.
+- `log_evidence()`: the log evidence the prior strengths are fitted to, at
+  the model's own strengths or at given ones.
 - Nucleotide models of up to 512 bases, which covers the ~400-base reads
   this was built for with room to spare. Amino-acid models keep their
   limit of 255 residues.

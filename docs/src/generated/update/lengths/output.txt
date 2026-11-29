@@ -1,0 +1,3 @@
+every length  20 lengths   13 residues:   -1.417   11 residues:  -24.038
+observed       1 lengths   13 residues:   -1.415   11 residues:     -inf
+listed         3 lengths   13 residues:   -1.417   11 residues:     -inf
