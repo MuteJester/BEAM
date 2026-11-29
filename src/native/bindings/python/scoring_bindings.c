@@ -95,6 +95,46 @@ PyObject *py_log_pseq_matrix(PyObject *self, PyObject *args) {
     if (err != BEAM_OK) { Py_DECREF(bytes); return set_beam_error(err); }
     return bytes;
 }
+/* explain_batch(capsule, sequences): (forward bytes, backward bytes, width,
+ * lengths bytes) -- two C-order (n x width) float64 arrays, NaN past each
+ * sequence's end, and n uint32 lengths. */
+PyObject *py_explain_batch(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *seqs;
+    if (!PyArg_ParseTuple(args, "OO", &cap, &seqs)) return NULL;
+    BeamModel *m = edge_from_capsule(cap);
+    if (!m) return NULL;
+    Py_ssize_t n = 0;
+    const char **v = edge_borrow_strings(seqs, &n);
+    if (!v) return NULL;
+    size_t width = 1;
+    const size_t cap_len = (size_t)beam_model_config(m)->max_length;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        const size_t len = strlen(v[i]);
+        if (len > width) width = len < cap_len ? len : cap_len;
+    }
+    const size_t cells = (size_t)n * width;
+    PyObject *fb = PyBytes_FromStringAndSize(NULL, (Py_ssize_t)(cells * sizeof(double)));
+    PyObject *bb = PyBytes_FromStringAndSize(NULL, (Py_ssize_t)(cells * sizeof(double)));
+    PyObject *lb = PyBytes_FromStringAndSize(NULL, (Py_ssize_t)((size_t)n * sizeof(uint32_t)));
+    if (!fb || !bb || !lb) {
+        Py_XDECREF(fb); Py_XDECREF(bb); Py_XDECREF(lb); PyMem_Free(v);
+        return NULL;
+    }
+    BeamError err;
+    BEAM_PY_PLANNED_BEGIN
+    err = beam_model_explain_batch(m, v, (uint32_t)n, (uint32_t)width,
+                                   (double *)PyBytes_AS_STRING(fb),
+                                   (double *)PyBytes_AS_STRING(bb),
+                                   (uint32_t *)PyBytes_AS_STRING(lb));
+    BEAM_PY_PLANNED_END
+    PyMem_Free(v);
+    if (err != BEAM_OK) {
+        Py_DECREF(fb); Py_DECREF(bb); Py_DECREF(lb);
+        return set_beam_error(err);
+    }
+    return Py_BuildValue("(NNnN)", fb, bb, (Py_ssize_t)width, lb);
+}
 /* log_pseq_substitutions(capsule, sequence): (bytes, length), the bytes
  * being a C-order (length x residues) float64 array. */
 PyObject *py_log_pseq_substitutions(PyObject *self, PyObject *args) {

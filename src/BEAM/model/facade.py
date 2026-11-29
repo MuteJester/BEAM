@@ -1400,6 +1400,168 @@ class BeamModel:
         out[-1] += self.log_length_prior(L)
         return out
 
+    def log_pseq_by_position_batch(self, sequences: Iterable[str]) -> np.ndarray:
+        """:meth:`log_pseq_by_position` for many sequences in one call.
+
+        Returns an ``(n_sequences, longest)`` float64 array whose row ``i``
+        is ``log_pseq_by_position(sequences[i])``, to the bit, followed by
+        ``nan`` up to the longest sequence. Sequences of one length fill the
+        array with no padding. Each length's share of ``ln Z(L)`` is worked
+        out once, however many sequences have that length.
+
+        Example:
+            >>> rows = model.log_pseq_by_position_batch(["ACGTAC", "ACGTTC"])
+            >>> rows.shape, np.nansum(rows, axis=1)       # the row sums are the scores
+            ((2, 6), array([-7.2, -9.8]))
+
+        Raises:
+            InvalidSequence: if a sequence is empty, longer than
+                ``max_length`` or outside the alphabet; the message names it.
+        """
+        if isinstance(sequences, (str, bytes)):
+            raise TypeError("log_pseq_by_position_batch() takes a list of "
+                            "sequences; for one use log_pseq_by_position()")
+        seqs = list(sequences)
+        for s in seqs:
+            if not isinstance(s, str):
+                raise TypeError(f"every sequence must be a str, got "
+                                f"{type(s).__name__}")
+        if not seqs:
+            return np.empty((0, 0), dtype=np.float64)
+        fwd, bwd, width, lens = _c.explain_batch(self._g, seqs)
+        n = len(seqs)
+        fwd = np.frombuffer(fwd, dtype=np.float64).reshape(n, width)
+        bwd = np.frombuffer(bwd, dtype=np.float64).reshape(n, width)
+        lens = np.frombuffer(lens, dtype=np.uint32)
+        w_f, w_b = (float(x) for x in self.config["weights"])
+        out = w_f * fwd + w_b * bwd
+        # The same arithmetic as the single call, a length at a time.
+        for L in np.unique(lens):
+            L = int(L)
+            rows = np.nonzero(lens == L)[0]
+            prior = self.log_length_prior(L)
+            if not math.isfinite(prior):
+                out[rows, L - 1] = -np.inf
+                continue
+            running = self.log_partition_by_layer(L)
+            shares = np.diff(np.concatenate(([0.0], running)))
+            block = out[rows, :L]
+            live = np.isfinite(block)
+            block[live] -= np.broadcast_to(shares, block.shape)[live]
+            block[:, -1] += prior
+            out[rows, :L] = block
+        return out
+
+    def log_pseq_ratio_by_position(self, other: BeamModel,
+                                   sequence) -> np.ndarray:
+        """Per-position log ratio between this model and ``other``:
+        :meth:`log_pseq_by_position` under this model minus under ``other``.
+
+        For one sequence, ``len(sequence)`` values whose sum is
+        ``self.log_pseq(s) - other.log_pseq(s)``: where along the sequence
+        one model explains it better than the other. For a list of
+        sequences, the difference of the two
+        :meth:`log_pseq_by_position_batch` arrays, ``nan``-padded alike.
+        Where both models give ``-inf`` the ratio is ``nan``.
+
+        Example:
+            >>> model.log_pseq_ratio_by_position(background, "ACGTAC")
+            array([ 0.1,  0.0,  1.9,  2.3, -0.2,  0.4])
+        """
+        if not isinstance(other, BeamModel):
+            raise TypeError(f"log_pseq_ratio_by_position() takes a BeamModel "
+                            f"to compare with, got {type(other).__name__}")
+        with np.errstate(invalid="ignore"):
+            if isinstance(sequence, str):
+                return (self.log_pseq_by_position(sequence)
+                        - other.log_pseq_by_position(sequence))
+            seqs = list(sequence)
+            return (self.log_pseq_by_position_batch(seqs)
+                    - other.log_pseq_by_position_batch(seqs))
+
+    def log_pseq_region(self, sequence: str, start: int, stop: int, *,
+                        given: tuple[int, int] | None = None) -> float:
+        """Log-probability of one stretch of a sequence, at the sequence's
+        length.
+
+        ``ln P(x[start:stop] = sequence[start:stop] | length)``: the exact
+        probability that a sequence of ``len(sequence)`` residues drawn from
+        the model carries these residues at these positions, whatever the
+        rest is. With ``given=(a, b)`` it is that probability among the
+        sequences that carry ``sequence[a:b]`` at ``a..b``: the conditional
+        of one stretch given another. Positions are 0-based and half-open,
+        as in a slice.
+
+        Everything is conditional on the length, so for any region::
+
+            log_pseq(s) == log_length_prior(len(s))
+                           + log_pseq_region(s, a, b)
+                           + log_pseq_region(s, 0, len(s), given=(a, b))
+
+        the whole is the region and then the rest given the region.
+
+        Example:
+            >>> model.log_pseq_region(s, 27, 40)               # the stretch alone
+            -4.1
+            >>> model.log_pseq_region(s, 27, 40, given=(0, 27))  # given what precedes it
+            -1.3
+
+        Each call is one exact sweep per probability asked for (two with
+        ``given``); see :class:`BEAM.query.BeamQuery` for conditions that are
+        not stretches of one sequence.
+
+        Raises:
+            ValueError: if a range is empty or runs outside the sequence, or
+                if the model produces no sequence of this length.
+            InvalidSequence: if the sequence is empty, longer than
+                ``max_length`` or outside the alphabet.
+            ImpossibleCondition: if the model cannot produce the ``given``
+                stretch, so there is nothing to condition on.
+        """
+        from ..query.conditions import Condition
+        from ..query.errors import ImpossibleCondition
+        if not isinstance(sequence, str):
+            raise TypeError(f"log_pseq_region() takes one sequence as a str, "
+                            f"got {type(sequence).__name__}")
+        L = len(sequence)
+        symbols = alphabets.symbols(self.alphabet)
+        if L == 0 or L > int(self.config["max_length"]) or any(
+                c not in symbols for c in sequence):
+            raise InvalidSequence(
+                f"log_pseq_region: the sequence is empty, longer than "
+                f"max_length ({self.config['max_length']}), or contains a "
+                f"character outside {symbols!r}")
+
+        def span(name, a, b):
+            a, b = operator.index(a), operator.index(b)
+            if not 0 <= a < b <= L:
+                raise ValueError(
+                    f"{name} [{a}, {b}) is not a non-empty range inside a "
+                    f"sequence of length {L}")
+            return a, b
+        start, stop = span("region", start, stop)
+        if given is not None:
+            given = span("given", *given)
+        if not math.isfinite(self.log_length_prior(L)):
+            raise ValueError(f"the model produces no sequence of length {L}, "
+                             f"so nothing at that length has a probability")
+        handle = self._g
+
+        def log_p(cond):
+            return float(_c.query_probability(handle, *cond._payload()))
+        region = Condition(L, self.alphabet).run(start, sequence[start:stop])
+        if given is None:
+            return log_p(region)
+        a, b = given
+        known = Condition(L, self.alphabet).run(a, sequence[a:b])
+        base = log_p(known)
+        if base == -math.inf:
+            raise ImpossibleCondition(
+                f"the model cannot produce {sequence[a:b]!r} at positions "
+                f"{a}..{b} of a length-{L} sequence, so nothing can be "
+                f"conditioned on it")
+        return log_p(region.run(a, sequence[a:b])) - base
+
     def log_partition_by_layer(self, length: int) -> np.ndarray:
         """``ln Z(L)`` split across the positions it is a product over.
 

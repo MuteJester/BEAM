@@ -694,6 +694,23 @@ BeamError beam_model_log_pseq_batch(const BeamModel *m,
                                        double *out);
 
 /**
+ * @brief `beam_model_explain` for many sequences in one call.
+ *
+ * `out_forward` and `out_backward` each hold `n * width` doubles, row-major:
+ * row `i` is sequence `i`'s per-position log-probabilities under the forward
+ * and the backward expert, as `beam_model_explain` gives them, and NaN from
+ * its length to `width`. `out_len[i]` receives its length. `width` must be
+ * at least the longest sequence.
+ *
+ * Refuses with `BEAM_ERR_INVALID_SEQUENCE`, naming the first, if a sequence
+ * is empty, longer than `max_length` or `width`, or outside the alphabet.
+ */
+BeamError beam_model_explain_batch(const BeamModel *m, const char *const *seqs,
+                                   uint32_t n, uint32_t width,
+                                   double *out_forward, double *out_backward,
+                                   uint32_t *out_len);
+
+/**
  * `beam_model_log_pseq` of every sequence under every model:
  * `out[i * n + j]` is sequence `j` under model `i`, the double
  * `beam_model_log_pseq_batch(models[i], ...)` writes at `j`. One parallel

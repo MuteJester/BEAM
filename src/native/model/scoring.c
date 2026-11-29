@@ -262,3 +262,50 @@ BeamError beam_model_explain(const BeamModel *m, const char *seq,
     if (out_len) *out_len = len;
     return BEAM_OK;
 }
+
+/*
+ * `beam_model_explain` for many sequences: row `i` of each output holds
+ * sequence `i`'s per-position values and NaN past its end. The values are
+ * that function's, cell for cell; the rows are independent, so they are
+ * filled in parallel.
+ */
+BeamError beam_model_explain_batch(const BeamModel *m, const char *const *seqs,
+                                   uint32_t n, uint32_t width,
+                                   double *out_forward, double *out_backward,
+                                   uint32_t *out_len) {
+    if (!m || (n && (!seqs || !out_forward || !out_backward || !out_len)))
+        return BEAM_ENULL(!m ? "model" : "sequences or an output buffer");
+    if (!m->finalized) return BEAM_ENOTBUILT();
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) num_threads(beam_threads())
+#endif
+    for (int64_t i64 = 0; i64 < (int64_t)n; ++i64) {
+        const size_t i = (size_t)i64;
+        double *f = out_forward + i * width, *b = out_backward + i * width;
+        for (uint32_t p = 0; p < width; ++p) { f[p] = NAN; b[p] = NAN; }
+        uint8_t buf[BEAM_LENGTH_BUFFER];
+        uint32_t len = 0;
+        out_len[i] = 0;
+        if (!seqs[i] || !beam_encode(m, seqs[i], buf, &len) || len > width)
+            continue;
+        out_len[i] = len;
+        for (uint32_t p = 0; p < len; ++p) {
+            const uint32_t x = buf[p];
+            f[p] = beam_mix(m, BEAM_FWD, p,
+                            beam_ctx_forward(buf, (int32_t)p, m->order,
+                                             m->n_alphabet), x);
+            b[p] = beam_mix(m, BEAM_BWD, len - 1u - p,
+                            beam_ctx_backward_finalized(buf, (int32_t)p, len,
+                                                        m->order, m->n_alphabet), x);
+        }
+    }
+    for (uint32_t i = 0; i < n; ++i)
+        if (out_len[i] == 0)
+            return BEAM_FAIL(BEAM_ERR_INVALID_SEQUENCE,
+                            "%s: sequence %u is empty, longer than max_length "
+                            "(%u), or contains a character outside the %u %s "
+                            "residues (%s)", __func__, (unsigned)i,
+                            (unsigned)m->max_len, (unsigned)m->n_residues,
+                            m->alpha->name, m->alpha->idx_to_char);
+    return BEAM_OK;
+}
