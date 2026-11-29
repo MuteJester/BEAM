@@ -130,6 +130,15 @@ BeamError beam_model_add(BeamModel *m, const BeamModel *o) {
                         (unsigned)m->order, (unsigned)m->max_len,
                         o->alpha->name,
                         (unsigned)o->order, (unsigned)o->max_len);
+    /* A model that lists its lengths has no place for another; refused
+     * before anything is added. */
+    if (m->lengths_mode == BEAM_LENGTHS_LISTED)
+        for (uint32_t L = 1; L < o->n_len_slots; ++L)
+            if (o->cnt_length[L] > 0.0 && !beam_model_lists_length(m, L))
+                return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                                "add: the operand holds sequences of length "
+                                "%u, which is not one of the lengths this "
+                                "model lists", (unsigned)L);
 
     if (!m->cfg.sparse && !o->cfg.sparse) {
         /* The dense traversal, kept exactly. */
@@ -240,4 +249,77 @@ BeamError beam_model_add_finalized(BeamModel *m, const BeamModel *o) {
     m->cfg.alpha_auto = auto_levels;
     m->cfg.alpha_length_auto = auto_length;
     return fe;
+}
+
+/* ── A lower order from the same counts ──────────────────────── */
+
+uint32_t beam_model_effective_order(const BeamModel *m) {
+    if (!m) return 0u;
+    return beam_top_is_parent(m) ? (uint32_t)m->order - 1u : (uint32_t)m->order;
+}
+
+/*
+ * A count row is (depth, context), the context packed most-distant-first, so
+ * the context an order-k model would have counted the same residue under is
+ * the low k digits: `c % radix^k`. Coarsening is that sum, row by row, and
+ * nothing else of the model is consulted -- the result is the model built at
+ * order k from the sequences these counts came from.
+ */
+BeamError beam_model_coarsen(const BeamModel *m, uint32_t order,
+                             BeamModel **out) {
+    if (!m || !out) return BEAM_ENULL(!m ? "model" : "output");
+    *out = NULL;
+    if (m->compacted) return BEAM_ECOMPACTED("its counts are gone");
+    const uint32_t have = beam_model_effective_order(m);
+    const uint32_t lowest = m->alpha->min_order == 1u ? 0u : m->alpha->min_order;
+    if (order > have || order < lowest)
+        return BEAM_ERANGE("coarsen: order=%u, and this %s model of order %u "
+                           "coarsens to an order in %u..%u", (unsigned)order,
+                           m->alpha->name, (unsigned)have, (unsigned)lowest,
+                           (unsigned)have);
+    BeamModelConfig cfg = m->cfg;
+    const uint32_t k = order ? order : 1u;       /* the order the tables keep */
+    cfg.order = (uint8_t)k;
+    /* The strengths of the levels kept carry over, given or to be fitted
+     * again; order 0 is order 1 with its top level pinned to its parent. */
+    for (uint32_t j = k + 1u; j <= BEAM_MAX_ORDER; ++j)
+        cfg.alpha[j] = BEAM_DEFAULT_ALPHA;
+    if (order == 0u) cfg.alpha[1] = INFINITY;
+    BeamModel *lo = beam_model_new(&cfg);
+    if (!lo) return beam_last_error();
+    lo->lengths_mode = m->lengths_mode;
+    memcpy(lo->lengths_listed, m->lengths_listed, sizeof lo->lengths_listed);
+
+    const uint32_t R = m->n_residues;
+    for (uint32_t d = 0; d < BEAM_DIRS; ++d) {
+        BeamCountWalk walk;
+        beam_count_walk_begin(&walk, m, (BeamDir)d);
+        uint32_t row = 0;
+        const double *src;
+        while ((src = beam_count_walk_next(&walk, &row)) != NULL) {
+            bool any = false;
+            for (uint32_t x = 0; x < R; ++x)
+                if (src[x] != 0.0) { any = true; break; }
+            if (!any) continue;
+            const uint32_t depth = row / m->n_ctx, c = row % m->n_ctx;
+            double *dst = beam_cnt_row_mut(lo, (BeamDir)d,
+                                           beam_row(lo, depth, c % lo->n_ctx),
+                                           true);
+            if (!dst) {
+                beam_model_destroy(lo);
+                return BEAM_EALLOC("a count row of the coarsened model");
+            }
+            for (uint32_t x = 0; x < R; ++x) dst[x] += src[x];
+        }
+    }
+    for (uint32_t L = 0; L < m->n_len_slots; ++L)
+        lo->cnt_length[L] = m->cnt_length[L];
+    lo->total_weight  = m->total_weight;
+    lo->n_observed    = m->n_observed;
+    lo->n_skipped     = m->n_skipped;
+    lo->observe_nanos = m->observe_nanos;
+    const BeamError e = beam_model_finalize(lo);
+    if (e != BEAM_OK) { beam_model_destroy(lo); return e; }
+    *out = lo;
+    return BEAM_OK;
 }

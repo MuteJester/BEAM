@@ -1,0 +1,148 @@
+---
+title: Scores across models, positions and regions
+description: Score many sequences under many models in one call, split scores by position, score a stretch of a sequence, every single-residue change, each member without itself, and one model against another.
+sidebar:
+  order: 12
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Example from '../../../components/Example.astro';
+
+**The question:** I have a score. Which model gives the best one, where along the sequence does
+it come from, and how unusual is it?
+
+Every call on this page returns the numbers the basic calls return (`log_pseq`,
+`log_pseq_by_position`), arranged for a larger question and computed in one pass. All
+logarithms are natural.
+
+## Many models at once
+
+`BEAM.log_pseq_matrix(models, sequences)` scores every sequence under every model. Row $i$ is
+what `models[i].log_pseq_batch(sequences)` returns.
+
+<Example src="detail/matrix" />
+
+The models may differ in alphabet, order and length; a sequence a model cannot read scores
+`-inf` under it.
+
+## By position
+
+`log_pseq_by_position(seq)` splits a score into one term per residue, and the terms add up to
+the score. Two calls extend it:
+
+- `log_pseq_by_position_batch(sequences)` returns the terms of many sequences as one array, one
+  row per sequence, filled with `nan` after the end of a shorter sequence;
+- `log_pseq_ratio_by_position(other, seq)` returns, position by position, this model's term
+  minus the other model's: positive where this model explains the residue better.
+
+<Example src="detail/by_position" />
+
+The ratio's terms add up to the difference of the two scores, $\ln P_A(s) - \ln P_B(s)$.
+`BEAM.log_pseq_by_position_matrix(models, sequences)` stacks the batch over several models, as
+an array of shape (models, sequences, positions).
+
+## A stretch of a sequence
+
+`log_pseq_region(seq, start, stop)` is the probability that a sequence of the same length
+carries the residues `seq[start:stop]` at those positions, whatever the rest of it is. With
+`given=(a, b)` it is the same probability among the sequences that carry `seq[a:b]`:
+
+$$
+\ln P(s_{\text{region}} \mid L)
+\qquad\text{and}\qquad
+\ln P(s_{\text{region}} \mid s_{\text{given}},\, L)
+$$
+
+Positions count from 0 and `stop` is excluded, as in a Python slice.
+
+<Example src="detail/region" />
+
+A whole sequence splits exactly into any stretch and the rest given that stretch:
+$\ln P(s \mid L) = \ln P(\text{region} \mid L) + \ln P(\text{rest} \mid \text{region}, L)$,
+where $\ln P(s \mid L)$ is `log_pseq(s) - log_length_prior(len(s))`.
+
+## Every single-residue change
+
+`log_pseq_substitutions(seq)` returns the score of every sequence that differs from `seq` at
+one position: an array with one row per position and one column per residue, in the alphabet's
+order. The column of the residue already there holds the sequence's own score.
+
+<Example src="detail/substitutions" />
+
+`consensus(length)` returns the most probable residue at each position of a length, as a
+string: the highest entry of each row of `positional_marginals(length)`.
+
+## Each member without itself
+
+A sequence scores higher under a model that was built with it. `log_pseq_leave_one_out`
+returns, for each sequence, its score under the model with that sequence's own counts removed:
+what `model.without([s]).log_pseq(s)` gives, for every member in one call.
+
+<Example src="detail/leave_one_out" />
+
+Pass `abundances=` to remove more than one copy of each. An entry is `nan` when removing the
+sequence would leave the model empty.
+
+## One model's scores under another model's sequences
+
+`calibrate()` gives the distribution of a model's score among its own sequences.
+`calibrate_against(source)` gives the distribution of the same score among sequences drawn from
+another model, at every length both produce. The two models need the same alphabet, `order`
+and `max_length`.
+
+<Example src="detail/cross_null" />
+
+With $U = -\ln P_{\text{model}}(s)$ for $s$ drawn from `source`:
+
+- `null.pvalue(length, u, tail="lower")` is $P(U \le u)$: the share of `source`'s sequences of
+  that length that score at least as well under the model;
+- `null.pvalue(length, u)` is $P(U \ge u)$, the share that score no better;
+- `scale_score(seq, null, tail="lower")` is $-\log_{10}$ of the first, so 3 means one sequence
+  in a thousand.
+
+Both tails are computed over every sequence `source` can produce, without sampling, so a
+probability of $10^{-30}$ is as available as one of $10^{-2}$.
+
+### How sure a tail is
+
+The scores are placed on a grid of `bins` cells, each `null.spacing` nats wide, and a
+sequence's probability lands within `length + 1` cells of its own score. `bounds=True` returns
+what that allows: two numbers the true probability lies between.
+
+- `null.pvalue(length, u, tail="lower", bounds=True)` returns `(low, high)`;
+- `scale_score(seq, null, tail="lower", bounds=True)` returns the same bracket as scores,
+  `(low, high)` with `low` $= -\log_{10}$ of the largest the probability could be.
+
+**To decide that a score is too good to be a draw from `source`, use the `high` probability**
+(the `low` score): if even the largest value the probability could take is below your
+threshold, the decision holds whatever the grid.
+
+More bins close the bracket. `calibrate_against` uses 16 bins for every residue of
+`max_length` by default, and at least 512; `calibrate()` uses 512. Every calibration reports
+its own grid:
+
+| Member | Meaning |
+|---|---|
+| `null.bins`, `null.spacing` | Number of cells, and the width of one in nats. |
+| `null.bins_per_residue` | `bins / max_length`. |
+| `null.is_fine_grained` | Whether the grid has at least 16 bins per residue. When `False`, a deep tail read from it is set by the grid: use more `bins`, or read it with `bounds=True`. |
+| `null.resolution(length)` | `(length + 1) * spacing`: how far, in nats, a sequence's probability can sit from its own score. |
+
+## Evidence of a model
+
+`log_evidence()` is the log probability of a model's counts under its
+[prior](/BEAM/explanations/how-beam-works/#sequences-the-model-has-never-seen): the quantity
+BEAM maximises when it chooses the prior strengths `alpha`. It can be evaluated at any
+strengths, so that different models are compared on equal terms.
+
+<Example src="detail/evidence" />
+
+`parts=True` returns the terms: one per level of the prior (`levels[k]` covers the counts
+that keep $k$ neighbouring residues, for both experts and every position), the term of the
+length histogram (`length`), and their sum (`total`). Pooling two models that describe the same
+sequences gains far more than pooling two that do not, which makes the gain a way to rank
+candidate pools.
+
+<Aside type="tip">
+Compare evidence at the same strengths: pass `alpha=` and `alpha_length=` to every call.
+</Aside>

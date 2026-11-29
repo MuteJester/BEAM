@@ -234,6 +234,10 @@ static void blend_top(const BeamModel *m, const HierScratch *h, uint32_t c,
     const uint32_t R = m->n_residues;
     const uint32_t k = m->order - 1u;
     const double *par = h->prob[k] + (size_t)(c % m->lo_ctx[k]) * R;
+    if (beam_top_is_parent(m)) {            /* the limit of the rule below */
+        memcpy(lp, par, (size_t)R * sizeof(double));
+        return;
+    }
     const double a = m->cfg.alpha[m->order], log_a = log(a);
     const double log_z = log(tot + a);
     for (uint32_t x = 0; x < R; ++x)
@@ -769,6 +773,8 @@ static BeamError evidence_collect(BeamModel *st, BeamDir dir, uint32_t k,
 static BeamError estimate_prior(BeamModel *st) {
     if (st->cfg.alpha_auto) {
         for (uint32_t k = 0; k <= st->order; ++k) {
+            /* A level pinned to its parent has no strength to estimate. */
+            if (k == st->order && beam_top_is_parent(st)) continue;
             Evidence e;
             memset(&e, 0, sizeof e);
             BeamError err = BEAM_OK;
@@ -786,7 +792,32 @@ static BeamError estimate_prior(BeamModel *st) {
             if (err != BEAM_OK) return err;
         }
     }
-    if (st->cfg.alpha_length_auto) {
+    if (st->lengths_mode == BEAM_LENGTHS_OBSERVED) {
+        /* The empirical prior has no strength to estimate. */
+    } else if (st->cfg.alpha_length_auto
+               && st->lengths_mode == BEAM_LENGTHS_LISTED) {
+        /* The same one row, over the listed lengths: their counts against
+         * the even distribution over them. */
+        Evidence e;
+        memset(&e, 0, sizeof e);
+        double *lm = (double *)malloc(st->max_len * sizeof(double));
+        double *cn = (double *)malloc(st->max_len * sizeof(double));
+        if (!lm || !cn) { free(lm); free(cn);
+            return BEAM_EALLOC("the length prior's evidence"); }
+        uint32_t k = 0;
+        double tot = 0.0;
+        for (uint32_t L = 1; L < st->n_len_slots; ++L) {
+            if (!beam_model_lists_length(st, L)) continue;
+            cn[k++] = st->cnt_length[L];
+            tot += st->cnt_length[L];
+        }
+        for (uint32_t j = 0; j < k; ++j) lm[j] = -log((double)k);
+        const bool ok = evidence_add(&e, cn, tot, lm, k);
+        free(lm); free(cn);
+        if (!ok) { evidence_free(&e); return BEAM_EALLOC("the length prior's evidence"); }
+        st->cfg.alpha_length = evidence_argmax(&e);
+        evidence_free(&e);
+    } else if (st->cfg.alpha_length_auto) {
         /* One row: the length histogram against the even distribution. */
         Evidence e;
         memset(&e, 0, sizeof e);
@@ -849,7 +880,34 @@ static BeamError finalize_tables(BeamModel *st) {
         return BEAM_FAIL(BEAM_ERR_EMPTY_INPUT,
                         "finalize: the length histogram is empty, so there is "
                         "nothing to build a length prior from");
-    {
+    if (st->lengths_mode == BEAM_LENGTHS_OBSERVED) {
+        /* The empirical prior, n_L / N: the limit of the one above as its
+         * strength goes to zero, and what a strength too small to add to a
+         * count already gave. A length nothing was observed at gets log 0,
+         * and so no partition function below. */
+        st->log_pi[0] = -INFINITY;
+        for (uint32_t L = 1; L < st->n_len_slots; ++L)
+            st->log_pi[L] = log(st->cnt_length[L] / tot);
+    } else if (st->lengths_mode == BEAM_LENGTHS_LISTED) {
+        /* The same smoothing, centred on the even distribution over the
+         * listed lengths; the rest have no mass. */
+        uint32_t k = 0;
+        for (uint32_t L = 1; L < st->n_len_slots; ++L) {
+            if (beam_model_lists_length(st, L)) { ++k; continue; }
+            if (st->cnt_length[L] > 0.0)
+                return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                                "finalize: the counts hold sequences of "
+                                "length %u, which is not one of the lengths "
+                                "this model lists", (unsigned)L);
+        }
+        const double a = st->cfg.alpha_length;
+        const double even = a / (double)k;
+        st->log_pi[0] = -INFINITY;
+        for (uint32_t L = 1; L < st->n_len_slots; ++L)
+            st->log_pi[L] = beam_model_lists_length(st, L)
+                          ? log((st->cnt_length[L] + even) / (tot + a))
+                          : -INFINITY;
+    } else {
         const double a = st->cfg.alpha_length;
         const double even = a / (double)st->max_len;
         st->log_pi[0] = -INFINITY;
@@ -1048,4 +1106,98 @@ BeamError beam_model_finalize(BeamModel *m) {
     const BeamError e = finalize_body(m);
     if (m) m->finalize_nanos += beam_now_nanos() - t0;
     return e;
+}
+
+/* ── The evidence, for a caller ──────────────────────────────── */
+
+/* One row against an even prediction over `k` cells, at strength `a`: the
+ * length histogram's term. Where `a / k` underflows it is the limit as the
+ * strength vanishes -- a row with one occupied cell is predicted by the even
+ * prior alone, and a row with several is infinitely unlikely. */
+static BeamError length_row_evidence(const double *cnt, uint32_t k, double a,
+                                     double *out) {
+    double tot = 0.0;
+    uint32_t occupied = 0;
+    for (uint32_t j = 0; j < k; ++j)
+        if (cnt[j] > 0.0) { tot += cnt[j]; ++occupied; }
+    if (occupied == 0) { *out = 0.0; return BEAM_OK; }
+    if (!(a / (double)k > 0.0)) {
+        *out = occupied == 1 ? -log((double)k) : -INFINITY;
+        return BEAM_OK;
+    }
+    Evidence e;
+    memset(&e, 0, sizeof e);
+    double *lm = (double *)malloc((size_t)k * sizeof(double));
+    if (!lm) return BEAM_EALLOC("the length prior's evidence");
+    for (uint32_t j = 0; j < k; ++j) lm[j] = -log((double)k);
+    const bool ok = evidence_add(&e, cnt, tot, lm, k);
+    free(lm);
+    if (!ok) { evidence_free(&e); return BEAM_EALLOC("the length prior's evidence"); }
+    *out = evidence_at(&e, a);
+    evidence_free(&e);
+    return isnan(*out) ? BEAM_EALLOC("the length prior's evidence") : BEAM_OK;
+}
+
+/*
+ * What `estimate_prior` maximises, at any strengths: level by level, through
+ * the functions it is fitted with. A level's evidence is collected on a
+ * shallow copy of the model carrying the strengths asked for, because the
+ * centres of level k are built from the strengths below it; nothing of the
+ * model is written.
+ */
+BeamError beam_model_log_evidence(const BeamModel *m, const double *alpha,
+                                  const double *alpha_length,
+                                  double *out_levels, double *out_length) {
+    if (!m || !out_levels || !out_length)
+        return BEAM_ENULL(!m ? "model" : "output buffer");
+    if (!m->finalized) return BEAM_ENOTBUILT();
+    BeamModel st = *m;
+    const bool pinned = beam_top_is_parent(m);
+    for (uint32_t k = 0; alpha && k <= m->order; ++k) {
+        if (pinned && k == m->order) continue;       /* not a strength */
+        if (!(alpha[k] > 0.0) || !isfinite(alpha[k]))
+            return BEAM_ERANGE("%s: alpha[%u] must be finite and positive, "
+                               "got %g", __func__, (unsigned)k, alpha[k]);
+        st.cfg.alpha[k] = alpha[k];
+    }
+    if (alpha_length && (!(*alpha_length > 0.0) || !isfinite(*alpha_length)))
+        return BEAM_ERANGE("%s: alpha_length must be finite and positive, got "
+                           "%g", __func__, *alpha_length);
+    if (alpha_length && m->lengths_mode == BEAM_LENGTHS_OBSERVED)
+        return BEAM_ERANGE("%s: this model takes the observed lengths as its "
+                           "length prior, which has no strength and no "
+                           "evidence", __func__);
+
+    for (uint32_t k = 0; k <= m->order; ++k) {
+        /* A level pinned to its parent is not part of the model. */
+        if (pinned && k == m->order) { out_levels[k] = 0.0; continue; }
+        Evidence e;
+        memset(&e, 0, sizeof e);
+        BeamError err = BEAM_OK;
+        for (uint32_t d = 0; d < BEAM_DIRS && err == BEAM_OK; ++d)
+            err = evidence_collect(&st, d, k, &e);
+        if (err == BEAM_OK) {
+            evidence_index_totals(&e);
+            out_levels[k] = evidence_at(&e, st.cfg.alpha[k]);
+            if (isnan(out_levels[k]))
+                err = BEAM_EALLOC("the evidence of a prior level");
+        }
+        evidence_free(&e);
+        if (err != BEAM_OK) return err;
+    }
+
+    *out_length = 0.0;
+    if (m->lengths_mode == BEAM_LENGTHS_OBSERVED) return BEAM_OK;
+    const double a = alpha_length ? *alpha_length : m->cfg.alpha_length;
+    if (m->lengths_mode == BEAM_LENGTHS_LISTED) {
+        double *cn = (double *)malloc(m->max_len * sizeof(double));
+        if (!cn) return BEAM_EALLOC("the length prior's evidence");
+        uint32_t k = 0;
+        for (uint32_t L = 1; L < m->n_len_slots; ++L)
+            if (beam_model_lists_length(m, L)) cn[k++] = m->cnt_length[L];
+        const BeamError err = length_row_evidence(cn, k, a, out_length);
+        free(cn);
+        return err;
+    }
+    return length_row_evidence(m->cnt_length + 1, m->max_len, a, out_length);
 }

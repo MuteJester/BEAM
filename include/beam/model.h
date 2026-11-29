@@ -534,6 +534,116 @@ BeamError beam_model_finalize(BeamModel *m);
 bool beam_model_is_finalized(const BeamModel *m);
 
 /**
+ * @brief The log evidence of the model's counts under its prior.
+ *
+ * The quantity `beam_model_finalize` maximises to choose the prior's
+ * strengths, evaluated at any strengths. Every row of the model is a
+ * Dirichlet posterior centred on its parent, level k keeping the k residues
+ * nearest the scored one. `out_levels[k]`, for k = 0..order, is the
+ * Dirichlet-multinomial log likelihood of level k's observed rows -- the
+ * rows of BOTH experts, at every depth -- given centres built with the
+ * strengths below k:
+ *
+ *     sum_rows [ lnG(a) - lnG(n + a)
+ *                + sum_{x: n_x > 0} ( lnG(n_x + a m_x) - lnG(a m_x) ) ]
+ *
+ * with `a = alpha[k]`, `n_x` the row's counts and `m` its parent's
+ * prediction (the even 1/R below level 0). `out_length` is the same
+ * expression for the one row of the length histogram against the even
+ * distribution over the lengths the model prepares; it is 0 for a model on
+ * observed lengths, whose length prior has no strength. The hyperprior the
+ * fit adds is not included.
+ *
+ * `alpha` holds order + 1 strengths, or NULL for the model's own;
+ * `alpha_length` points at one, or is NULL for the model's own. Nothing of
+ * the model is changed.
+ */
+BeamError beam_model_log_evidence(const BeamModel *m, const double *alpha,
+                                  const double *alpha_length,
+                                  double *out_levels, double *out_length);
+
+/**
+ * @brief The order a model has as a model: `cfg.order`, or one less when the
+ * top level is pinned to its parent.
+ *
+ * A nucleotide model may be built at order 1 with `cfg.alpha[1] = +inf`.
+ * That is the limit in which every top row equals its parent, so the model
+ * reads no context at all: each expert is a distribution over residues at
+ * each depth, and the model is their normalised product position by
+ * position. Its tables and its counts are still kept at order 1, which is
+ * what `cfg.order` reports; this reports 0.
+ */
+uint32_t beam_model_effective_order(const BeamModel *m);
+
+/**
+ * @brief A NEW, finalized model of a lower order from this model's counts.
+ *
+ * The counts are summed over the residues the lower order drops, which
+ * gives the counts a model built at that order from the same sequences
+ * would hold; the rest of the configuration carries over, with the
+ * strengths of the levels kept (estimated again where they were estimated).
+ * With integer abundances the result is that model to the bit; fractional
+ * abundances are summed in another order and can differ in the last digit.
+ *
+ * `order` runs from the model's own (a copy) down to the alphabet's lowest;
+ * for nucleotides that is 0, returned as order 1 with its top level pinned
+ * (see `beam_model_effective_order`). `m` is not changed. The caller owns
+ * `*out`.
+ */
+BeamError beam_model_coarsen(const BeamModel *m, uint32_t order,
+                             BeamModel **out);
+
+/** Which lengths a finalize prepares; see `beam_model_set_lengths`. */
+typedef enum {
+    BEAM_LENGTHS_ALL = 0,      /**< every length 1..max_length (the default) */
+    BEAM_LENGTHS_OBSERVED = 1, /**< the lengths the counts contain           */
+    BEAM_LENGTHS_LISTED = 2    /**< the lengths given                        */
+} BeamLengths;
+
+/**
+ * Choose which lengths a finalize prepares.
+ *
+ * A finalize computes a partition function per prepared length, and at a
+ * large `max_length` that is most of what it costs. A model that will only
+ * ever score a few lengths can say so. Not part of `BeamModelConfig`: it is
+ * a secondary setting, and a model that never calls this is untouched.
+ *
+ * BEAM_LENGTHS_ALL, the default, prepares every length 1..max_length under
+ * the smoothed prior `P(L) = (n_L + alpha_length / max_length) / (N +
+ * alpha_length)`. `lengths` is ignored.
+ *
+ * BEAM_LENGTHS_OBSERVED prepares the lengths the counts contain, under the
+ * EMPIRICAL prior `P(L) = n_L / N` -- the limit of the smoothed one as its
+ * strength goes to zero, and bit for bit what an `alpha_length` too small
+ * to add to a count gave. The configured strength is not used and not
+ * estimated. `lengths` is ignored.
+ *
+ * BEAM_LENGTHS_LISTED prepares the `n` lengths in `lengths`, under the
+ * smoothed prior spread over those `k` distinct lengths instead of over all
+ * of them, `P(L) = (n_L + alpha_length / k) / (N + alpha_length)`. Listing
+ * every length is BEAM_LENGTHS_ALL. A sequence of a length that is not
+ * listed is refused where it is observed or added.
+ *
+ * A sequence of a length that was not prepared has probability zero and
+ * scores `-inf`.
+ *
+ * The model is left unfinalized; finalize it before reading it. A model
+ * with listed lengths cannot be saved: the file has no place for the list.
+ *
+ * @return BEAM_ERR_PARAM_OUT_OF_RANGE for an unknown mode, an empty list, a
+ *         length outside 1..max_length, or counts already held at a length
+ *         the list leaves out.
+ */
+BeamError beam_model_set_lengths(BeamModel *m, BeamLengths mode,
+                                 const uint32_t *lengths, uint32_t n);
+
+/** The mode last set, BEAM_LENGTHS_ALL for a model never told otherwise. */
+BeamLengths beam_model_lengths_mode(const BeamModel *m);
+
+/** Whether length `L` is one a BEAM_LENGTHS_LISTED model lists. */
+bool beam_model_lists_length(const BeamModel *m, uint32_t L);
+
+/**
  * Release the raw count tables, keeping only the finalized log-probability
  * tables. Roughly halves resident memory, at the cost of making `observe`,
  * `subtract`, `save` and re-`finalize` unavailable on this model.
@@ -613,6 +723,53 @@ BeamError beam_model_log_pseq_batch(const BeamModel *m,
                                        const char *const *seqs,
                                        uint32_t n,
                                        double *out);
+
+/**
+ * @brief `beam_model_explain` for many sequences in one call.
+ *
+ * `out_forward` and `out_backward` each hold `n * width` doubles, row-major:
+ * row `i` is sequence `i`'s per-position log-probabilities under the forward
+ * and the backward expert, as `beam_model_explain` gives them, and NaN from
+ * its length to `width`. `out_len[i]` receives its length. `width` must be
+ * at least the longest sequence.
+ *
+ * Refuses with `BEAM_ERR_INVALID_SEQUENCE`, naming the first, if a sequence
+ * is empty, longer than `max_length` or `width`, or outside the alphabet.
+ */
+BeamError beam_model_explain_batch(const BeamModel *m, const char *const *seqs,
+                                   uint32_t n, uint32_t width,
+                                   double *out_forward, double *out_backward,
+                                   uint32_t *out_len);
+
+/**
+ * `beam_model_log_pseq` of every sequence under every model:
+ * `out[i * n + j]` is sequence `j` under model `i`, the double
+ * `beam_model_log_pseq_batch(models[i], ...)` writes at `j`. One parallel
+ * loop over all of it, so many small models cost one team and not one each.
+ * `out` must have room for `n_models * n` doubles. The models need not
+ * share an alphabet, an order or a length.
+ *
+ * @return BEAM_ERR_NOT_BUILT if any model is not finalized.
+ */
+BeamError beam_models_log_pseq_batch(const BeamModel *const *models,
+                                     uint32_t n_models,
+                                     const char *const *seqs, uint32_t n,
+                                     double *out);
+
+/**
+ * `beam_model_log_pseq` of every sequence that differs from `seq` at one
+ * position: `out[i * R + a]` is `seq` with residue `a` at position `i`, for
+ * the `R` residues of the model's alphabet in table order. The cell of the
+ * residue `seq` already has at `i` is `seq`'s own score. Each value is the
+ * double `beam_model_log_pseq` returns for that string. `out` must have
+ * room for `strlen(seq) * R` doubles; `*out_len` receives the length.
+ *
+ * @return BEAM_ERR_INVALID_SEQUENCE if `seq` is empty, longer than
+ *         `max_length`, or contains a character outside the alphabet.
+ */
+BeamError beam_model_log_pseq_substitutions(const BeamModel *m,
+                                            const char *seq, double *out,
+                                            uint32_t *out_len);
 
 /**
  * `beam_model_log_pseq` for `n` sequences packed end to end, as a string
@@ -738,6 +895,31 @@ BeamError beam_model_spectrum(const BeamModel *m,
  * index past its own top. Size grids with this, which covers both.
  */
 double beam_model_accumulator_max(const BeamModel *m);
+
+/**
+ * @brief One model's surprisal spectrum under ANOTHER model's draws.
+ *
+ * `weights[b]` is the probability, under `source`, of the sequences of
+ * `length` whose surprisal `-ln P` under `m` falls in bin `b`: the joint
+ * probability with the length, so the bins and `out_unspellable` together
+ * total `source`'s prior of that length. `out_unspellable` receives the
+ * probability of the sequences `source` generates and `m` cannot spell,
+ * whose surprisal is infinite and which no bin holds.
+ *
+ * The grid, the splitting and the order of every sum are
+ * `beam_model_spectrum`'s, so with `source == m` (or a copy of it) the
+ * weights are that function's generated measure to the bit.
+ *
+ * The two models must have the same alphabet, order and max_length
+ * (`BEAM_ERR_VARIANT_MISMATCH` otherwise), and both must generate `length`.
+ * One histogram is kept per state, charged to the memory budget.
+ */
+BeamError beam_model_cross_spectrum(const BeamModel *m,
+                                    const BeamModel *source,
+                                    uint32_t length, uint32_t bins,
+                                    double spacing, double *weights,
+                                    double *out_unspellable,
+                                    double *out_spacing);
 
 /**
  * Both spectrum measures on ONE grid, split by the SAME fractions.

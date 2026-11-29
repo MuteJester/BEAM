@@ -27,7 +27,8 @@
 PyObject *py_new(PyObject *self, PyObject *args) {
     (void)self;
     BeamModelConfig cfg;
-    if (!edge_parse_config(args, &cfg, NULL, NULL)) return NULL;
+    PyObject *lengths = Py_None;
+    if (!edge_parse_config(args, &cfg, NULL, NULL, &lengths)) return NULL;
     BeamModel *m = beam_model_new(&cfg);
     /* set_beam_error carries the message AND the right exception type: a
      * model too large for the budget is a MemoryError, not a ValueError, and
@@ -35,6 +36,10 @@ PyObject *py_new(PyObject *self, PyObject *args) {
      * apart. Hard-coding ValueError here made every refusal look like a bad
      * argument and every refusal message unreachable. */
     if (!m) return set_beam_error(beam_last_error());
+    if (!edge_apply_lengths(m, lengths, !cfg.alpha_length_auto)) {
+        beam_model_destroy(m);
+        return NULL;
+    }
     return PyCapsule_New(m, BEAM_CAPSULE_NAME, capsule_destructor);
 }
 PyObject *py_observe(PyObject *self, PyObject *args) {
@@ -85,9 +90,9 @@ PyObject *py_is_finalized(PyObject *self, PyObject *arg) {
 }
 PyObject *py_build(PyObject *self, PyObject *args) {
     (void)self;
-    PyObject *seqs, *abund;
+    PyObject *seqs, *abund, *lengths = Py_None;
     BeamModelConfig cfg;
-    if (!edge_parse_config(args, &cfg, &seqs, &abund)) return NULL;
+    if (!edge_parse_config(args, &cfg, &seqs, &abund, &lengths)) return NULL;
 
     Py_ssize_t n = 0;
     const char **v = edge_borrow_strings(seqs, &n);
@@ -100,6 +105,12 @@ PyObject *py_build(PyObject *self, PyObject *args) {
     if (!m) {
         PyMem_Free(v); PyMem_Free(w);
         return set_beam_error(beam_last_error());
+    }
+
+    if (!edge_apply_lengths(m, lengths, !cfg.alpha_length_auto)) {
+        PyMem_Free(v); PyMem_Free(w);
+        beam_model_destroy(m);
+        return NULL;
     }
 
     BeamError err;
@@ -157,25 +168,53 @@ PyObject *py_config(PyObject *self, PyObject *arg) {
     BeamModel *m = edge_from_capsule(arg);
     if (!m) return NULL;
     const BeamModelConfig *c = beam_model_config(m);
-    PyObject *alpha = PyTuple_New((Py_ssize_t)c->order + 1);
+    /* The order the model has as a model: 0 for one whose top level is
+     * pinned, which has one strength and not two. */
+    const uint32_t order = beam_model_effective_order(m);
+    PyObject *alpha = PyTuple_New((Py_ssize_t)order + 1);
     if (!alpha) return NULL;
-    for (uint32_t k = 0; k <= c->order; ++k) {
+    for (uint32_t k = 0; k <= order; ++k) {
         PyObject *v = PyFloat_FromDouble(c->alpha[k]);
         if (!v) { Py_DECREF(alpha); return NULL; }
         PyTuple_SET_ITEM(alpha, (Py_ssize_t)k, v);
     }
+    /* `lengths`: None, "observed", or the listed lengths ascending. An
+     * observed model's prior is the empirical one, which has no strength:
+     * it reports zero, given, whatever the unused config field holds. */
+    const BeamLengths mode = beam_model_lengths_mode(m);
+    const bool observed = mode == BEAM_LENGTHS_OBSERVED;
+    PyObject *lengths;
+    if (observed) {
+        lengths = PyUnicode_FromString("observed");
+    } else if (mode == BEAM_LENGTHS_LISTED) {
+        PyObject *list = PyList_New(0);
+        for (uint32_t L = 1; list && L <= c->max_length; ++L) {
+            if (!beam_model_lists_length(m, L)) continue;
+            PyObject *v = PyLong_FromLong((long)L);
+            if (!v || PyList_Append(list, v) < 0) { Py_XDECREF(v); Py_CLEAR(list); break; }
+            Py_DECREF(v);
+        }
+        lengths = list ? PyList_AsTuple(list) : NULL;
+        Py_XDECREF(list);
+    } else {
+        lengths = Py_NewRef(Py_None);
+    }
+    if (!lengths) { Py_DECREF(alpha); return NULL; }
     PyObject *out = Py_BuildValue(
-        "{s:s,s:i,s:i,s:(dd),s:O,s:d,s:O,s:O,s:O}",
+        "{s:s,s:i,s:i,s:(dd),s:O,s:d,s:O,s:O,s:O,s:O}",
         "alphabet", beam_alphabet_info(c->alphabet)->name,
-        "order", (int)c->order,
+        "order", (int)order,
         "max_length", (int)c->max_length,
         "weights", c->weight_forward, c->weight_backward,
         "alpha", alpha,
-        "alpha_length", c->alpha_length,
+        "alpha_length", observed ? 0.0 : c->alpha_length,
         "alpha_auto", c->alpha_auto ? Py_True : Py_False,
-        "alpha_length_auto", c->alpha_length_auto ? Py_True : Py_False,
-        "sparse", c->sparse ? Py_True : Py_False);
+        "alpha_length_auto",
+        (c->alpha_length_auto && !observed) ? Py_True : Py_False,
+        "sparse", c->sparse ? Py_True : Py_False,
+        "lengths", lengths);
     Py_DECREF(alpha);
+    Py_DECREF(lengths);
     return out;
 }
 /*
@@ -197,13 +236,16 @@ PyObject *py_alphabet_info(PyObject *self, PyObject *arg) {
         return NULL;
     }
     return Py_BuildValue(
-        "{s:s,s:i,s:i,s:i,s:i,s:i,s:I,s:I,s:s#}",
+        "{s:s,s:i,s:i,s:i,s:i,s:i,s:i,s:I,s:I,s:s#}",
         "name", a->name,
         "id", (int)a->id,
         "residues", (int)a->residues,
         "radix", (int)a->radix,
         "default_order", (int)a->default_order,
         "max_order", (int)a->max_order,
+        /* The lowest order a caller may ask for: where the tables go down
+         * to order 1, order 0 is available as its pinned form. */
+        "min_order", (int)(a->min_order == 1u ? 0 : a->min_order),
         "default_max_length", (unsigned int)a->default_max_length,
         "max_max_length", (unsigned int)a->max_max_length,
         "symbols", a->idx_to_char, (Py_ssize_t)a->residues);
@@ -299,22 +341,88 @@ PyObject *py_set_prior(PyObject *self, PyObject *args) {
 PyObject *py_subtract(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap, *other_cap;
-    if (!PyArg_ParseTuple(args, "OO", &cap, &other_cap)) return NULL;
+    /* The third argument, true unless given: finalize afterwards. False
+     * leaves the counts changed and the model owing a finalize. */
+    int finalize = 1;
+    if (!PyArg_ParseTuple(args, "OO|p", &cap, &other_cap, &finalize)) return NULL;
     BeamModel *m = edge_from_capsule(cap);
     BeamModel *o = edge_from_capsule(other_cap);
     if (!m || !o) return NULL;
     BeamError err;
     BEAM_PY_PLANNED_BEGIN
     err = beam_model_subtract(m, o);
-    if (err == BEAM_OK) err = beam_model_finalize(m);
+    if (err == BEAM_OK && finalize) err = beam_model_finalize(m);
     BEAM_PY_PLANNED_END
     if (err != BEAM_OK) return set_beam_error(err);
     Py_RETURN_NONE;
 }
+/* (model, alpha: tuple of order + 1 floats or None, alpha_length: float or
+ * None) -> (tuple of order + 1 floats, float). */
+PyObject *py_log_evidence(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *alpha_obj, *len_obj;
+    if (!PyArg_ParseTuple(args, "OOO", &cap, &alpha_obj, &len_obj)) return NULL;
+    BeamModel *m = edge_from_capsule(cap);
+    if (!m) return NULL;
+    /* One strength per level the model has; a pinned level has none, and
+     * its slot is passed over by the C side. */
+    const uint32_t n = beam_model_effective_order(m) + 1u;
+    double alpha[BEAM_MAX_ORDER + 1] = {0}, levels[BEAM_MAX_ORDER + 1];
+    double alpha_length = 0.0, length = 0.0;
+    if (alpha_obj != Py_None) {
+        if (!PyTuple_Check(alpha_obj) || (uint32_t)PyTuple_GET_SIZE(alpha_obj) != n) {
+            PyErr_Format(PyExc_ValueError, "alpha must be a tuple of %u floats",
+                         (unsigned)n);
+            return NULL;
+        }
+        for (uint32_t k = 0; k < n; ++k) {
+            alpha[k] = PyFloat_AsDouble(PyTuple_GET_ITEM(alpha_obj, k));
+            if (alpha[k] == -1.0 && PyErr_Occurred()) return NULL;
+        }
+    }
+    if (len_obj != Py_None) {
+        alpha_length = PyFloat_AsDouble(len_obj);
+        if (alpha_length == -1.0 && PyErr_Occurred()) return NULL;
+    }
+    BeamError err;
+    BEAM_PY_PLANNED_BEGIN
+    err = beam_model_log_evidence(m, alpha_obj != Py_None ? alpha : NULL,
+                                  len_obj != Py_None ? &alpha_length : NULL,
+                                  levels, &length);
+    BEAM_PY_PLANNED_END
+    if (err != BEAM_OK) return set_beam_error(err);
+    PyObject *out = PyTuple_New(n);
+    if (!out) return NULL;
+    for (uint32_t k = 0; k < n; ++k) {
+        PyObject *v = PyFloat_FromDouble(levels[k]);
+        if (!v) { Py_DECREF(out); return NULL; }
+        PyTuple_SET_ITEM(out, k, v);
+    }
+    return Py_BuildValue("(Nd)", out, length);
+}
+
+/* coarsen(capsule, order): a new, finalized model of a lower order. */
+PyObject *py_coarsen(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap; unsigned int order;
+    if (!PyArg_ParseTuple(args, "OI", &cap, &order)) return NULL;
+    BeamModel *m = edge_from_capsule(cap);
+    if (!m) return NULL;
+    BeamModel *lo = NULL;
+    BeamError err;
+    BEAM_PY_PLANNED_BEGIN
+    err = beam_model_coarsen(m, order, &lo);
+    BEAM_PY_PLANNED_END
+    if (err != BEAM_OK) return set_beam_error(err);
+    PyObject *out = PyCapsule_New(lo, BEAM_CAPSULE_NAME, capsule_destructor);
+    if (!out) beam_model_destroy(lo);
+    return out;
+}
 PyObject *py_add(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap, *other_cap;
-    if (!PyArg_ParseTuple(args, "OO", &cap, &other_cap)) return NULL;
+    int finalize = 1;                      /* as in py_subtract */
+    if (!PyArg_ParseTuple(args, "OO|p", &cap, &other_cap, &finalize)) return NULL;
     BeamModel *m = edge_from_capsule(cap);
     BeamModel *o = edge_from_capsule(other_cap);
     if (!m || !o) return NULL;
@@ -322,7 +430,7 @@ PyObject *py_add(PyObject *self, PyObject *args) {
     BEAM_PY_PLANNED_BEGIN
     /* One step, so that adding into an empty model -- which is how `copy()`
      * is built -- finalizes as its source was finalized. */
-    err = beam_model_add_finalized(m, o);
+    err = finalize ? beam_model_add_finalized(m, o) : beam_model_add(m, o);
     BEAM_PY_PLANNED_END
     if (err != BEAM_OK) return set_beam_error(err);
     Py_RETURN_NONE;

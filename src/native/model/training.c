@@ -121,6 +121,19 @@ static BeamError observe_body(BeamModel *m,
                         "observe: the model is compacted, so its counts are "
                         "gone; build a fresh model instead");
     if (n == 0) return BEAM_OK;
+    /* A model that lists its lengths has no place for another. Refused
+     * before anything is counted, so a refusal leaves the model as it was. */
+    if (m->lengths_mode == BEAM_LENGTHS_LISTED) {
+        for (uint32_t i = 0; i < n; ++i) {
+            const size_t len = seqs[i] ? strlen(seqs[i]) : 0u;
+            if (len >= 1u && len <= m->max_len
+                && !beam_model_lists_length(m, (uint32_t)len))
+                return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                                "observe: sequence %u has length %u, which is "
+                                "not one of the lengths this model lists",
+                                (unsigned)i, (unsigned)len);
+        }
+    }
     /* The live cache is a projection of the finalized tables; anything
      * that changes the counts or rebuilds the tables makes it a record of
      * a model that no longer exists. Dropped BEFORE the change, so a

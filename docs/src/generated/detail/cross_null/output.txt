@@ -1,0 +1,5 @@
+CASSLAQGYEQYF   1.53e-04    3.81
+CASSLGQGYEQFF   6.55e-04    3.18
+CASSPGTGELFFF   3.96e-01    0.40
+default      512 bins of 0.213 nats   fine: True   between 9.64e-05 and 6.55e-04
+8192 bins   8192 bins of 0.013 nats   fine: True   between 1.02e-04 and 1.89e-04

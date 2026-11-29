@@ -1,0 +1,88 @@
+---
+title: Changing a model after it is built
+description: Add or remove sequences in place, rebuild once after many changes, prepare only the lengths you use, and derive a lower-order model from the same counts.
+sidebar:
+  order: 11
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Example from '../../../components/Example.astro';
+
+**The question:** my model exists and my data moved on. How do I change the model without
+building it again from every sequence?
+
+A model is its counts plus the tables built from them. Every method on this page changes the
+counts and rebuilds the tables, and gives the model you would get by building from scratch with
+the same sequences.
+
+## Add or remove sequences
+
+`add_sequences` and `remove_sequences` take raw sequences (and, optionally, their abundances)
+and change the model in place. Nothing else is read again.
+
+<Example src="update/add_remove" />
+
+Adding ten sequences and removing the same ten returns the model it was, to the last digit.
+
+| Call | Effect |
+|---|---|
+| `model.add_sequences(sequences, abundances=None)` | Counts the sequences into the model and rebuilds it. |
+| `model.remove_sequences(sequences, abundances=None)` | Takes their counts out and rebuilds it. Removing everything is refused. |
+
+## Many changes, one rebuild
+
+Rebuilding is the costly step. With `finalize=False` a change stops at the counts, and the
+model is rebuilt once: by `model.finalize()`, or by the next call that needs it (a score, a
+sample, a save).
+
+<Example src="update/deferred" />
+
+`finalize=False` is accepted by `add_sequences`, `remove_sequences`, `add` and `subtract`. The
+result is the model that rebuilding after every change gives.
+
+## Prepare only the lengths you use
+
+By default a model can produce every length up to `max_length`, and building it computes a
+normaliser $Z(L)$ for each of them. `lengths=` limits the model to the lengths you need, which
+makes building faster in proportion.
+
+<Example src="update/lengths" />
+
+| `lengths=` | Lengths the model produces | Length probabilities $\pi(L)$ |
+|---|---|---|
+| `None` (default) | every length from 1 to `max_length` | observed frequencies, smoothed over all of them |
+| `"observed"` | the lengths present in the data | exactly the observed frequencies |
+| a list, such as `[12, 13, 14]` | exactly the lengths listed | observed frequencies, smoothed over the list |
+
+A sequence of a length the model does not produce has probability 0 (`log_pseq` returns
+`-inf`), and a listed model refuses training sequences of any other length.
+
+<Aside type="tip">
+For a model that is rebuilt often, `lengths="observed"` together with fixed prior strengths
+(`alpha=1.0`, or any numbers) skips both the unused lengths and the search for the strengths.
+</Aside>
+
+## A lower order from the same counts
+
+The `order` of a model is how many neighbouring residues each expert reads. `coarsened(order)`
+returns a new model of a lower order from the counts the model already holds: the counts are
+summed over the neighbours the lower order no longer reads.
+
+<Example src="update/coarsen" />
+
+Each coarsened model equals the model built directly at that order from the same sequences.
+
+Nucleotide models go down to order 1 and order 0. At order 0 no neighbour is read: each expert
+holds one residue distribution per position, and the model is their normalised product,
+
+$$
+P(s \mid L) \;=\; \frac{1}{Z(L)} \prod_{i=1}^{L} q_F(s_i \mid i)^{w_F}\; q_B(s_i \mid L-i+1)^{w_B}
+$$
+
+- $q_F(s_i \mid i)$ is the smoothed frequency of residue $s_i$ at position $i$ counted from the
+  start, and $q_B(s_i \mid L-i+1)$ the same counted from the end;
+- $w_F$ and $w_B$ are the two experts' weights, $\tfrac{1}{2}$ each by default;
+- $Z(L)$ is the normaliser of length $L$.
+
+Order 0 and order 1 can also be built directly: `BeamModel(sequences, alphabet="nt", order=0)`.
+Amino-acid models start at order 2.

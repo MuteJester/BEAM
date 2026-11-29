@@ -201,6 +201,14 @@ struct BeamModel_ {
     bool     tables_all_finite;
 
     /**
+     * Which lengths a finalize prepares (`BeamLengths`,
+     * `beam_model_set_lengths`), and the listed ones as a bit per length:
+     * bit `L` of word `L / 64`. Zero, and so every length, unless set.
+     */
+    uint8_t  lengths_mode;
+    uint64_t lengths_listed[BEAM_MAX_LENGTH_CEILING / 64u + 1u];
+
+    /**
      * How many top rows of each direction the corpus observed: the rows a
      * finalize blended from counts, as against the ones that are their
      * nearest observed ancestor's. A fact about the corpus, so the same
@@ -231,6 +239,17 @@ struct BeamModel_ {
  */
 static inline size_t beam_n_table(const BeamModel *m) {
     return (size_t)m->max_len * m->n_ctx * m->n_residues;
+}
+
+/**
+ * Whether the top level is pinned to its parent: a top strength of +inf,
+ * the limit in which every top row equals the row one level down. Only an
+ * order-1 model may be built so, and it is then the model with no context:
+ * each expert a distribution over residues at each depth. The counts are
+ * still kept with one residue of context, so the model stays expandable.
+ */
+static inline bool beam_top_is_parent(const BeamModel *m) {
+    return m->cfg.alpha[m->order] == INFINITY;
 }
 
 #endif /* BEAM_INTERNAL_MODEL_STATE_H */

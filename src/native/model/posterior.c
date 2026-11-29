@@ -132,10 +132,12 @@ BeamError beam_model_set_prior(BeamModel *m, const double *alpha,
         return BEAM_FAIL(BEAM_ERR_NOT_BUILT,
                          "set_prior: the model is compacted, so the counts the "
                          "prior would be re-applied to are gone");
-    if (alpha && n_alpha != (uint32_t)m->order + 1u)
+    /* A level pinned to its parent has no strength, and keeps its pin. */
+    const uint32_t levels = beam_model_effective_order(m) + 1u;
+    if (alpha && n_alpha != levels)
         return BEAM_ERANGE("set_prior: %u strengths given, and an order-%u "
                            "model has %u levels (0..order)", (unsigned)n_alpha,
-                           (unsigned)m->order, (unsigned)m->order + 1u);
+                           (unsigned)(levels - 1u), (unsigned)levels);
     BeamModelConfig c = m->cfg;
     c.alpha_auto = (alpha == NULL);
     if (alpha) for (uint32_t k = 0; k < n_alpha; ++k) c.alpha[k] = alpha[k];

@@ -297,6 +297,14 @@ BeamError beam_model_save(const BeamModel *m, const char *path) {
     if (m->compacted)
         return BEAM_ECOMPACTED("there are no counts left to write; "
                                    "save before compacting");
+    /* The header has a strength and no set of lengths, and a file that
+     * loaded as a different model would be worse than no file. */
+    if (m->lengths_mode == BEAM_LENGTHS_LISTED)
+        return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                        "%s: this model prepares a list of lengths, which a "
+                        "model file cannot record; build it with every "
+                        "length or with the observed lengths to save it",
+                        __func__);
 
     FILE *f = fopen(path, "wb");
     if (!f) return BEAM_FAIL(BEAM_ERR_IO_OPEN,
@@ -317,8 +325,13 @@ BeamError beam_model_save(const BeamModel *m, const char *path) {
     h.order           = m->cfg.order;
     h.max_length      = m->cfg.max_length;
     h.storage_sparse  = m->cfg.sparse ? 1u : 0u;
+    /* A model that prepares its observed lengths is written as a length
+     * strength of exactly zero, given: the empirical prior is the smoothed
+     * one at strength zero, and no other model can have it, since a
+     * strength has to be positive. */
+    const bool observed = m->lengths_mode == BEAM_LENGTHS_OBSERVED;
     h.prior_auto      = (m->cfg.alpha_auto ? 1u : 0u)
-                      | (m->cfg.alpha_length_auto ? 2u : 0u);
+                      | (m->cfg.alpha_length_auto && !observed ? 2u : 0u);
     /* Any change to the counts clears `finalized`, so a finalized model's
      * strengths are the estimates for the counts written below. */
     h.flags           = m->finalized ? 1u : 0u;
@@ -328,7 +341,7 @@ BeamError beam_model_save(const BeamModel *m, const char *path) {
     h.weight_forward  = m->cfg.weight_forward;
     h.weight_backward = m->cfg.weight_backward;
     for (uint32_t k = 0; k <= BEAM_MAX_ORDER; ++k) h.alpha[k] = m->cfg.alpha[k];
-    h.alpha_length    = m->cfg.alpha_length;
+    h.alpha_length    = observed ? 0.0 : m->cfg.alpha_length;
     h.total_weight    = m->total_weight;
     h.n_observed      = m->n_observed;
     h.n_skipped       = m->n_skipped;
@@ -455,11 +468,22 @@ BeamModel *beam_model_load(const char *path) {
     cfg.alpha_length    = h.alpha_length;
     cfg.alpha_auto        = (h.prior_auto & 1u) != 0u;
     cfg.alpha_length_auto = (h.prior_auto & 2u) != 0u;
+    /* A strength of exactly zero, given: a model that prepares its observed
+     * lengths (see the writer). Its configured strength is not used, so it
+     * is left to its default and the mode is set once the model exists. */
+    const bool observed = !cfg.alpha_length_auto && cfg.alpha_length == 0.0;
+    if (observed) {
+        BeamModelConfig d;
+        beam_model_config_default_for((BeamAlphabet)h.alphabet, &d);
+        cfg.alpha_length = d.alpha_length;
+        cfg.alpha_length_auto = true;
+    }
 
     /* `beam_model_new` validates the configuration -- the prior's strengths
      * included -- and sets a precise error, passed through untouched. */
     BeamModel *m = beam_model_new(&cfg);
     if (!m) { fclose(f); return NULL; }
+    if (observed) (void)beam_model_set_lengths(m, BEAM_LENGTHS_OBSERVED, NULL, 0u);
 
     bool ok = true;
     for (uint32_t d = 0; d < BEAM_DIRS && ok; ++d) {

@@ -17,7 +17,7 @@ A probability distribution over amino-acid or nucleotide sequences, built from t
 ```python
 BeamModel(sequences, *, abundances=None, alphabet="aa", order=None,
           weights=(0.5, 0.5), max_length=None, alpha=None, alpha_length=None,
-          sparse=None)
+          sparse=None, lengths=None)
 ```
 
 | Parameter | Meaning |
@@ -25,10 +25,11 @@ BeamModel(sequences, *, abundances=None, alphabet="aa", order=None,
 | `sequences` | The training sequences. Empty strings, strings longer than `max_length` and strings with characters outside the alphabet are skipped and counted in `n_skipped`. |
 | `abundances` | How many cells (templates, reads) carry each sequence. Default: 1 each. Non-positive or non-finite values skip the sequence. |
 | `alphabet` | `"aa"` (the 20 amino acids, upper case) or `"nt"` (`A C G T N`, either case). Always named; never detected. |
-| `order` | How many neighbouring residues each expert looks at: 2 to 4 for `aa`, 2 to 9 for `nt`. Default 4 and 6. |
+| `order` | How many neighbouring residues each expert looks at: 2 to 4 for `aa`, 0 to 9 for `nt`. Default 4 and 6. At order 0 each expert is one residue distribution per position. |
 | `weights` | $(w_F, w_B)$: how much the start-anchored and end-anchored experts count in each residue's factor $q_F^{w_F} q_B^{w_B}$, where $q_F$ and $q_B$ are the two experts' probabilities of the residue. The default $(½, ½)$ is their geometric mean. Keep them summing to 1; `(1, 0)` or `(0, 1)` uses one expert alone. |
 | `max_length` | Longest sequence represented: 1 to 255 for `aa`, 1 to 512 for `nt`. At a high order the limit is lower, because the tables hold `max_length × radix**order` rows against a 32-bit row index: `nt` at order 9 reaches 426, and a refusal names the limit for your own order. Default 27 for `aa`, 81 for `nt`. `"data"` takes the longest training sequence the alphabet accepts, at least 2 and at most that limit (not with `from_sequence_file`, `from_parquet` or `builder`, which read the data once). |
 | `alpha`, `alpha_length` | Strengths of the [hierarchical prior](/BEAM/explanations/how-beam-works/#sequences-the-model-has-never-seen). Default: chosen from the data. |
+| `lengths` | Which lengths the model produces: `None` for every length up to `max_length` (default), `"observed"` for the lengths in the data with exactly their observed frequencies, or a list of lengths. See [Prepare only the lengths you use](/BEAM/guides/update-a-model/#prepare-only-the-lengths-you-use). |
 | `sparse` | Store only observed contexts (default). `False` stores every context: the same model, bit for bit, at gigabytes of memory for order 4. |
 
 ## Building from files
@@ -61,8 +62,19 @@ model and closes the builder, and `b.snapshot()` returns the model so far and ke
 | `log_pseq_file(path, sep="\t", column=0, has_header=False, out=None)`, `log_pseq_parquet(path, column=None, out=None)` | Every sequence of a delimited file or a parquet column (default `cdr3_aa`, `cdr3` for nucleotides), in file order. `out=` fills a preallocated array or memory map. |
 | `explain(seq)` | For each residue, the log probability from each expert (`forward`, `backward`) and their weighted combination (`combined` = $w_F$·`forward` + $w_B$·`backward`), with `log_length_prior` and `log_partition`; together they rebuild `log_pseq`, which is also returned. Raises `ValueError` naming why a sequence cannot be scored. See [Which residues drive a score](/BEAM/guides/score/#which-residues-drive-a-score). |
 | `log_pseq_by_position(seq)` | The score split per position; the sum is the score. |
+| `log_pseq_by_position_batch(seqs)` | The same for many sequences: an array with one row per sequence, `nan` after the end of a shorter one. |
+| `log_pseq_ratio_by_position(other, seq_or_list)` | Per position, this model's term minus `other`'s; the sum is the difference of the two scores. |
+| `log_pseq_region(seq, start, stop, *, given=None)` | $\ln P$ that a sequence of this length carries `seq[start:stop]` at those positions; with `given=(a, b)`, among sequences that carry `seq[a:b]`. |
+| `log_pseq_substitutions(seq)` | The score of every single-residue change of `seq`: an array of (positions × residues), residues in the alphabet's order. |
+| `log_pseq_leave_one_out(seqs, *, abundances=None)` | Each sequence's score under the model without that sequence's own counts; `nan` where nothing would be left. |
 | `calibrate(*, bins=512)`, `scale_score(seq_or_list, calibration)` | A score comparable across lengths: $-\log_{10}$ of the share of same-length sequences at least as surprising, computed from the model's own distribution of surprisal at each length. A score of 2 means the rarest 1% at any length. |
+| `calibrate_against(source, *, bins=None)` | The distribution of this model's score among sequences drawn from `source` (same alphabet, `order` and `max_length`), as a calibration. `calibration.pvalue(length, u, tail="lower")` and `scale_score(seq, calibration, tail="lower")` read the share of `source`'s sequences that score at least as well; with `bounds=True` each returns `(low, high)`, the two values the true answer lies between. `calibration.is_fine_grained`, `.bins_per_residue` and `.spacing` report whether the grid is fine enough for the model's `max_length`. |
 | `seq in model` | Whether `seq` has a non-zero probability. |
+
+Two functions score several models at once: `BEAM.log_pseq_matrix(models, seqs)` returns an
+array of (models × sequences) log probabilities, and
+`BEAM.log_pseq_by_position_matrix(models, seqs)` an array of (models × sequences × positions).
+See [Scores across models, positions and regions](/BEAM/guides/score-in-detail/).
 
 ## Generating
 
@@ -94,9 +106,11 @@ All computed directly over every sequence the model can produce, without simulat
 | `hill_profile(orders)` | Hill numbers at many orders at once, faster than `hill_numbers`. |
 | `path_count(length=None)` | Number of distinct sequences the model can produce. Every sequence up to `max_length` has some probability, so this is $R^L$ at length $L$ ($R$ = 20 amino acids or 5 nucleotides), summed over lengths by default. For diversity, use Hill numbers. |
 | `positional_marginals(length, *, clamp=None)` | An array with one row per position and one column per residue: $P(x_i = a \mid L)$, the probability that position $i$ holds residue $a$ at length $L$; the basis of a sequence logo. `clamp={position: residue}` conditions on residues pinned at some positions. |
+| `consensus(length)` | The most probable residue at each position of a length, as a string. |
 | `log_clamp_probability(length, clamp)` | $\ln P(\text{clamp} \mid L)$: the log probability that a length-$L$ sequence has the residues pinned by `clamp`. |
 | `surprisal_stats()` | Mean, variance, standard deviation, skewness and excess kurtosis of the surprisal $-\ln P(s)$ over the model's sequences. |
 | `surprisal_range()`, `dynamic_range(*, base=10)` | The smallest and largest surprisal of any sequence, and their span in orders of magnitude. |
+| `log_evidence(*, alpha=None, alpha_length=None, parts=False)` | Log probability of the model's counts under its prior, at the model's own strengths or at the ones given; `parts=True` returns the term of each prior level and of the length histogram. |
 | `pseq_analysis()` | The model's probability spectrum: `.atoms(bins)` gives (probability, number of sequences) pairs, the input to [publicness spectra](/BEAM/guides/publicness/). |
 | `insights` | Sequence logos; see [Insights and logos](/BEAM/reference/insights/). |
 
@@ -106,6 +120,9 @@ All computed directly over every sequence the model can produce, without simulat
 |---|---|
 | `a.merged(b)` | A new model with both models' counts: one pooled repertoire. |
 | `add(other)`, `subtract(other)` | Add or remove another model's counts, in place. |
+| `add_sequences(seqs, *, abundances=None)`, `remove_sequences(seqs, *, abundances=None)` | Add or remove raw sequences, in place. |
+| `finalize()` | Rebuilds the model after changes made with `finalize=False`, which `add`, `subtract`, `add_sequences` and `remove_sequences` accept to postpone the rebuild; the next call that needs the model also does it. |
+| `coarsened(order)` | A new model of a lower order from the same counts: the model built at that order from the same sequences. |
 | `without(other, *, abundances=None)` | A new model with `other`'s counts removed; `other` is a model or a list of sequences. |
 | `with_prior(prior, kappa=100)` | A new model updated towards `prior`'s probabilities; `posterior(prior, kappa=100)` does the same in place. |
 | `copy()` | An independent copy. |

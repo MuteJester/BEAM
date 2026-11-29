@@ -206,6 +206,18 @@ class BeamModel:
             every other row through its parent. ``False`` materialises every
             row -- the same model, bit for bit, at gigabytes for order 4 --
             and exists for equivalence checks.
+        lengths: Which lengths to prepare. Building a model computes a
+            normalising constant per length, which is most of the cost at a
+            large ``max_length``; a model that will only score a few lengths
+            can skip the rest. ``None``, the default, prepares every length
+            up to ``max_length``. ``"observed"`` prepares the lengths present
+            in the model, under the empirical length prior ``n_L / N``
+            (``alpha_length`` cannot be given with it). A list such as
+            ``[355, 358, 361]`` prepares exactly those, with the smoothed
+            prior above spread over the list; a sequence of any other length
+            is refused when it is observed or added. A sequence of a length
+            that was not prepared scores ``-inf``. A model with a list of
+            lengths cannot be saved to a file.
 
     Example:
         >>> model = BeamModel(sequences, abundances=counts)
@@ -213,7 +225,42 @@ class BeamModel:
         -13.268...
     """
 
-    __slots__ = ("_g", "_compacted")
+    # `_pending` holds the model's handle while a finalize is owed (see
+    # `finalize`), and `_g` is then unset: every call that reads the tables
+    # goes through `_g`, finds it missing and lands in `__getattr__`, which
+    # finalizes once and puts it back. A model that owes nothing never
+    # leaves the ordinary attribute path, so this costs it nothing.
+    __slots__ = ("_g", "_compacted", "_pending")
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "_pending":            # never set: nothing is owed
+            return None
+        if name == "_g":
+            handle = self._pending
+            if handle is not None:
+                _c.finalize(handle)       # a failure leaves the model owing
+                self._pending = None
+                self._g = handle
+                return handle
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def _handle(self) -> Any:
+        """The model's handle whether or not a finalize is owed: for the
+        calls that read or change counts and need no tables."""
+        handle = self._pending
+        return self._g if handle is None else handle
+
+    def _changed(self, handle: Any, finalized: bool) -> None:
+        """Record that the counts under `handle` changed, and whether the C
+        layer finalized afterwards."""
+        if finalized:
+            if self._pending is not None:
+                self._pending = None
+                self._g = handle
+        elif self._pending is None:
+            self._pending = handle
+            del self._g
 
     def __init__(
         self,
@@ -227,6 +274,7 @@ class BeamModel:
         alpha: float | Iterable[float] | None = None,
         alpha_length: float | None = None,
         sparse: bool | None = None,
+        lengths: str | Iterable[int] | None = None,
     ) -> None:
         seqs = list(sequences)
         if not seqs:
@@ -248,14 +296,18 @@ class BeamModel:
         cargs = _config_args(alphabet=alphabet, order=order,
                              max_length=max_length, weights=weights,
                              alpha=alpha, alpha_length=alpha_length,
-                             sparse=sparse)
+                             sparse=sparse, lengths=lengths)
         max_length = cargs[1]
-        _warn_if_expensive(max_length, alphabet, cap, n_over)
+        # The cost the warning is about is a partition function for every
+        # length up to max_length, which a model with chosen lengths does
+        # not compute. A clamp that drops sequences is still worth saying.
+        if lengths is None or n_over:
+            _warn_if_expensive(max_length, alphabet, cap, n_over)
 
         try:
             self._g = _c.build(seqs, abund, *cargs)
         except ValueError as exc:
-            if "configuration" in str(exc):
+            if "configuration" in str(exc) or "lists" in str(exc):
                 raise                       # already says what is wrong
             raise ValueError(self._build_failure_reason(
                 seqs, abund, max_length, alphabet, exc)) from None
@@ -981,6 +1033,54 @@ class BeamModel:
         return np.asarray(_c.log_pseq_batch(self._g, list(sequences)),
                           dtype=np.float64)
 
+    def log_pseq_substitutions(self, sequence: str) -> np.ndarray:
+        """:meth:`log_pseq` of every single-residue change of ``sequence``.
+
+        Returns a ``(len(sequence), n_residues)`` array: entry ``[i, a]`` is
+        the score of ``sequence`` with residue ``a`` at position ``i``, the
+        residues in the alphabet's order (``alphabets.symbols(self.alphabet)``,
+        ``"ACGTN"`` for nucleotides). The entry of the residue already at
+        ``i`` is the sequence's own score. Each value is what scoring that
+        string with :meth:`log_pseq_batch` returns, to the bit.
+
+        Example:
+            >>> scores = family.log_pseq_substitutions("ACGTTGCA")
+            >>> scores[3, 0]            # "ACGATGCA": A at position 3
+            -9.41...
+
+        Raises:
+            ValueError: if ``sequence`` is empty, longer than ``max_length``
+                or holds a character outside the alphabet.
+        """
+        if not isinstance(sequence, str):
+            raise TypeError(
+                f"log_pseq_substitutions() takes one sequence as a str, got "
+                f"{type(sequence).__name__}")
+        raw, length = _c.log_pseq_substitutions(self._g, sequence)
+        width = self.n_residues
+        return np.frombuffer(raw, dtype=np.float64,
+                             count=length * width).reshape(length, width).copy()
+
+    def consensus(self, length: int) -> str:
+        """The most probable residue at each position of a length-``length``
+        sequence, as a string.
+
+        The argmax of each row of :meth:`positional_marginals`; a tie goes to
+        the residue that comes first in the alphabet. It is the sequence of
+        per-position modes, which need not be the single most probable
+        sequence (see :meth:`top_k_sequences` for that).
+
+        Example:
+            >>> family.consensus(8)
+            'ACGTTGCA'
+
+        Raises:
+            ValueError: if the model has no sequences of this length.
+        """
+        marginals = self.positional_marginals(length)
+        symbols = alphabets.symbols(self.alphabet)
+        return "".join(symbols[int(a)] for a in np.argmax(marginals, axis=1))
+
     def log_pseq_arrow(self, array: Any) -> np.ndarray:
         """:meth:`log_pseq_batch` for a pyarrow string column, read straight
         from its buffers.
@@ -1299,6 +1399,168 @@ class BeamModel:
         out[live] -= shares[live]
         out[-1] += self.log_length_prior(L)
         return out
+
+    def log_pseq_by_position_batch(self, sequences: Iterable[str]) -> np.ndarray:
+        """:meth:`log_pseq_by_position` for many sequences in one call.
+
+        Returns an ``(n_sequences, longest)`` float64 array whose row ``i``
+        is ``log_pseq_by_position(sequences[i])``, to the bit, followed by
+        ``nan`` up to the longest sequence. Sequences of one length fill the
+        array with no padding. Each length's share of ``ln Z(L)`` is worked
+        out once, however many sequences have that length.
+
+        Example:
+            >>> rows = model.log_pseq_by_position_batch(["ACGTAC", "ACGTTC"])
+            >>> rows.shape, np.nansum(rows, axis=1)       # the row sums are the scores
+            ((2, 6), array([-7.2, -9.8]))
+
+        Raises:
+            InvalidSequence: if a sequence is empty, longer than
+                ``max_length`` or outside the alphabet; the message names it.
+        """
+        if isinstance(sequences, (str, bytes)):
+            raise TypeError("log_pseq_by_position_batch() takes a list of "
+                            "sequences; for one use log_pseq_by_position()")
+        seqs = list(sequences)
+        for s in seqs:
+            if not isinstance(s, str):
+                raise TypeError(f"every sequence must be a str, got "
+                                f"{type(s).__name__}")
+        if not seqs:
+            return np.empty((0, 0), dtype=np.float64)
+        fwd, bwd, width, lens = _c.explain_batch(self._g, seqs)
+        n = len(seqs)
+        fwd = np.frombuffer(fwd, dtype=np.float64).reshape(n, width)
+        bwd = np.frombuffer(bwd, dtype=np.float64).reshape(n, width)
+        lens = np.frombuffer(lens, dtype=np.uint32)
+        w_f, w_b = (float(x) for x in self.config["weights"])
+        out = w_f * fwd + w_b * bwd
+        # The same arithmetic as the single call, a length at a time.
+        for L in np.unique(lens):
+            L = int(L)
+            rows = np.nonzero(lens == L)[0]
+            prior = self.log_length_prior(L)
+            if not math.isfinite(prior):
+                out[rows, L - 1] = -np.inf
+                continue
+            running = self.log_partition_by_layer(L)
+            shares = np.diff(np.concatenate(([0.0], running)))
+            block = out[rows, :L]
+            live = np.isfinite(block)
+            block[live] -= np.broadcast_to(shares, block.shape)[live]
+            block[:, -1] += prior
+            out[rows, :L] = block
+        return out
+
+    def log_pseq_ratio_by_position(self, other: BeamModel,
+                                   sequence) -> np.ndarray:
+        """Per-position log ratio between this model and ``other``:
+        :meth:`log_pseq_by_position` under this model minus under ``other``.
+
+        For one sequence, ``len(sequence)`` values whose sum is
+        ``self.log_pseq(s) - other.log_pseq(s)``: where along the sequence
+        one model explains it better than the other. For a list of
+        sequences, the difference of the two
+        :meth:`log_pseq_by_position_batch` arrays, ``nan``-padded alike.
+        Where both models give ``-inf`` the ratio is ``nan``.
+
+        Example:
+            >>> model.log_pseq_ratio_by_position(background, "ACGTAC")
+            array([ 0.1,  0.0,  1.9,  2.3, -0.2,  0.4])
+        """
+        if not isinstance(other, BeamModel):
+            raise TypeError(f"log_pseq_ratio_by_position() takes a BeamModel "
+                            f"to compare with, got {type(other).__name__}")
+        with np.errstate(invalid="ignore"):
+            if isinstance(sequence, str):
+                return (self.log_pseq_by_position(sequence)
+                        - other.log_pseq_by_position(sequence))
+            seqs = list(sequence)
+            return (self.log_pseq_by_position_batch(seqs)
+                    - other.log_pseq_by_position_batch(seqs))
+
+    def log_pseq_region(self, sequence: str, start: int, stop: int, *,
+                        given: tuple[int, int] | None = None) -> float:
+        """Log-probability of one stretch of a sequence, at the sequence's
+        length.
+
+        ``ln P(x[start:stop] = sequence[start:stop] | length)``: the exact
+        probability that a sequence of ``len(sequence)`` residues drawn from
+        the model carries these residues at these positions, whatever the
+        rest is. With ``given=(a, b)`` it is that probability among the
+        sequences that carry ``sequence[a:b]`` at ``a..b``: the conditional
+        of one stretch given another. Positions are 0-based and half-open,
+        as in a slice.
+
+        Everything is conditional on the length, so for any region::
+
+            log_pseq(s) == log_length_prior(len(s))
+                           + log_pseq_region(s, a, b)
+                           + log_pseq_region(s, 0, len(s), given=(a, b))
+
+        the whole is the region and then the rest given the region.
+
+        Example:
+            >>> model.log_pseq_region(s, 27, 40)               # the stretch alone
+            -4.1
+            >>> model.log_pseq_region(s, 27, 40, given=(0, 27))  # given what precedes it
+            -1.3
+
+        Each call is one exact sweep per probability asked for (two with
+        ``given``); see :class:`BEAM.query.BeamQuery` for conditions that are
+        not stretches of one sequence.
+
+        Raises:
+            ValueError: if a range is empty or runs outside the sequence, or
+                if the model produces no sequence of this length.
+            InvalidSequence: if the sequence is empty, longer than
+                ``max_length`` or outside the alphabet.
+            ImpossibleCondition: if the model cannot produce the ``given``
+                stretch, so there is nothing to condition on.
+        """
+        from ..query.conditions import Condition
+        from ..query.errors import ImpossibleCondition
+        if not isinstance(sequence, str):
+            raise TypeError(f"log_pseq_region() takes one sequence as a str, "
+                            f"got {type(sequence).__name__}")
+        L = len(sequence)
+        symbols = alphabets.symbols(self.alphabet)
+        if L == 0 or L > int(self.config["max_length"]) or any(
+                c not in symbols for c in sequence):
+            raise InvalidSequence(
+                f"log_pseq_region: the sequence is empty, longer than "
+                f"max_length ({self.config['max_length']}), or contains a "
+                f"character outside {symbols!r}")
+
+        def span(name, a, b):
+            a, b = operator.index(a), operator.index(b)
+            if not 0 <= a < b <= L:
+                raise ValueError(
+                    f"{name} [{a}, {b}) is not a non-empty range inside a "
+                    f"sequence of length {L}")
+            return a, b
+        start, stop = span("region", start, stop)
+        if given is not None:
+            given = span("given", *given)
+        if not math.isfinite(self.log_length_prior(L)):
+            raise ValueError(f"the model produces no sequence of length {L}, "
+                             f"so nothing at that length has a probability")
+        handle = self._g
+
+        def log_p(cond):
+            return float(_c.query_probability(handle, *cond._payload()))
+        region = Condition(L, self.alphabet).run(start, sequence[start:stop])
+        if given is None:
+            return log_p(region)
+        a, b = given
+        known = Condition(L, self.alphabet).run(a, sequence[a:b])
+        base = log_p(known)
+        if base == -math.inf:
+            raise ImpossibleCondition(
+                f"the model cannot produce {sequence[a:b]!r} at positions "
+                f"{a}..{b} of a length-{L} sequence, so nothing can be "
+                f"conditioned on it")
+        return log_p(region.run(a, sequence[a:b])) - base
 
     def log_partition_by_layer(self, length: int) -> np.ndarray:
         """``ln Z(L)`` split across the positions it is a product over.
@@ -2332,7 +2594,9 @@ class BeamModel:
 
         cfg = self.config
         radix = n_res + 1
-        n_ctx = radix ** int(cfg["order"])
+        # An order-0 model keeps its tables with one residue of context, as
+        # an order-1 model does, and that is the space the rows index.
+        n_ctx = radix ** max(int(cfg["order"]), 1)
         out: dict[str, Any] = {
             "expected_length": float(total),
             "n_residues": int(n_res),
@@ -2448,7 +2712,8 @@ class BeamModel:
         return PseqAnalysis(self)
 
     def scale_score(self, sequence, calibration: Calibration, *,
-                    method: str = "pvalue"):
+                    method: str = "pvalue", tail: str = "upper",
+                    bounds: bool = False):
         """Length-normalised anomaly score; higher means more surprising.
 
         ``-log10 P(U >= -ln P(s))`` under ``calibration``, which is the model's
@@ -2473,9 +2738,24 @@ class BeamModel:
             sequence: A single string, or a sequence of strings.
             calibration: From :meth:`calibrate`.
             method: ``"pvalue"`` (default) or ``"robust"``.
+            tail: ``"upper"`` (default), or ``"lower"`` for
+                ``-log10 P(U <= -ln P(s))``: how rare a score this GOOD is.
+                With a calibration from :meth:`calibrate_against` it answers
+                how often a sequence of the other model scores as well under
+                this one as ``sequence`` does::
+
+                    null = model.calibrate_against(background)
+                    model.scale_score(seq, null, tail="lower")   # 6.2: 1 in 10^6.2
+
+            bounds: Return ``(low, high)`` instead of one score: the two
+                ends of what the calibration's grid can say (see
+                :meth:`Calibration.pvalue`). ``low`` comes from the largest
+                the tail probability could be, so it is the one to act on:
+                "this score is at least ``low``" holds at any resolution.
 
         Returns:
-            ``float`` for a single string, ``np.ndarray`` otherwise.
+            ``float`` for a single string, ``np.ndarray`` otherwise; with
+            ``bounds=True``, a pair of them.
         """
         # Local: constructed with the model, so a top-level import cycles.
         from ..analytics.calibration import Calibration
@@ -2488,7 +2768,16 @@ class BeamModel:
         u = -self.log_pseq_batch(seqs)
         lengths = np.fromiter((len(x) for x in seqs), dtype=np.int64,
                               count=len(seqs))
-        out = np.array([calibration.scale(int(L), float(v), method=method)
+        if bounds:
+            pairs = np.array([calibration.scale(int(L), float(v), method=method,
+                                                tail=tail, bounds=True)
+                              for L, v in zip(lengths, u)],
+                             dtype=np.float64).reshape(len(seqs), 2)
+            if single:
+                return float(pairs[0, 0]), float(pairs[0, 1])
+            return pairs[:, 0].copy(), pairs[:, 1].copy()
+        out = np.array([calibration.scale(int(L), float(v), method=method,
+                                          tail=tail)
                         for L, v in zip(lengths, u)], dtype=np.float64)
         return float(out[0]) if single else out
 
@@ -2513,10 +2802,81 @@ class BeamModel:
                 Must be at least ``max_length + 10``, the same floor
                 :meth:`spectrum` applies when it chooses its own spacing.
 
+        What is exact about the null: the total mass and the mean, and
+        that a sequence's mass lies within ``length + 1`` bins of its own
+        surprisal, one split per residue and one at the end. So a tail read
+        at ``u`` lies between the true tail at ``u - (length + 2) * spacing``
+        and at ``u + (length + 2) * spacing``, at any depth: nothing is
+        extrapolated and no mass is invented, and more ``bins`` narrow it.
+
         Raises:
             ValueError: if ``bins`` is below that floor, or if no length has
                 support.
         """
+        return self._calibration(bins, None)
+
+    def calibrate_against(self, source: BeamModel, *,
+                          bins: int | None = None) -> Calibration:
+        """The cross-model null: this model's surprisal under ANOTHER model's
+        draws.
+
+        :meth:`calibrate` is the law of ``-ln P`` under this model for a
+        sequence drawn from this model. This is the law of the same quantity
+        for a sequence drawn from ``source``, at every length both models
+        generate, in the same :class:`Calibration`: the same grid, the same
+        transport, and with ``source`` this model itself the same numbers to
+        the bit. It is exact in the sense :meth:`calibrate` is, both tails.
+
+        Example:
+            >>> null = model.calibrate_against(background)
+            >>> u = -model.log_pseq(s)
+            >>> null.pvalue(len(s), u, tail="lower")    # P(background scores this well)
+            3.1e-07
+            >>> model.scale_score(s, null, tail="lower")   # -log10 of it
+            6.5
+
+        ``tail="lower"`` is ``P(U <= u)``, summed from the bottom of the
+        grid, so a very small probability is a sum of small numbers and not
+        one minus a number near 1. A sequence ``source`` generates and this
+        model cannot spell has infinite surprisal: it is in every upper tail
+        and in no lower one.
+
+        Args:
+            source: A model with this one's alphabet, order and
+                ``max_length``.
+            bins: Resolution of the surprisal grid, as in :meth:`calibrate`.
+                ``None`` takes 16 bins for every residue of ``max_length``
+                and at least 512. The grid is what a deep tail is resolved
+                by: ``max_length + 9`` bins are headroom, so 512 of them on a
+                model of 361 bases leave 142 bins of 16 nats each, and a
+                tail of 1e-190 reads 1e-35 there. ``null.spacing`` is the
+                bin width in nats; a tail is settled once more bins stop
+                moving it. Cost grows in proportion to ``bins``.
+
+        Raises:
+            ValueError: if ``source`` has another alphabet, order or
+                ``max_length``, or if no length is generated by both.
+        """
+        if not isinstance(source, BeamModel):
+            raise TypeError(f"source must be a BeamModel, got "
+                            f"{type(source).__name__}")
+        mine, theirs = self.config, source.config
+        if any(mine[k] != theirs[k]
+               for k in ("alphabet", "order", "max_length")):
+            raise ValueError(
+                f"calibrate_against() needs a model with the same "
+                f"alphabet, order and max_length; this one is "
+                f"{mine['alphabet']} order {mine['order']} max_length "
+                f"{mine['max_length']} and the source is "
+                f"{theirs['alphabet']} order {theirs['order']} "
+                f"max_length {theirs['max_length']}")
+        if bins is None:
+            from ..analytics.calibration import Calibration
+            bins = max(512, Calibration.BINS_PER_RESIDUE * int(mine["max_length"]))
+        return self._calibration(bins, source)
+
+    def _calibration(self, bins: int, source: BeamModel | None) -> Calibration:
+        """:meth:`calibrate` (``source`` None) or :meth:`calibrate_against`."""
         # Imported here rather than at module scope: this class is
         # constructed with the model, so a top-level import would be a
         # cycle.
@@ -2531,6 +2891,7 @@ class BeamModel:
         spacing = hi * 1.02 / (bins - (int(self.config["max_length"]) + 9))
 
         survival: dict[int, np.ndarray] = {}
+        lower: dict[int, np.ndarray] = {}
         # pi(L) restricted to the covered lengths: what a pooled fallback null
         # has to be weighted by, so an uncovered length is scored against the
         # mixture the model actually generates rather than against a flat one.
@@ -2538,44 +2899,153 @@ class BeamModel:
         for L in range(len(self.length_pmf())):
             if not math.isfinite(self.log_length_prior(L)):
                 continue
-            w = self.spectrum(measure="generated", length=L, bins=bins,
-                              spacing=spacing)["weights"]
-            total = w.sum()
+            if source is None:
+                w = self.spectrum(measure="generated", length=L, bins=bins,
+                                  spacing=spacing)["weights"]
+                lost = 0.0
+            else:
+                if not math.isfinite(source.log_length_prior(L)):
+                    continue
+                raw, lost, _ = _c.cross_spectrum(self._g, source._g, L, bins,
+                                                 spacing)
+                w = np.frombuffer(raw, dtype=np.float64)
+            total = w.sum() + lost
             if total <= 0:
                 continue
-            # Survival is P(U >= u), so the tail accumulates from the top.
-            survival[L] = np.cumsum(w[::-1])[::-1] / total
+            # Survival is P(U >= u), so the tail accumulates from the top --
+            # and the lower tail from the bottom, each a sum of its own bins.
+            # What the scoring model cannot spell has infinite surprisal: it
+            # is in every upper tail and in no lower one.
+            survival[L] = (np.cumsum(w[::-1])[::-1] + lost) / total
+            lower[L] = np.cumsum(w) / total
             prior[L] = total
 
         if not survival:
-            raise ValueError("no length has support; nothing to calibrate")
+            raise ValueError(
+                "no length has support; nothing to calibrate" if source is None
+                else "no length is generated by both models; nothing to "
+                     "calibrate")
         return Calibration(
             surprisal=np.arange(bins) * spacing,
-            spacing=spacing, survival=survival, prior=prior)
+            spacing=spacing, survival=survival, prior=prior, lower=lower,
+            max_length=int(self.config["max_length"]))
+
+    # ── Evidence ────────────────────────────────────────────────
+
+    def log_evidence(self, *, alpha=None, alpha_length=None,
+                     parts: bool = False):
+        """The log evidence of this model's counts under its prior: what the
+        prior strengths are fitted to, at any strengths.
+
+        Every row of a model is a Dirichlet posterior centred on its parent
+        row. Level ``k`` (``0..order``) keeps the ``k`` residues nearest the
+        scored one; its parent is level ``k - 1``, and below level 0 the even
+        ``1/n_residues``. The evidence of level ``k`` is the
+        Dirichlet-multinomial log likelihood of that level's observed rows
+        given those centres::
+
+            sum over rows of  lnG(a) - lnG(n + a)
+                              + sum over x with n_x > 0 of
+                                lnG(n_x + a * m_x) - lnG(a * m_x)
+
+        with ``a = alpha[k]``, ``n_x`` the row's counts, ``n`` their total
+        and ``m`` the parent's prediction, built with ``alpha[0..k-1]``.
+
+        What the number covers:
+
+        * **Tables**: every level ``0..order``, summed. A level's rows are
+          those of BOTH experts at every depth, so each residue of each
+          training sequence is counted twice per level: once predicted from
+          the residues before it at its distance from the start, once from
+          the residues after it at its distance from the end.
+        * **Lengths**: the one row of the length histogram against the even
+          distribution over the lengths the model prepares, at
+          ``alpha_length``. A model built with ``lengths="observed"`` has no
+          length strength and its length term is 0.
+        * **Not included**: the weak hyperprior the fit adds to each
+          strength, and the expert weights, which do not enter the counts.
+
+        Level 0 is centred on the even distribution, which no data moves,
+        so its term is a marginal likelihood outright. A higher level is
+        centred on the level below as estimated from the same counts, which
+        is what the fit maximises level by level; its term is a likelihood
+        given those centres. So for a merge,
+        ``evidence(a + b) - evidence(a) - evidence(b)`` at the SAME
+        strengths: the level-0 term is a log Bayes factor and its sign
+        reads directly, and the higher levels rank merges (a larger gain is a
+        better merge) without their zero being a boundary. ``parts=True``
+        gives the levels separately.
+
+        Args:
+            alpha: One strength for every level, or ``order + 1`` of them.
+                ``None`` uses the model's own (fitted or given).
+            alpha_length: The length strength. ``None`` uses the model's own.
+            parts: Return the terms instead of their sum.
+
+        Returns:
+            The total as a ``float``; or, with ``parts=True``, a dict with
+            ``levels`` (array of ``order + 1``), ``length`` and ``total``,
+            where ``total`` is the levels added in order and then the length.
+
+        Example:
+            >>> both = a.copy(); both.add(b)
+            >>> s = dict(alpha=1.0, alpha_length=1.0)
+            >>> both.log_evidence(**s) - a.log_evidence(**s) - b.log_evidence(**s)
+            41.7
+
+        Raises:
+            ValueError: if a strength is not finite and positive, if
+                ``alpha`` has the wrong number of entries, or if
+                ``alpha_length`` is given to a model on observed lengths.
+        """
+        from .config import _alpha_length, _alpha_levels
+        if isinstance(alpha, str) or isinstance(alpha_length, str):
+            raise ValueError("log_evidence() takes numbers for alpha and "
+                             "alpha_length, or None for the model's own")
+        cfg = self.config
+        levels = _alpha_levels(alpha, int(cfg["order"]))
+        length = _alpha_length(alpha_length)
+        if length is not None and cfg["lengths"] == "observed":
+            raise ValueError(
+                "this model takes the observed lengths as its length prior, "
+                "which has no strength and no evidence: leave alpha_length out")
+        got, length_term = _c.log_evidence(self._g, levels, length)
+        total = 0.0
+        for v in got:
+            total += v
+        total += length_term
+        if not parts:
+            return total
+        return {"levels": np.array(got, dtype=np.float64),
+                "length": length_term, "total": total}
 
     # ── Set operations ──────────────────────────────────────────
 
-    def add(self, other: BeamModel) -> None:
+    def add(self, other: BeamModel, *, finalize: bool = True) -> None:
         """Add another model's counts into this one, in place.
 
         The inverse of :meth:`subtract`, and the reason both exist: counts are
         additive, so a corpus can be counted in shards and combined without
-        re-reading anything. The model is re-finalized afterwards.
+        re-reading anything. The model is re-finalized afterwards, unless
+        ``finalize=False`` (see :meth:`finalize`).
 
         Both models must share ``order`` and ``max_length``;
         the smoothing parameters need not match, because counts do not depend
         on them and this model's own smoothing is what gets reapplied.
         """
         self._check_operand("add", other)
-        _c.add(self._g, other._g)
+        handle = self._handle()
+        _c.add(handle, other._handle(), bool(finalize))
+        self._changed(handle, bool(finalize))
 
-    def subtract(self, other: BeamModel) -> None:
+    def subtract(self, other: BeamModel, *, finalize: bool = True) -> None:
         """Subtract another model's counts from this one, in place.
 
         Counts are additive, which is what makes holding a cohort out of a
         foundation model a subtraction rather than a recount of the corpus.
         Both models must share ``order`` and ``max_length``.
-        The model is re-finalized afterwards.
+        The model is re-finalized afterwards, unless ``finalize=False`` (see
+        :meth:`finalize`).
 
         .. warning::
            If the subtraction empties the tables the re-finalize fails and the
@@ -2584,7 +3054,92 @@ class BeamModel:
            cohort out of itself.
         """
         self._check_operand("subtract", other)
-        _c.subtract(self._g, other._g)
+        handle = self._handle()
+        _c.subtract(handle, other._handle(), bool(finalize))
+        self._changed(handle, bool(finalize))
+
+    def _counts_of(self, sequences: Iterable[str],
+                   abundances: Iterable[float] | None) -> Any:
+        """A handle holding the counts of `sequences` under this model's
+        configuration, with no tables: what :meth:`add_sequences` and
+        :meth:`remove_sequences` add and subtract."""
+        if self._compacted:
+            raise RuntimeError(
+                "this model's counts were released by compact(), so sequences "
+                "can no longer be added to or removed from it")
+        seqs = list(sequences)
+        if not seqs:
+            raise ValueError("at least one sequence is required")
+        abund = None
+        if abundances is not None:
+            abund = np.asarray(list(abundances), dtype=np.float64)
+            if len(abund) != len(seqs):
+                raise ValueError(
+                    f"abundances has {len(abund)} entries but sequences has "
+                    f"{len(seqs)}")
+        cfg = _c.config(self._handle())
+        counts = _c.new(*_config_args_from_dict(cfg))
+        _c.observe(counts, seqs, abund)
+        if _c.n_observed(counts) == 0:
+            raise ValueError(self._build_failure_reason(
+                seqs, abund, cfg["max_length"], cfg["alphabet"], None))
+        return counts
+
+    def add_sequences(self, sequences: Iterable[str], *,
+                      abundances: Iterable[float] | None = None,
+                      finalize: bool = True) -> None:
+        """Add sequences to this model, in place.
+
+        The same model as ``model.add(BeamModel(sequences, abundances=...,
+        <this model's configuration>))``, without building that second
+        model's tables: one finalize instead of two. Pass ``finalize=False``
+        to add several batches and finalize once (see :meth:`finalize`).
+
+        Example:
+            >>> family.add_sequences(["ACGTTGCA", "ACGTTGCC"])
+        """
+        counts = self._counts_of(sequences, abundances)
+        handle = self._handle()
+        _c.add(handle, counts, bool(finalize))
+        self._changed(handle, bool(finalize))
+
+    def remove_sequences(self, sequences: Iterable[str], *,
+                         abundances: Iterable[float] | None = None,
+                         finalize: bool = True) -> None:
+        """Remove sequences from this model, in place.
+
+        The same model as ``model.subtract(BeamModel(sequences,
+        abundances=..., <this model's configuration>))``, with one finalize
+        instead of two, and the same failures: removing every sequence is
+        refused, and a removal that leaves counts no model can be made of
+        fails at the finalize with no rollback.
+
+        Example:
+            >>> family.remove_sequences(["ACGTTGCA"])
+        """
+        counts = self._counts_of(sequences, abundances)
+        handle = self._handle()
+        _c.subtract(handle, counts, bool(finalize))
+        self._changed(handle, bool(finalize))
+
+    def finalize(self) -> None:
+        """Finalize now, if a change left the model owing it.
+
+        :meth:`add`, :meth:`subtract`, :meth:`add_sequences` and
+        :meth:`remove_sequences` rebuild the model's tables when they return.
+        With ``finalize=False`` they change the counts and stop; the tables
+        are rebuilt once, by the next call that needs them or by this one.
+        The result is the model that finalizing after every change gives.
+
+        A change that cannot be finalized is reported here, or by whichever
+        call needed the tables first.
+
+        Example:
+            >>> for s in new_members:
+            ...     family.add_sequences([s], finalize=False)
+            >>> family.finalize()
+        """
+        self._g                            # finalizes if one is owed
 
     def posterior(self, prior: BeamModel, kappa: float = 100.0) -> None:
         """Fold a prior model's belief into this model's counts, in place.
@@ -2757,8 +3312,10 @@ class BeamModel:
                     list(other), abundances=abundances,
                     alphabet=cfg["alphabet"], order=cfg["order"],
                     max_length=cfg["max_length"], weights=cfg["weights"],
-                    alpha=cfg["alpha"], alpha_length=cfg["alpha_length"],
-                    sparse=cfg["sparse"])
+                    alpha=cfg["alpha"],
+                    alpha_length=(None if cfg["lengths"] == "observed"
+                                  else cfg["alpha_length"]),
+                    sparse=cfg["sparse"], lengths=cfg["lengths"])
         elif abundances is not None:
             raise TypeError(
                 "abundances applies only when `other` is a list of sequences; "
@@ -2766,6 +3323,113 @@ class BeamModel:
         out = self.copy()
         out.subtract(other)
         return out
+
+    def log_pseq_leave_one_out(self, sequences: Iterable[str], *,
+                               abundances: Iterable[float] | None = None,
+                               ) -> np.ndarray:
+        """:meth:`log_pseq` of each sequence under the model WITHOUT that
+        sequence's own contribution. One call for all of them.
+
+        Entry ``i`` is ``self.without([sequences[i]],
+        abundances=[abundances[i]]).log_pseq(sequences[i])``, to the bit: the
+        sequence's counts are subtracted from a copy, the copy is finalized
+        as this model is (strengths re-estimated if this model estimates
+        them) and the sequence is scored. This model is not changed.
+
+        Args:
+            sequences: The members to hold out, one at a time. Usually the
+                sequences the model was built from.
+            abundances: The abundance to remove for each; 1 each by default.
+                Removing less than a sequence was added with leaves the rest
+                of it in.
+
+        Returns:
+            A float64 array, one score per sequence. ``nan`` where removing
+            the sequence would leave the model empty -- the case
+            :meth:`without` refuses -- since a model of nothing gives no
+            probability. ``-inf`` where the model without the sequence
+            cannot produce it, as when it was the only one of its length in
+            a model built with ``lengths="observed"``.
+
+        Example:
+            >>> held_out = model.log_pseq_leave_one_out(members)
+            >>> held_out - model.log_pseq_batch(members)   # what each member owes itself
+            array([-3.1, -0.4, ...])
+
+        Raises:
+            ValueError: if a sequence cannot be read by the model, or
+                ``abundances`` does not match ``sequences``.
+        """
+        if isinstance(sequences, (str, bytes)):
+            raise TypeError("log_pseq_leave_one_out() takes a list of "
+                            "sequences, not one string")
+        seqs = list(sequences)
+        if abundances is None:
+            abund = [1.0] * len(seqs)
+        else:
+            abund = [float(a) for a in abundances]
+            if len(abund) != len(seqs):
+                raise ValueError(
+                    f"abundances has {len(abund)} entries but sequences has "
+                    f"{len(seqs)}")
+        out = np.empty(len(seqs), dtype=np.float64)
+        if not seqs:
+            return out
+        mine = self._g
+        args = _config_args_from_dict(self.config)
+        seen: dict[tuple[str, float], float] = {}
+        for i, key in enumerate(zip(seqs, abund)):
+            if key not in seen:
+                s, a = key
+                held = self._counts_of([s], [a])
+                rest = _c.new(*args)
+                _c.add(rest, mine, False)
+                try:
+                    _c.subtract(rest, held, True)
+                except ValueError as exc:
+                    if "would empty the model" not in str(exc):
+                        raise
+                    seen[key] = math.nan
+                else:
+                    seen[key] = float(_c.log_pseq(rest, s))
+            out[i] = seen[key]
+        return out
+
+    def coarsened(self, order: int) -> BeamModel:
+        """A NEW model of a lower order, from this model's counts. Leaves
+        this one intact.
+
+        The counts are summed over the residues the lower order drops, which
+        gives the counts of a model built at that order from the same
+        sequences and abundances; nothing is re-read. Everything else of the
+        configuration carries over, with the prior strengths of the levels
+        kept (estimated again where this model estimates them).
+
+        With whole-number abundances the result is the directly built model
+        to the bit. Fractional abundances are added in another order and can
+        differ in the last digit.
+
+        Args:
+            order: From this model's own order (a copy) down to the
+                alphabet's lowest: 0 for nucleotides, 2 for amino acids.
+
+        Example:
+            >>> model = BeamModel(seqs, alphabet="nt", order=3)
+            >>> independent = model.coarsened(0)     # per-position residues
+            >>> independent.log_pseq(s) - model.log_pseq(s)
+
+        Raises:
+            ValueError: if ``order`` is above this model's or below the
+                alphabet's lowest.
+        """
+        if self._compacted:
+            raise RuntimeError(
+                "coarsened() is unavailable after compact(): the counts it "
+                "sums have been released")
+        order = operator.index(order)
+        if order < 0:
+            raise ValueError(f"order must not be negative, got {order}")
+        return BeamModel._from_capsule(_c.coarsen(self._g, order))
 
     def _check_operand(self, op: str, other: Any) -> None:
         if not isinstance(other, BeamModel):

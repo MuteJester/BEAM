@@ -246,8 +246,58 @@ double *edge_borrow_abundances(PyObject *abund, Py_ssize_t n, bool *out_ok) {
     Py_DECREF(fast);
     return w;
 }
+int edge_apply_lengths(BeamModel *m, PyObject *lengths,
+                       bool alpha_length_given) {
+    if (!lengths || lengths == Py_None) return 1;
+    BeamError err;
+    if (PyUnicode_Check(lengths)) {
+        if (PyUnicode_CompareWithASCIIString(lengths, "observed") != 0) {
+            PyErr_SetString(PyExc_ValueError,
+                            "lengths must be None, 'observed' or a sequence "
+                            "of lengths");
+            return 0;
+        }
+        if (alpha_length_given) {
+            PyErr_SetString(PyExc_ValueError,
+                            "lengths='observed' uses the empirical length "
+                            "prior, which has no strength: alpha_length "
+                            "cannot be given with it");
+            return 0;
+        }
+        err = beam_model_set_lengths(m, BEAM_LENGTHS_OBSERVED, NULL, 0u);
+    } else {
+        PyObject *fast = PySequence_Fast(lengths, "lengths must be None, "
+                                         "'observed' or a sequence of lengths");
+        if (!fast) return 0;
+        const Py_ssize_t n = PySequence_Fast_GET_SIZE(fast);
+        uint32_t *v = (uint32_t *)PyMem_Malloc((size_t)(n ? n : 1) * sizeof *v);
+        if (!v) {
+            Py_DECREF(fast);
+            (void)beam_py_nomem("the listed lengths",
+                                (uint64_t)(n ? n : 1) * sizeof *v);
+            return 0;
+        }
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            /* `long long`, not `long`: on Windows a long is 32 bits, where
+             * `(long)UINT32_MAX` is -1 and every length compared above it. */
+            const long long L = PyLong_AsLongLong(PySequence_Fast_GET_ITEM(fast, i));
+            if (L == -1 && PyErr_Occurred()) {
+                PyMem_Free(v); Py_DECREF(fast); return 0;
+            }
+            /* Out of range either way; the C layer says which range. */
+            v[i] = (L < 0 || L > (long long)UINT32_MAX) ? UINT32_MAX : (uint32_t)L;
+        }
+        Py_DECREF(fast);
+        err = beam_model_set_lengths(m, BEAM_LENGTHS_LISTED, v, (uint32_t)n);
+        PyMem_Free(v);
+    }
+    if (err != BEAM_OK) { set_beam_error(err); return 0; }
+    return 1;
+}
+
 int edge_parse_config(PyObject *args, BeamModelConfig *cfg,
-                             PyObject **seqs, PyObject **abund) {
+                             PyObject **seqs, PyObject **abund,
+                             PyObject **lengths) {
     int order, max_length, sparse;
     double wf, wb;
     PyObject *alpha_obj = NULL, *alpha_length_obj = NULL;
@@ -255,16 +305,23 @@ int edge_parse_config(PyObject *args, BeamModelConfig *cfg,
      * so every existing position in the tuple keeps its meaning. The prior's
      * strengths took the place of the old `strict` flag. */
     const char *alphabet = NULL;
-    const char *fmt = seqs ? "OOii(dd)OOps" : "ii(dd)OOps";
+    /* `lengths` is last and optional for the same reason: None (every
+     * length), the string "observed", or a sequence of lengths. It is not
+     * part of the config; the caller applies it to the model it makes. */
+    PyObject *lengths_obj = Py_None;
+    const char *fmt = seqs ? "OOii(dd)OOps|O" : "ii(dd)OOps|O";
     int ok;
     if (seqs)
         ok = PyArg_ParseTuple(args, fmt, seqs, abund, &order,
                               &max_length, &wf, &wb, &alpha_obj,
-                              &alpha_length_obj, &sparse, &alphabet);
+                              &alpha_length_obj, &sparse, &alphabet,
+                              &lengths_obj);
     else
         ok = PyArg_ParseTuple(args, fmt, &order, &max_length, &wf, &wb,
-                              &alpha_obj, &alpha_length_obj, &sparse, &alphabet);
+                              &alpha_obj, &alpha_length_obj, &sparse, &alphabet,
+                              &lengths_obj);
     if (!ok) return 0;
+    if (lengths) *lengths = lengths_obj;
     const BeamAlphabetInfo *a = beam_alphabet_by_name(alphabet);
     if (!a) {
         PyErr_Format(PyExc_ValueError, "unknown alphabet '%s'", alphabet);
@@ -312,7 +369,11 @@ int edge_parse_config(PyObject *args, BeamModelConfig *cfg,
                      (unsigned)BEAM_LENGTH_BUFFER, max_length);
         return 0;
     }
-    cfg->order = (uint8_t)order;
+    /* Order 0, where the alphabet has it, is order 1 with the top level
+     * pinned to its parent: the tables are kept at one residue of context
+     * and read none (see `beam_model_effective_order`). */
+    const bool no_context = order == 0 && a->min_order == 1u;
+    cfg->order = (uint8_t)(no_context ? 1 : order);
     cfg->max_length = (uint32_t)max_length;
     cfg->weight_forward = wf; cfg->weight_backward = wb;
     cfg->sparse = (bool)sparse;
@@ -324,6 +385,7 @@ int edge_parse_config(PyObject *args, BeamModelConfig *cfg,
         if (PyErr_Occurred()) return 0;
     }
     cfg->alpha_auto = (alpha_obj == Py_None);
+    if (no_context) cfg->alpha[1] = INFINITY;
     if (cfg->alpha_auto) return 1;
     /* One strength per level, 0..order. A wrong count is refused rather than
      * padded: a missing level would silently take the default and a spare one

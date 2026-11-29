@@ -187,6 +187,37 @@ PyObject *py_spectrum(PyObject *self, PyObject *args) {
     PyMem_Free(w);
     return Py_BuildValue("(Nd)", list, ds);
 }
+/* (scored, source, length, bins, spacing) -> (bytes of `bins` doubles,
+ * unspellable mass, spacing). */
+PyObject *py_cross_spectrum(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *src_cap; unsigned int length, bins; double spacing;
+    if (!PyArg_ParseTuple(args, "OOIId", &cap, &src_cap, &length, &bins, &spacing))
+        return NULL;
+    BeamModel *m = edge_from_capsule(cap);
+    if (!m) return NULL;
+    BeamModel *src = edge_from_capsule(src_cap);
+    if (!src) return NULL;
+    if (bins < 2) {
+        PyErr_SetString(PyExc_ValueError, "bins must be at least 2");
+        return NULL;
+    }
+    double *w = (double *)beam_py_alloc((uint64_t)bins * sizeof(double),
+                                       "the spectrum histogram", bins, "bins");
+    if (!w) return NULL;
+    double ds = 0.0, lost = 0.0;
+    BeamError err;
+    BEAM_PY_PLANNED_BEGIN
+    err = beam_model_cross_spectrum(m, src, length, bins, spacing, w, &lost, &ds);
+    BEAM_PY_PLANNED_END
+    if (err != BEAM_OK) { PyMem_Free(w); return set_beam_error(err); }
+    PyObject *raw = PyBytes_FromStringAndSize((const char *)w,
+                                              (Py_ssize_t)bins * (Py_ssize_t)sizeof(double));
+    PyMem_Free(w);
+    if (!raw) return NULL;
+    return Py_BuildValue("(Ndd)", raw, lost, ds);
+}
+
 PyObject *py_log_mellin(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap; double q;
