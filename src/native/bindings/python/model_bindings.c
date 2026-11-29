@@ -335,14 +335,17 @@ PyObject *py_set_prior(PyObject *self, PyObject *args) {
 PyObject *py_subtract(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap, *other_cap;
-    if (!PyArg_ParseTuple(args, "OO", &cap, &other_cap)) return NULL;
+    /* The third argument, true unless given: finalize afterwards. False
+     * leaves the counts changed and the model owing a finalize. */
+    int finalize = 1;
+    if (!PyArg_ParseTuple(args, "OO|p", &cap, &other_cap, &finalize)) return NULL;
     BeamModel *m = edge_from_capsule(cap);
     BeamModel *o = edge_from_capsule(other_cap);
     if (!m || !o) return NULL;
     BeamError err;
     BEAM_PY_PLANNED_BEGIN
     err = beam_model_subtract(m, o);
-    if (err == BEAM_OK) err = beam_model_finalize(m);
+    if (err == BEAM_OK && finalize) err = beam_model_finalize(m);
     BEAM_PY_PLANNED_END
     if (err != BEAM_OK) return set_beam_error(err);
     Py_RETURN_NONE;
@@ -350,7 +353,8 @@ PyObject *py_subtract(PyObject *self, PyObject *args) {
 PyObject *py_add(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap, *other_cap;
-    if (!PyArg_ParseTuple(args, "OO", &cap, &other_cap)) return NULL;
+    int finalize = 1;                      /* as in py_subtract */
+    if (!PyArg_ParseTuple(args, "OO|p", &cap, &other_cap, &finalize)) return NULL;
     BeamModel *m = edge_from_capsule(cap);
     BeamModel *o = edge_from_capsule(other_cap);
     if (!m || !o) return NULL;
@@ -358,7 +362,7 @@ PyObject *py_add(PyObject *self, PyObject *args) {
     BEAM_PY_PLANNED_BEGIN
     /* One step, so that adding into an empty model -- which is how `copy()`
      * is built -- finalizes as its source was finalized. */
-    err = beam_model_add_finalized(m, o);
+    err = finalize ? beam_model_add_finalized(m, o) : beam_model_add(m, o);
     BEAM_PY_PLANNED_END
     if (err != BEAM_OK) return set_beam_error(err);
     Py_RETURN_NONE;

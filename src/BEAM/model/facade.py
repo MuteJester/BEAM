@@ -225,7 +225,42 @@ class BeamModel:
         -13.268...
     """
 
-    __slots__ = ("_g", "_compacted")
+    # `_pending` holds the model's handle while a finalize is owed (see
+    # `finalize`), and `_g` is then unset: every call that reads the tables
+    # goes through `_g`, finds it missing and lands in `__getattr__`, which
+    # finalizes once and puts it back. A model that owes nothing never
+    # leaves the ordinary attribute path, so this costs it nothing.
+    __slots__ = ("_g", "_compacted", "_pending")
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "_pending":            # never set: nothing is owed
+            return None
+        if name == "_g":
+            handle = self._pending
+            if handle is not None:
+                _c.finalize(handle)       # a failure leaves the model owing
+                self._pending = None
+                self._g = handle
+                return handle
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def _handle(self) -> Any:
+        """The model's handle whether or not a finalize is owed: for the
+        calls that read or change counts and need no tables."""
+        handle = self._pending
+        return self._g if handle is None else handle
+
+    def _changed(self, handle: Any, finalized: bool) -> None:
+        """Record that the counts under `handle` changed, and whether the C
+        layer finalized afterwards."""
+        if finalized:
+            if self._pending is not None:
+                self._pending = None
+                self._g = handle
+        elif self._pending is None:
+            self._pending = handle
+            del self._g
 
     def __init__(
         self,
@@ -2572,27 +2607,31 @@ class BeamModel:
 
     # ── Set operations ──────────────────────────────────────────
 
-    def add(self, other: BeamModel) -> None:
+    def add(self, other: BeamModel, *, finalize: bool = True) -> None:
         """Add another model's counts into this one, in place.
 
         The inverse of :meth:`subtract`, and the reason both exist: counts are
         additive, so a corpus can be counted in shards and combined without
-        re-reading anything. The model is re-finalized afterwards.
+        re-reading anything. The model is re-finalized afterwards, unless
+        ``finalize=False`` (see :meth:`finalize`).
 
         Both models must share ``order`` and ``max_length``;
         the smoothing parameters need not match, because counts do not depend
         on them and this model's own smoothing is what gets reapplied.
         """
         self._check_operand("add", other)
-        _c.add(self._g, other._g)
+        handle = self._handle()
+        _c.add(handle, other._handle(), bool(finalize))
+        self._changed(handle, bool(finalize))
 
-    def subtract(self, other: BeamModel) -> None:
+    def subtract(self, other: BeamModel, *, finalize: bool = True) -> None:
         """Subtract another model's counts from this one, in place.
 
         Counts are additive, which is what makes holding a cohort out of a
         foundation model a subtraction rather than a recount of the corpus.
         Both models must share ``order`` and ``max_length``.
-        The model is re-finalized afterwards.
+        The model is re-finalized afterwards, unless ``finalize=False`` (see
+        :meth:`finalize`).
 
         .. warning::
            If the subtraction empties the tables the re-finalize fails and the
@@ -2601,7 +2640,92 @@ class BeamModel:
            cohort out of itself.
         """
         self._check_operand("subtract", other)
-        _c.subtract(self._g, other._g)
+        handle = self._handle()
+        _c.subtract(handle, other._handle(), bool(finalize))
+        self._changed(handle, bool(finalize))
+
+    def _counts_of(self, sequences: Iterable[str],
+                   abundances: Iterable[float] | None) -> Any:
+        """A handle holding the counts of `sequences` under this model's
+        configuration, with no tables: what :meth:`add_sequences` and
+        :meth:`remove_sequences` add and subtract."""
+        if self._compacted:
+            raise RuntimeError(
+                "this model's counts were released by compact(), so sequences "
+                "can no longer be added to or removed from it")
+        seqs = list(sequences)
+        if not seqs:
+            raise ValueError("at least one sequence is required")
+        abund = None
+        if abundances is not None:
+            abund = np.asarray(list(abundances), dtype=np.float64)
+            if len(abund) != len(seqs):
+                raise ValueError(
+                    f"abundances has {len(abund)} entries but sequences has "
+                    f"{len(seqs)}")
+        cfg = _c.config(self._handle())
+        counts = _c.new(*_config_args_from_dict(cfg))
+        _c.observe(counts, seqs, abund)
+        if _c.n_observed(counts) == 0:
+            raise ValueError(self._build_failure_reason(
+                seqs, abund, cfg["max_length"], cfg["alphabet"], None))
+        return counts
+
+    def add_sequences(self, sequences: Iterable[str], *,
+                      abundances: Iterable[float] | None = None,
+                      finalize: bool = True) -> None:
+        """Add sequences to this model, in place.
+
+        The same model as ``model.add(BeamModel(sequences, abundances=...,
+        <this model's configuration>))``, without building that second
+        model's tables: one finalize instead of two. Pass ``finalize=False``
+        to add several batches and finalize once (see :meth:`finalize`).
+
+        Example:
+            >>> family.add_sequences(["ACGTTGCA", "ACGTTGCC"])
+        """
+        counts = self._counts_of(sequences, abundances)
+        handle = self._handle()
+        _c.add(handle, counts, bool(finalize))
+        self._changed(handle, bool(finalize))
+
+    def remove_sequences(self, sequences: Iterable[str], *,
+                         abundances: Iterable[float] | None = None,
+                         finalize: bool = True) -> None:
+        """Remove sequences from this model, in place.
+
+        The same model as ``model.subtract(BeamModel(sequences,
+        abundances=..., <this model's configuration>))``, with one finalize
+        instead of two, and the same failures: removing every sequence is
+        refused, and a removal that leaves counts no model can be made of
+        fails at the finalize with no rollback.
+
+        Example:
+            >>> family.remove_sequences(["ACGTTGCA"])
+        """
+        counts = self._counts_of(sequences, abundances)
+        handle = self._handle()
+        _c.subtract(handle, counts, bool(finalize))
+        self._changed(handle, bool(finalize))
+
+    def finalize(self) -> None:
+        """Finalize now, if a change left the model owing it.
+
+        :meth:`add`, :meth:`subtract`, :meth:`add_sequences` and
+        :meth:`remove_sequences` rebuild the model's tables when they return.
+        With ``finalize=False`` they change the counts and stop; the tables
+        are rebuilt once, by the next call that needs them or by this one.
+        The result is the model that finalizing after every change gives.
+
+        A change that cannot be finalized is reported here, or by whichever
+        call needed the tables first.
+
+        Example:
+            >>> for s in new_members:
+            ...     family.add_sequences([s], finalize=False)
+            >>> family.finalize()
+        """
+        self._g                            # finalizes if one is owed
 
     def posterior(self, prior: BeamModel, kappa: float = 100.0) -> None:
         """Fold a prior model's belief into this model's counts, in place.
