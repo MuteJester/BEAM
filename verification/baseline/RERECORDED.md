@@ -5223,3 +5223,156 @@ with nothing else re-recorded.
 
 Previous versions kept as `math_values.prehypot.json` and
 `c_cases.prehypot.txt`.
+
+# Why the C test inventory was re-recorded when a model came to keep one frontier
+
+Re-recorded 2026-11-29. Eight lines added, none removed or renamed:
+
+    + test_a_lengths_frontier_is_the_one_built_for_it                  (test_live_prefix)
+    + test_it_is_so_whatever_the_longest_length_is_to_the_order        (test_live_prefix)
+    + test_the_lengths_of_a_model_share_one_set_of_lists               (test_live_prefix)
+    + test_a_short_length_asked_first_is_built_for_itself              (test_live_prefix)
+    + test_a_model_with_a_dead_edge_shares_nothing_between_lengths     (test_live_prefix)
+    + test_a_model_with_a_dead_tail_shares_nothing_between_lengths     (test_live_prefix)
+    + test_a_cache_too_small_for_the_longest_still_answers             (test_live_prefix)
+    + test_readers_on_several_threads_share_the_same_lists             (test_live_prefix)
+
+## What changed
+
+A sweep reads, for its length, which states each layer reaches, which of
+them can finish, and which edges leave them (`BeamLive`). A model kept that
+once per length. Under the prior no edge and no tail is dead, and then none
+of it depends on the length: layer `i` reaches the states holding the last
+`min(i, order)` residues, every one of them can finish, and every edge bit
+is set, whether the sequence ends at layer `i` or forty layers on. Layer `i`
+of one length's frontier is, list for list, layer `i` of every longer
+length's.
+
+So a model with no dead edge and no dead tail now keeps the frontier of its
+longest length, and a shorter length's is the same arrays read as far as its
+own last layer. Both conditions are decided from the tables in hand, by the
+least cell the cache already keeps: the edges as before
+(`beam_live_edges_all_finite`), and the tails by the same rounding argument
+applied to a tail's sum of at most `order` terms. A model that fails either
+keeps a frontier per length, as before.
+
+The longest frontier is not built layer by layer either. A layer's lists
+follow from the layer before and its edge bits, and every bit is set; one
+layer past the order the lists are the layer before's, so every later layer
+is that pointer again. The frontier of length `order + 1` is built and its
+last layer repeated out. A length that stops at or before the order is
+cheaper than that to build and is still built for itself when it is the
+first asked.
+
+Nothing a sweep reads has changed: the same states in the same order, the
+same masks, the same bits. Every result is the same bits.
+
+## What it saves
+
+Measured on ig05, idle, the old and new builds run alternately, best of two
+or three. The first call that needs every length's frontier (`path_count`
+over all lengths), seconds, and the cache once an analytic has swept every
+length, MB:
+
+                                               1 thread       8 threads       cache
+    amino acids, order 4, 5,000 sequences    2.94 -> 1.84   1.17 -> 0.33   73.3 -> 41.5
+    nucleotides, order 6, 2,000 sequences                   0.55 -> 0.11   31.9 -> 21.6
+    the foundation model, 24 threads                        1.24 -> 0.35   73.3 -> 41.5
+
+Of the cache, the frontier lists were 33.3 MB and 10.5 MB on the two small
+models and are 1.4 MB and 0.2 MB; what is left is the rows' homes. That is
+with the lengths asked longest first, as every analytic asks them. A caller
+that asks the short lengths first keeps theirs as well: 2.4 MB and 0.5 MB.
+Building every length's frontier on one thread, here: 1.13 s -> 0.06 s and
+0.53 s -> 0.01 s.
+
+Eleven Python calls that read a frontier -- path counts and topology at
+every length, two Hill numbers, the entropy, a Mellin transform, the
+surprisal summary, the length marginals, 2,000 sampled sequences, a
+spectrum, the twenty most probable sequences -- return the same digests
+before and after on the amino-acid model, ten of them on the nucleotide one
+and seven on the foundation, here and on ig05.
+
+The first call on a fresh model, for one length, milliseconds on one thread
+on ig05 (amino acids, then nucleotides):
+
+    length         2      3      4      5      12      20
+    before      23.4   32.9   46.7   53.8    98.3   150.0
+    after       23.3   33.0   46.9   54.3    83.0   116.6
+
+    before       4.5    5.8    7.2    8.5    11.7    14.4
+    after        4.7    6.0    7.5    8.7    11.0    11.7
+
+## A timing that is not the change's
+
+With everything cached, three calls came out slower in the new build on
+ig05 on one thread: topology at every length 1.10 -> 1.21 s, path counts
+1.67 -> 1.74 s, `hill_number(0)` 1.37 -> 1.44 s, repeatably. None of their
+code changed; they are the objects linked after `liveness.o`, which grew.
+The new sources with forty bytes of padding appended to that file gave 1.10,
+1.65 and 1.35 s -- the old times or better. Both builds compiled with
+`-falign-functions=64` agreed on the second and third and swapped on the
+first: 1.21 s for the OLD sources and 1.11 s for the new. These loops move by
+up to a tenth with where the linker happens to put them, in either
+direction, and a comparison of two builds measures that as well as
+whatever was changed. The other calls agree within 1.5% at one thread. At
+eight the largest differences are a Mellin transform (4.30 -> 4.48 s) and a
+spectrum (10.05 -> 10.45 s); neither reads a frontier any differently, and
+the old build's own spectrum took 10.45 s in an earlier batch.
+
+## What is pinned
+
+`test_live_prefix.c`. The first test holds what the cache hands out for
+every length to the frontier built for that length from the weights
+(`beam_live_build`) -- every count, list, mask and bit -- on a model in both
+layouts, on one with dead states and on one with dead tails, asked for in
+ascending, descending and mixed order, cold and warm. It passes before the
+change; it is what the change must not break. The second does the same on
+models whose longest length is below the order, at it, one past it and two
+past it, where the repeating has its seams. The third fails before the
+change: every layer of every length must be the very list the longest
+length has, and the cache must report less than twice what that one
+frontier occupies. The rest hold the edges of the rule: a short length asked
+first, a dead edge, a dead tail, a cache too small for the longest
+frontier, and readers on four threads.
+
+Two existing tests encoded a copy per length and were changed.
+`test_the_byte_count_counts_a_shared_list_once` now counts each distinct
+list once across lengths as well as across layers.
+`test_live_cache_respects_the_memory_bound` starved the cache at a budget
+that now holds the one frontier whole; its budget went from 1 MB to 275 kB,
+where the longest frontier (72 kB) does not fit the cap and a path-counting
+sweep (0.26 MB) still fits the budget.
+
+Twelve deliberate breakages each fail a test, or a sanitizer on these
+tests: taking the prefix whatever the tails; a view that keeps the longest
+length; a view not marked as borrowing (a use after free); charging a
+borrowed set in full; building the longest frontier one length short; never
+releasing it (a leak); admitting it past the bound; offering a declined one
+again every time; never offering it again; repeating the lists one layer
+short; not repeating the edge bits; building the shared lists for a short
+length asked first. Three do not, and the test file says why: dropping the
+edge half of the condition, which the tail half implies on every model that
+can be built; and either one of taking the short frontier a layer early or
+dropping the check that its last layer is the layer before, which guard
+each other -- with both together three tests fail.
+
+One existing test found a mistake on the way.
+`test_a_wrong_least_cell_is_caught` tells the cache that a model with dead
+cells has none and requires a checked build to refuse, in a forked child,
+before the frontier's first parallel region. Building the lists short went
+past the dead layer without reading it and into that region, and the child
+never came back. The checked build now builds the longest length outright
+first, which reads every layer's weights against the claim, and holds the
+repeated lists to it.
+
+`test_live_prefix`, `test_live_alias`, `test_frontier_edges`,
+`test_rows_view` and `test_model` report nothing under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer with the invariants on, and the
+race detector reports nothing over the 41 suites it runs.
+
+`make test` and `make checked`: 530 tests, 530 passed. The Python suite: 1245
+passed, 2 skipped. `verification/tests`: 138 passed. The gate passes with
+nothing else re-recorded.
+
+Previous version kept as `c_cases.preonefrontier.txt`.

@@ -429,33 +429,44 @@ static void test_a_list_is_shared_exactly_when_it_is_the_same_list(void) {
     PASS();
 }
 
+/** Whether `p` was seen before; remembers it if not. */
+static bool seen_before(const void **seen, uint32_t *n, const void *p) {
+    for (uint32_t k = 0; k < *n; ++k) if (seen[k] == p) return true;
+    seen[(*n)++] = p;
+    return false;
+}
+
 /**
  * The cache charges itself for a shared list once.
  *
- * What it reports must be what the lists it owns occupy: for each kind, a
- * layer's bytes are counted only when the layer does not point at the layer
- * before it.
+ * What it reports must be what the lists it holds occupy, each distinct list
+ * once -- whether it is shared with the layer before it or, as every list of
+ * a model without a dead edge is, with the same layer of another length.
  */
 static void test_the_byte_count_counts_a_shared_list_once(void) {
     BeamModel *m = build(true);
     ASSERT_MSG(m != NULL, "model did not build");
     const uint64_t mask_bytes = MASK_BYTES(m->n_states);
+    /* Three kinds of list on each of at most MAX_LEN + 1 layers per length. */
+    const void *seen[3u * MAX_LEN * (MAX_LEN + 1u)];
+    uint32_t n_seen = 0;
     uint64_t every_layer = 0, owned = 0;
+    LiveHandle h[MAX_LEN + 1u];
+    for (uint32_t len = 1; len <= MAX_LEN; ++len)
+        ASSERT_MSG(beam_live_acquire(m, len, &h[len]) == BEAM_OK, "acquire");
     for (uint32_t len = 1; len <= MAX_LEN; ++len) {
-        LiveHandle h;
-        if (beam_live_acquire(m, len, &h) != BEAM_OK) continue;
-        const BeamLive *L = h.L;
+        const BeamLive *L = h[len].L;
         for (uint32_t i = 0; i <= L->len; ++i) {
             const uint64_t list = (uint64_t)L->n_reached[i] * sizeof(uint32_t);
-            every_layer += mask_bytes + list + (L->edge_bits[i] ? list : 0u);
-            if (i == 0 || L->mask[i] != L->mask[i - 1]) owned += mask_bytes;
-            if (i == 0 || L->reached[i] != L->reached[i - 1]) owned += list;
-            if (L->edge_bits[i] && (i == 0 || L->edge_bits[i] != L->edge_bits[i - 1]))
+            every_layer += mask_bytes + list + (i < L->len ? list : 0u);
+            if (!seen_before(seen, &n_seen, L->mask[i])) owned += mask_bytes;
+            if (!seen_before(seen, &n_seen, L->reached[i])) owned += list;
+            if (i < L->len && !seen_before(seen, &n_seen, L->edge_bits[i]))
                 owned += list;
         }
-        beam_live_release(&h);
     }
     const uint64_t reported = beam_live_cache_bytes(m);
+    for (uint32_t len = 1; len <= MAX_LEN; ++len) beam_live_release(&h[len]);
     beam_model_destroy(m);
     /* The fixed part of each entry (the struct and its pointer arrays) is in
      * `reported` and in neither sum, and is small beside the lists. */

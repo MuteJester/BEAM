@@ -125,6 +125,10 @@ typedef struct {
     uint32_t **edge_bits;  /* [len][n_reached[i]]     parallel to reached   */
     uint32_t   len;
     uint32_t   n_states;   /* so a cached set can size its own bitsets      */
+    /* The arrays above are another set's: the first `len + 1` layers of the
+     * frontier the model keeps for its longest length (dp/liveness.c).
+     * Nothing here is this set's to free or to count. */
+    bool       borrowed;
 } BeamLive;
 
 typedef struct {
@@ -136,6 +140,13 @@ typedef struct {
 BeamError beam_live_acquire(const BeamModel *m, uint32_t len,
                             LiveHandle *h);
 void beam_live_release(LiveHandle *h);
+
+/**
+ * The frontier of one length, built for that length from the model's weights
+ * and from nothing the cache holds. Free with `beam_live_free`. What the
+ * cache hands out is checked against this.
+ */
+BeamError beam_live_build(const BeamModel *m, uint32_t len, BeamLive *out);
 
 /**
  * Whether no edge of `m`'s trellis is dead, on any layer of any length, so

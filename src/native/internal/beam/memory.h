@@ -124,6 +124,26 @@ const BeamLive *beam_live_cache_publish(const BeamModel *m, uint32_t len,
                                         bool *took_ownership);
 
 /**
+ * The frontier of the model's longest length, which the lengths of a model
+ * with no dead edge all read a prefix of (dp/liveness.c), or NULL if the
+ * cache does not hold it. Immutable once published, like a slot's entry.
+ * `*worth_building` says, when it is not held, whether to build and offer
+ * it: false once it has been declined and would be declined again.
+ */
+const BeamLive *beam_live_cache_longest(const BeamModel *m, bool *worth_building);
+
+/**
+ * Offer that frontier. Returns the one the cache holds afterwards -- `built`
+ * adopted (`*took_ownership`, and the caller must not free it), another
+ * thread's, or NULL when it does not fit under the cache's bound, in which
+ * case the caller frees its own and builds a frontier per length.
+ */
+const BeamLive *beam_live_cache_longest_publish(const BeamModel *m,
+                                                const BeamLive *built,
+                                                uint64_t bytes,
+                                                bool *took_ownership);
+
+/**
  * The rows' homes the cache holds for `m` (dp/row_home.c), into `home`.
  *
  * False when it holds none, and then `*room` says whether `bytes` more would

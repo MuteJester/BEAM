@@ -8,11 +8,10 @@
  * within 0.2 MB of what the build actually allocates. It does not report the
  * per-length live cache, which is not the model -- it is a memoisation that
  * can be dropped and rebuilt -- but which is real memory the process holds
- * and, on a per-repertoire model, is larger than the model itself:
- *
- *              model_memory_bytes   live cache   actually allocated
- *   repertoire         13.8 MB        15.1 MB          29.2 MB
- *   foundation        806.7 MB       382.1 MB       1,190.4 MB
+ * and, on a per-repertoire model, is larger than the model itself: 41.5 MB
+ * against tables of 13.2 MB for five thousand amino-acid sequences at order
+ * 4, once an analytic has swept every length. It does not grow with the
+ * model -- the foundation's is the same 41.5 MB.
  *
  * Folding the cache into the model's figure would make that number mean two
  * things at once and would change with when it was asked. Reporting it

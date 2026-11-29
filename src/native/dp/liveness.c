@@ -90,6 +90,7 @@ static inline bool live_owns(void *const *list, uint32_t i) {
 
 void beam_live_free(BeamLive *L) {
     if (!L) return;
+    if (L->borrowed) { memset(L, 0, sizeof *L); return; }
     if (L->mask) {
         for (uint32_t i = 0; i <= L->len; ++i)
             if (live_owns((void *const *)L->mask, i)) free(L->mask[i]);
@@ -121,6 +122,7 @@ void beam_live_free(BeamLive *L) {
 
 /** Heap bytes one live set holds, for the cache's budget accounting. */
 static uint64_t live_bytes(const BeamLive *L) {
+    if (L->borrowed) return sizeof(BeamLive);
     const uint64_t words = (uint64_t)BEAM_LIVE_BITWORDS(L->n_states) + 1u;
     uint64_t b = sizeof(BeamLive)
                + (uint64_t)(L->len + 1u) * (4u * sizeof(void *) + 2u * sizeof(uint32_t));
@@ -266,6 +268,55 @@ bool beam_live_edges_all_finite(const BeamModel *m) {
     if (!(wf >= 0.0 && wb >= 0.0)) return false;
     const double f = wf * least;
     return f > -INFINITY && f + wb * least > -INFINITY;
+}
+
+/*
+ * Whether every state the last layer of any length reaches can finish there.
+ *
+ * A tail is at most `state_order` terms `weight_backward * b`, added to zero
+ * one at a time (`tail_weights`, dp/edge_weights_kernels.h), each `b` a cell
+ * of the finalized tables; a reached state of the last layer holds residues
+ * in every slot a term reads, so no term is refused for a sentinel. By the
+ * same rounding argument as above, the running sum is never less than the
+ * same number of terms `weight_backward * least`. If that sum is finite at
+ * its longest, every tail of every length is.
+ */
+static bool live_tails_all_finite(const BeamModel *m) {
+    double least;
+    if (!beam_live_cache_least_cell(m, &least)) {
+        least = beam_rows_least_cell(m);
+        beam_live_cache_least_cell_publish(m, least);
+    }
+    const double wb = m->cfg.weight_backward;
+    if (!(wb >= 0.0)) return false;
+    double total = 0.0;
+    for (uint32_t r = 0; r < m->state_order; ++r) total += wb * least;
+    return total > -INFINITY;
+}
+
+/*
+ * WHETHER A LENGTH'S FRONTIER IS A PREFIX OF A LONGER ONE'S.
+ *
+ * With no dead edge, what layer `i` reaches is decided by `i` alone: the
+ * states holding the last `min(i, order)` residues, each with every edge
+ * bit set. With no dead tail, every state the last layer reaches is live;
+ * and then so is every state of the layer before it, since it has an edge
+ * (all of them) into a live state, and so on down to the root. So `live`
+ * is `reached` on every layer, whatever the length -- and layer `i` of the
+ * frontier of length `len` is, list for list, layer `i` of the frontier of
+ * any length from `len` up that the model has a slot for.
+ *
+ * That is every model the library builds, and it kept those lists once per
+ * length: 33 MB on an amino-acid model at order 4 whose longest length's
+ * frontier is 1.4 MB, and a second of building them on one thread. Now the model
+ * keeps the frontier of its longest length, and a shorter length's is the
+ * same arrays read as far as its own last layer.
+ *
+ * Decided from the tables in hand, like the edge bits, and false for a
+ * model with a dead cell, which keeps a frontier per length as before.
+ */
+static bool live_is_a_prefix(const BeamModel *m) {
+    return beam_live_edges_all_finite(m) && live_tails_all_finite(m);
 }
 
 /* Whether every reached state of layer `i` has a finite weight on every
@@ -500,6 +551,149 @@ static BeamError trim_frontier(const BeamModel *m, uint32_t len, BeamLive *L) {
  * must not free it -- or hands back the entry another thread published, or
  * declines for want of budget and leaves the caller to use and free its own.
  */
+/**
+ * Lengthen `L` to `top` layers by repeating its last one, if its last layer
+ * is already the layer before it -- every list the same pointer. Returns
+ * false, changing nothing, if it is not or the arrays cannot be grown.
+ *
+ * The last layer of a frontier has no edge bits of its own (no edge leaves
+ * it), so as an inner layer it takes those of the layer before, like the
+ * rest.
+ */
+static bool live_repeat_last_layer(BeamLive *L, uint32_t top) {
+    const uint32_t n = L->len;
+    if (n < 2u || top <= n) return false;
+    if (L->reached[n] != L->reached[n - 1u] || L->live[n] != L->live[n - 1u]
+        || L->mask[n] != L->mask[n - 1u]
+        || L->n_reached[n] != L->n_reached[n - 1u]
+        || L->n_live[n] != L->n_live[n - 1u]
+        || L->edge_bits[n - 1u] == NULL)
+        return false;
+    const size_t layers = (size_t)top + 1u;
+    uint64_t **mask = (uint64_t **)calloc(layers, sizeof *mask);
+    uint32_t **live = (uint32_t **)calloc(layers, sizeof *live);
+    uint32_t **reached = (uint32_t **)calloc(layers, sizeof *reached);
+    uint32_t **edge_bits = (uint32_t **)calloc(layers, sizeof *edge_bits);
+    uint32_t *n_live = (uint32_t *)calloc(layers, sizeof *n_live);
+    uint32_t *n_reached = (uint32_t *)calloc(layers, sizeof *n_reached);
+    if (!mask || !live || !reached || !edge_bits || !n_live || !n_reached) {
+        free(mask); free(live); free(reached); free(edge_bits);
+        free(n_live); free(n_reached);
+        return false;
+    }
+    for (uint32_t i = 0; i <= top; ++i) {
+        const uint32_t from = i < n ? i : n;
+        mask[i] = L->mask[from];
+        live[i] = L->live[from];
+        reached[i] = L->reached[from];
+        n_live[i] = L->n_live[from];
+        n_reached[i] = L->n_reached[from];
+        /* Edge bits stop one layer short of the end, at both lengths. */
+        if (i < top) edge_bits[i] = L->edge_bits[i < n ? i : n - 1u];
+    }
+    free(L->mask); free(L->live); free(L->reached); free(L->edge_bits);
+    free(L->n_live); free(L->n_reached);
+    L->mask = mask; L->live = live; L->reached = reached;
+    L->edge_bits = edge_bits; L->n_live = n_live; L->n_reached = n_reached;
+    L->len = top;
+    return true;
+}
+
+/* Whether `got` is, list for list, the frontier `own`. */
+static inline bool live_same(const BeamLive *got, const BeamLive *own) {
+    const size_t mb = (BEAM_LIVE_BITWORDS(own->n_states) + 1u) * sizeof(uint64_t);
+    bool same = got->len == own->len && got->n_states == own->n_states;
+    for (uint32_t i = 0; same && i <= own->len; ++i) {
+        const size_t nr = (size_t)own->n_reached[i] * sizeof(uint32_t);
+        same = got->n_reached[i] == own->n_reached[i]
+            && got->n_live[i] == own->n_live[i]
+            && memcmp(got->reached[i], own->reached[i], nr) == 0
+            && memcmp(got->live[i], own->live[i],
+                      (size_t)own->n_live[i] * sizeof(uint32_t)) == 0
+            && memcmp(got->mask[i], own->mask[i], mb) == 0
+            && (i == own->len
+                || memcmp(got->edge_bits[i], own->edge_bits[i], nr) == 0);
+    }
+    return same;
+}
+
+/* Whether `got` is, list for list, the frontier built for `len`. The
+ * checked build's proof of `live_is_a_prefix`, at the cost of the build
+ * the prefix saves. */
+static inline bool live_is_the_frontier_of(const BeamModel *m, uint32_t len,
+                                           const BeamLive *got) {
+    BeamLive own;
+    if (trim_frontier(m, len, &own) != BEAM_OK) return true;   /* no verdict */
+    const bool same = live_same(got, &own);
+    beam_live_free(&own);
+    return same;
+}
+
+/**
+ * The frontier of the model's longest length, from the cache, built and
+ * offered to it if it is not there. `*out` is NULL, with no error, when the
+ * cache has no room for it.
+ */
+static BeamError live_longest(const BeamModel *m, uint32_t len,
+                              const BeamLive **out) {
+    bool worth_building = false;
+    *out = beam_live_cache_longest(m, &worth_building);
+    if (*out || !worth_building) return BEAM_OK;
+    /* A length that stops at or before the order is cheaper to build than
+     * the lists it would share, which run one layer further; it is built
+     * for itself, and shares once a longer length has asked. */
+    if (len <= m->state_order) return BEAM_OK;
+    /*
+     * Built short and repeated, not built long. A layer's list is decided by
+     * the layer before it and its edge bits, and here every bit is set; so
+     * once a layer has the list of the layer before it, every later layer
+     * has it too. That happens one layer past the order, where the state
+     * holds no sentinel any more. The frontier of length `order + 1` shows
+     * it -- its last layer pointing at the one before -- and the layers out
+     * to the longest length are that pointer again, which is what building
+     * them and finding them equal would have left. If it does not show it,
+     * or the model is too short to have such a layer, the longest length is
+     * built outright.
+     *
+     * The first reader of a model pays for this, and asked for one length
+     * it used to pay for that length alone. Built outright, the lists cost
+     * an amino-acid model at order 4 some 50 ms on one thread whatever was
+     * asked; built short they cost what a frontier of length 5 does, which
+     * is no more than the length asked for costs.
+     */
+    const uint32_t top = m->n_len_slots - 1u;
+    const uint32_t seam = m->state_order + 1u;
+#if BEAM_CHECKED
+    /* The checked build builds the longest length outright first, and holds
+     * the repeated lists to it below. First, because building it is what
+     * reads every layer's weights against the least cell the model claims
+     * (`trim_frontier`), and a claim that is false has to be refused there,
+     * before anything is built on it. */
+    BeamLive outright;
+    const bool have_outright = trim_frontier(m, top, &outright) == BEAM_OK;
+#endif
+    BeamLive built;
+    BeamError err = trim_frontier(m, seam < top ? seam : top, &built);
+    if (err == BEAM_OK && built.len < top && !live_repeat_last_layer(&built, top)) {
+        beam_live_free(&built);
+        err = trim_frontier(m, top, &built);
+    }
+#if BEAM_CHECKED
+    if (have_outright) {
+        BEAM_INVARIANT(err != BEAM_OK || live_same(&built, &outright),
+                       "the lists repeated out from a short frontier are "
+                       "the frontier of the longest length");
+        beam_live_free(&outright);
+    }
+#endif
+    if (err != BEAM_OK) return err;
+    bool adopted = false;
+    *out = beam_live_cache_longest_publish(m, &built, live_bytes(&built),
+                                           &adopted);
+    if (!adopted) beam_live_free(&built);   /* another thread's, or no room */
+    return BEAM_OK;
+}
+
 void beam_live_release(LiveHandle *h) {
     if (!h) return;
     if (!h->cached) beam_live_free(&h->scratch);
@@ -516,6 +710,38 @@ BeamError beam_live_acquire(const BeamModel *m, uint32_t len,
 
     const BeamLive *hit = beam_live_cache_lookup(m, len);
     if (hit) { h->L = hit; h->cached = true; return BEAM_OK; }
+
+    if (live_is_a_prefix(m)) {
+        const BeamLive *longest = NULL;
+        BeamError lerr = live_longest(m, len, &longest);
+        if (lerr != BEAM_OK) return lerr;
+        if (longest) {
+            /* The longest length's arrays, read as far as layer `len`. */
+            BeamLive view = *longest;
+            view.len = len;
+            view.borrowed = true;
+            BEAM_INVARIANT(live_is_the_frontier_of(m, len, &view),
+                           "a prefix of the longest frontier is the frontier "
+                           "of the shorter length");
+            bool adopted = false;
+            const BeamLive *entry = beam_live_cache_publish(
+                m, len, &view, live_bytes(&view), &adopted);
+            if (entry) {
+                h->L = entry;
+                h->cached = true;
+            } else {
+                /* No room for even the entry: read the cache's arrays from
+                 * the handle. Releasing a borrowed set frees nothing. */
+                h->scratch = view;
+                h->L = &h->scratch;
+                h->cached = false;
+            }
+            return BEAM_OK;
+        }
+        /* The longest frontier does not fit the cache, or this length is
+         * too short to be worth building it for: a frontier of its own, as
+         * for a model that has a dead edge. */
+    }
 
     BeamError err = trim_frontier(m, len, &h->scratch);
     if (err != BEAM_OK) return err;
@@ -542,6 +768,10 @@ BeamError beam_live_acquire(const BeamModel *m, uint32_t len,
 
 
 /* ── Test hooks ──────────────────────────────────────────────── */
+
+BeamError beam_live_build(const BeamModel *m, uint32_t len, BeamLive *out) {
+    return trim_frontier(m, len, out);
+}
 
 /**
  * Re-derive everything `trim_frontier` claims and report the first claim that
