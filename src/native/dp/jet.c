@@ -4,6 +4,7 @@
  */
 #include "beam/internal.h"
 #include "beam/vmath.h"
+#include "beam/modulus.h"
 
 #ifdef _WIN32
 #include <malloc.h>   /* _aligned_malloc, _aligned_free */
@@ -805,7 +806,7 @@ BeamError jet_sweep_cfan(const BeamModel *m, uint32_t len, const double *q_re,
         for (uint32_t b = 0; b < nact; ++b) {
             const uint32_t j = act[b];
             if (tmax[j] == -INFINITY) continue;
-            const double mod = hypot(fre[j], fim[j]);
+            const double mod = beam_modulus(fre[j], fim[j]);
             if (!(mod > 0.0)) continue;
             out_log_mod[(size_t)j * out_stride] = scale[j] + tmax[j] + log(mod);
             out_phase[(size_t)j * out_stride] = atan2(fim[j], fre[j]);
@@ -1643,7 +1644,7 @@ BeamError jet_sweep_line(const BeamModel *m, BeamLineWork *wk, uint32_t len,
         if (!any) goto done;
         for (uint32_t j = 0; j < W; ++j) {
             if (dead[j]) continue;
-            const double mod = hypot(fre[j], fim[j]);
+            const double mod = beam_modulus(fre[j], fim[j]);
             if (!(mod > 0.0)) continue;
             out_log_mod[(size_t)j * out_stride] = scale[j] + tmax + log(mod);
             out_phase[(size_t)j * out_stride] = atan2(fim[j], fre[j]);

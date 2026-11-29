@@ -5127,3 +5127,99 @@ passed, 2 skipped. `verification/tests`: 131 passed, 5 skipped. The gate
 passes with nothing else re-recorded.
 
 Previous version kept as `c_cases.preterms.txt`.
+
+# Why one math value was re-recorded when `hypot` was taken out of the core
+
+Re-recorded 2026-11-29. In `math_values.json`, one key of 58:
+
+    o3/log_mellin_line     sha256 5f1bf095...  ->  cdad1599...
+
+and in the C test inventory four lines added, none removed or renamed:
+
+    + test_the_bits_are_the_root_of_the_summed_squares                 (test_modulus)
+    + test_the_modulus_is_within_two_ulp                               (test_modulus)
+    + test_squares_that_overflow_or_vanish_still_have_a_modulus        (test_modulus)
+    + test_zeros_infinities_and_nan                                    (test_modulus)
+
+## What was wrong
+
+The gate has been red on the hosted runner since GitHub moved `ubuntu-latest`
+to 26.04, on `o2/` and `o3/log_mellin_line`, on a tree that passes on the
+machine the baseline was recorded on. A temporary workflow on a branch that
+was never merged (`diag/gate-log-mellin-line`) found why.
+
+The runner's image enables Ubuntu's package variants
+(`APT::Architecture-Variants "amd64v3"`), so its `libc6 2.43-2ubuntu2.7` is
+the x86-64-v3 build. It carries the same version string as the baseline
+build and is a different library, compiled for a target that has a fused
+multiply-add: its `hypot` is 536 bytes where the baseline's is 954, and the
+baseline's has no fused multiply-add in it. `hypot` has no run-time
+variants to choose between; what it does is settled when the library is
+compiled. Both answers are within a unit in the last place, so neither is
+wrong and they differ.
+
+A trace printed the two sums a complex line sweep ends with and what was
+made of them. Each model takes a modulus 128 times: once per length and
+order, 120 in all, and once per order where the lengths are combined. On
+the runner and on the recording machine the sums were the same bits at all
+128, and `hypot` of them differed in the last place at ten -- nine of the
+first kind and one of the second, in each model. Nothing before a `hypot`
+differed. The same values came back on an AMD and on an Intel runner, with
+the AVX-512 copies of the line kernel compiled out, and with either store
+and either body of the kernel: none of those is the cause. ig05, on glibc
+2.34, has an older `hypot` again and failed for the same reason.
+
+## What changed
+
+The core no longer calls `hypot`. `beam_modulus` (`beam/modulus.h`) is two
+multiplies, an add and a square root, each of which IEEE 754 fixes the
+result of, in a core compiled with contraction off. Outside a band well
+inside where a square overflows or vanishes it scales both parts by a power
+of two first, which is exact. Five call sites: the two per-length complex
+sweeps (`dp/jet.c`), the two places the lengths are combined
+(`math/mellin.c`), and the absolute sums of the cohort's contour
+(`math/lgamma_ratio.c`).
+
+It is within 1.13 units in the last place of the true modulus over 400,000
+pairs spanning the doubles, against `hypotl`; `hypot` is within one.
+
+## What moved, and by how much
+
+With the switch the temporary workflow carried, the runner's values were
+the recording machine's on every one of the 68 lines it compared, and the
+runner's digest of `o3/log_mellin_line` was the one recorded here.
+
+On the recording machine, of the 64 components compared -- the eight orders
+of `log_mellin_line(1.0, 0.0, 0.25, 8)` and `log_mellin_complex` at the same
+eight orders, real and imaginary, on both models -- three moved, each by
+2.2e-16 absolute: two components of the line and one of the per-order
+transform, all on the order-3 model. `o2/log_mellin_line` and both
+`log_mellin_complex` keys are unchanged, as are the 78 numeric keys, the
+saved-model bytes and the 416 quantities checked against enumeration.
+
+## What is pinned
+
+`test_modulus.c` holds four pairs taken from that trace to the values the
+plain operations give, three of which the two library builds disagreed on;
+with `hypot` back the first test fails on the recording machine at the third
+pair. It holds 200,000 ordinary pairs to the root of their summed squares
+bit for bit, the whole range to two units in the last place, and the
+corners: squares that overflow or vanish, subnormals, zeros, infinities and
+NaN. `verification/tests/test_libm_build_dependence.py` fails if a source
+under `src/native` calls `hypot` or `cabs` again, and proves on synthetic
+sources that it sees a call and not a mention.
+
+Other libm functions can differ between builds the same way; none that the
+gate hashes does on the builds seen so far. A value that must agree between
+machines should not end in one.
+
+`test_modulus` and `test_mellin_complex` report nothing under
+AddressSanitizer and UndefinedBehaviorSanitizer with the invariants on.
+
+`make test` and `make checked`: 522 tests, 522 passed. The Python suite: 1245
+passed, 2 skipped. `verification/tests`: 136 passed, 2 skipped, the two that
+need the race detector's build. The gate passes on the recording machine
+with nothing else re-recorded.
+
+Previous versions kept as `math_values.prehypot.json` and
+`c_cases.prehypot.txt`.
