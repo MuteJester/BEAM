@@ -665,6 +665,36 @@ BeamError beam_model_log_pseq_batch(const BeamModel *m,
                                        double *out);
 
 /**
+ * `beam_model_log_pseq` of every sequence under every model:
+ * `out[i * n + j]` is sequence `j` under model `i`, the double
+ * `beam_model_log_pseq_batch(models[i], ...)` writes at `j`. One parallel
+ * loop over all of it, so many small models cost one team and not one each.
+ * `out` must have room for `n_models * n` doubles. The models need not
+ * share an alphabet, an order or a length.
+ *
+ * @return BEAM_ERR_NOT_BUILT if any model is not finalized.
+ */
+BeamError beam_models_log_pseq_batch(const BeamModel *const *models,
+                                     uint32_t n_models,
+                                     const char *const *seqs, uint32_t n,
+                                     double *out);
+
+/**
+ * `beam_model_log_pseq` of every sequence that differs from `seq` at one
+ * position: `out[i * R + a]` is `seq` with residue `a` at position `i`, for
+ * the `R` residues of the model's alphabet in table order. The cell of the
+ * residue `seq` already has at `i` is `seq`'s own score. Each value is the
+ * double `beam_model_log_pseq` returns for that string. `out` must have
+ * room for `strlen(seq) * R` doubles; `*out_len` receives the length.
+ *
+ * @return BEAM_ERR_INVALID_SEQUENCE if `seq` is empty, longer than
+ *         `max_length`, or contains a character outside the alphabet.
+ */
+BeamError beam_model_log_pseq_substitutions(const BeamModel *m,
+                                            const char *seq, double *out,
+                                            uint32_t *out_len);
+
+/**
  * `beam_model_log_pseq` for `n` sequences packed end to end, as a string
  * column arrives from Arrow or parquet: sequence `i` is the bytes
  * `data[offsets[i] .. offsets[i+1])`, which need not be NUL-terminated.

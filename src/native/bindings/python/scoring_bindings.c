@@ -12,6 +12,7 @@
 
 #include "beam/common.h"
 #include "beam/model.h"
+#include "beam/alphabet.h"
 #include "beam/publicness.h"
 
 /* Capsule tag. Carried over verbatim so a model pickled or passed between the
@@ -59,6 +60,63 @@ PyObject *py_log_pseq_batch(PyObject *self, PyObject *args) {
     }
     PyMem_Free(out);
     return list;
+}
+/* log_pseq_matrix(capsules, sequences): the raw bytes of a C-order
+ * (n_models x n_sequences) float64 array. */
+PyObject *py_log_pseq_matrix(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *caps, *seqs;
+    if (!PyArg_ParseTuple(args, "OO", &caps, &seqs)) return NULL;
+    PyObject *fast = PySequence_Fast(caps, "models must be a sequence");
+    if (!fast) return NULL;
+    const Py_ssize_t nm = PySequence_Fast_GET_SIZE(fast);
+    const BeamModel **ms = (const BeamModel **)PyMem_Malloc(
+        (size_t)(nm > 0 ? nm : 1) * sizeof *ms);
+    if (!ms) { Py_DECREF(fast);
+               return beam_py_nomem("the model pointers",
+                                    (uint64_t)nm * sizeof *ms); }
+    for (Py_ssize_t i = 0; i < nm; ++i) {
+        ms[i] = edge_from_capsule(PySequence_Fast_GET_ITEM(fast, i));
+        if (!ms[i]) { PyMem_Free(ms); Py_DECREF(fast); return NULL; }
+    }
+    Py_ssize_t n = 0;
+    const char **v = edge_borrow_strings(seqs, &n);
+    if (!v) { PyMem_Free(ms); Py_DECREF(fast); return NULL; }
+    PyObject *bytes = PyBytes_FromStringAndSize(
+        NULL, (Py_ssize_t)((size_t)nm * (size_t)n * sizeof(double)));
+    if (!bytes) { PyMem_Free(v); PyMem_Free(ms); Py_DECREF(fast); return NULL; }
+    double *out = (double *)PyBytes_AS_STRING(bytes);
+
+    BeamError err;
+    BEAM_PY_PLANNED_BEGIN
+    err = beam_models_log_pseq_batch(ms, (uint32_t)nm, v, (uint32_t)n, out);
+    BEAM_PY_PLANNED_END
+    PyMem_Free(v); PyMem_Free(ms); Py_DECREF(fast);
+    if (err != BEAM_OK) { Py_DECREF(bytes); return set_beam_error(err); }
+    return bytes;
+}
+/* log_pseq_substitutions(capsule, sequence): (bytes, length), the bytes
+ * being a C-order (length x residues) float64 array. */
+PyObject *py_log_pseq_substitutions(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap;
+    const char *seq;
+    if (!PyArg_ParseTuple(args, "Os", &cap, &seq)) return NULL;
+    BeamModel *m = edge_from_capsule(cap);
+    if (!m) return NULL;
+    const size_t len = strlen(seq);
+    const size_t R = (size_t)beam_alphabet_info(beam_model_config(m)->alphabet)->residues;
+    PyObject *bytes = PyBytes_FromStringAndSize(
+        NULL, (Py_ssize_t)((len ? len : 1) * R * sizeof(double)));
+    if (!bytes) return NULL;
+    uint32_t got = 0;
+    BeamError err;
+    BEAM_PY_PLANNED_BEGIN
+    err = beam_model_log_pseq_substitutions(
+        m, seq, (double *)PyBytes_AS_STRING(bytes), &got);
+    BEAM_PY_PLANNED_END
+    if (err != BEAM_OK) { Py_DECREF(bytes); return set_beam_error(err); }
+    return Py_BuildValue("(NI)", bytes, (unsigned int)got);
 }
 /* log_pseq_packed(capsule, data, offsets, out): data any bytes-like buffer
  * (or None when every sequence is empty), offsets C-contiguous int64 with

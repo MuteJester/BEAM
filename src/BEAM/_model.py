@@ -24,6 +24,7 @@ from .model.config import (
 )
 from .model.facade import BeamModel
 from .model.builder import Builder
+from .model.scoring import log_pseq_matrix
 from .analytics.histogram import Histogram
 from .analytics.atoms import Atoms
 from .analytics.pseq import PseqAnalysis

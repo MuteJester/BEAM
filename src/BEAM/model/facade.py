@@ -1033,6 +1033,54 @@ class BeamModel:
         return np.asarray(_c.log_pseq_batch(self._g, list(sequences)),
                           dtype=np.float64)
 
+    def log_pseq_substitutions(self, sequence: str) -> np.ndarray:
+        """:meth:`log_pseq` of every single-residue change of ``sequence``.
+
+        Returns a ``(len(sequence), n_residues)`` array: entry ``[i, a]`` is
+        the score of ``sequence`` with residue ``a`` at position ``i``, the
+        residues in the alphabet's order (``alphabets.symbols(self.alphabet)``,
+        ``"ACGTN"`` for nucleotides). The entry of the residue already at
+        ``i`` is the sequence's own score. Each value is what scoring that
+        string with :meth:`log_pseq_batch` returns, to the bit.
+
+        Example:
+            >>> scores = family.log_pseq_substitutions("ACGTTGCA")
+            >>> scores[3, 0]            # "ACGATGCA": A at position 3
+            -9.41...
+
+        Raises:
+            ValueError: if ``sequence`` is empty, longer than ``max_length``
+                or holds a character outside the alphabet.
+        """
+        if not isinstance(sequence, str):
+            raise TypeError(
+                f"log_pseq_substitutions() takes one sequence as a str, got "
+                f"{type(sequence).__name__}")
+        raw, length = _c.log_pseq_substitutions(self._g, sequence)
+        width = self.n_residues
+        return np.frombuffer(raw, dtype=np.float64,
+                             count=length * width).reshape(length, width).copy()
+
+    def consensus(self, length: int) -> str:
+        """The most probable residue at each position of a length-``length``
+        sequence, as a string.
+
+        The argmax of each row of :meth:`positional_marginals`; a tie goes to
+        the residue that comes first in the alphabet. It is the sequence of
+        per-position modes, which need not be the single most probable
+        sequence (see :meth:`top_k_sequences` for that).
+
+        Example:
+            >>> family.consensus(8)
+            'ACGTTGCA'
+
+        Raises:
+            ValueError: if the model has no sequences of this length.
+        """
+        marginals = self.positional_marginals(length)
+        symbols = alphabets.symbols(self.alphabet)
+        return "".join(symbols[int(a)] for a in np.argmax(marginals, axis=1))
+
     def log_pseq_arrow(self, array: Any) -> np.ndarray:
         """:meth:`log_pseq_batch` for a pyarrow string column, read straight
         from its buffers.
