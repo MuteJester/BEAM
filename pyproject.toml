@@ -116,10 +116,13 @@ environment = { BEAM_COPY_LIBOMP = "0" }
 
 [tool.cibuildwheel.macos]
 archs = ["arm64"]
-# Apple clang ships no OpenMP runtime; Homebrew's libomp is bundled into the
-# wheel by delocate. Its bottles target the runner's macOS, so the wheels do
-# too: the workflows pin the oldest Apple-silicon image, macos-14, so the
-# wheels install on macOS 14 and newer. On a newer runner delocate refuses
-# the wheel rather than ship a libomp that needs a newer macOS than declared.
-before-all = "brew install libomp"
-environment = { BEAM_LIBOMP_PREFIX = "/opt/homebrew/opt/libomp", MACOSX_DEPLOYMENT_TARGET = "14.0" }
+# Apple clang ships no OpenMP runtime; LLVM's libomp is bundled into the
+# wheel by delocate, which refuses a library that needs a newer macOS than
+# the wheel declares. Homebrew's bottles target the runner's macOS, and no
+# runner is on macOS 14 any more, so libomp is built from LLVM's source for
+# the deployment target instead (tools/release/build_libomp_macos.sh): the
+# wheels install on macOS 14 and newer whatever the runner is. The target is
+# written twice, here and in the command, and the script fails if the
+# library it built does not carry it.
+before-all = "bash tools/release/build_libomp_macos.sh /tmp/beam-libomp 14.0"
+environment = { BEAM_LIBOMP_PREFIX = "/tmp/beam-libomp", MACOSX_DEPLOYMENT_TARGET = "14.0" }
