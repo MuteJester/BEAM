@@ -448,6 +448,17 @@ BeamError beam_compute_log_z_many(BeamModel *m, const uint32_t *lens,
                                   uint32_t n_lens, uint32_t ring,
                                   uint32_t conc, double *out);
 
+/**
+ * `log_z[L]` for every length in `work` (longest first), by whichever of the
+ * three routes the memory budget allows: rows as linear weights, lengths
+ * advanced together, or each sweep exponentiating what it reads. One
+ * arithmetic (`beam_lin_cell`), so the route does not show in the result.
+ * Installs scratch on `m` and drops it; see dp/partition.c.
+ */
+BeamError beam_partition_functions(BeamModel *m, const uint32_t *work,
+                                   uint32_t nw, double *log_z,
+                                   const char *who);
+
 /** Peak bytes one `beam_compute_log_z_many` call holds. */
 uint64_t beam_logz_many_bytes(uint32_t n_states, uint32_t n_residues,
                               uint32_t state_shift, uint32_t n_lens,
