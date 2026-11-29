@@ -3133,6 +3133,77 @@ class BeamModel:
         out.subtract(other)
         return out
 
+    def log_pseq_leave_one_out(self, sequences: Iterable[str], *,
+                               abundances: Iterable[float] | None = None,
+                               ) -> np.ndarray:
+        """:meth:`log_pseq` of each sequence under the model WITHOUT that
+        sequence's own contribution. One call for all of them.
+
+        Entry ``i`` is ``self.without([sequences[i]],
+        abundances=[abundances[i]]).log_pseq(sequences[i])``, to the bit: the
+        sequence's counts are subtracted from a copy, the copy is finalized
+        as this model is (strengths re-estimated if this model estimates
+        them) and the sequence is scored. This model is not changed.
+
+        Args:
+            sequences: The members to hold out, one at a time. Usually the
+                sequences the model was built from.
+            abundances: The abundance to remove for each; 1 each by default.
+                Removing less than a sequence was added with leaves the rest
+                of it in.
+
+        Returns:
+            A float64 array, one score per sequence. ``nan`` where removing
+            the sequence would leave the model empty -- the case
+            :meth:`without` refuses -- since a model of nothing gives no
+            probability. ``-inf`` where the model without the sequence
+            cannot produce it, as when it was the only one of its length in
+            a model built with ``lengths="observed"``.
+
+        Example:
+            >>> held_out = model.log_pseq_leave_one_out(members)
+            >>> held_out - model.log_pseq_batch(members)   # what each member owes itself
+            array([-3.1, -0.4, ...])
+
+        Raises:
+            ValueError: if a sequence cannot be read by the model, or
+                ``abundances`` does not match ``sequences``.
+        """
+        if isinstance(sequences, (str, bytes)):
+            raise TypeError("log_pseq_leave_one_out() takes a list of "
+                            "sequences, not one string")
+        seqs = list(sequences)
+        if abundances is None:
+            abund = [1.0] * len(seqs)
+        else:
+            abund = [float(a) for a in abundances]
+            if len(abund) != len(seqs):
+                raise ValueError(
+                    f"abundances has {len(abund)} entries but sequences has "
+                    f"{len(seqs)}")
+        out = np.empty(len(seqs), dtype=np.float64)
+        if not seqs:
+            return out
+        mine = self._g
+        args = _config_args_from_dict(self.config)
+        seen: dict[tuple[str, float], float] = {}
+        for i, key in enumerate(zip(seqs, abund)):
+            if key not in seen:
+                s, a = key
+                held = self._counts_of([s], [a])
+                rest = _c.new(*args)
+                _c.add(rest, mine, False)
+                try:
+                    _c.subtract(rest, held, True)
+                except ValueError as exc:
+                    if "would empty the model" not in str(exc):
+                        raise
+                    seen[key] = math.nan
+                else:
+                    seen[key] = float(_c.log_pseq(rest, s))
+            out[i] = seen[key]
+        return out
+
     def _check_operand(self, op: str, other: Any) -> None:
         if not isinstance(other, BeamModel):
             raise TypeError(f"{op}() expects a BeamModel, got "
