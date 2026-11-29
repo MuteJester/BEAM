@@ -910,9 +910,12 @@ double beam_model_accumulator_max(const BeamModel *m);
  * `beam_model_spectrum`'s, so with `source == m` (or a copy of it) the
  * weights are that function's generated measure to the bit.
  *
- * The two models must have the same alphabet, order and max_length
- * (`BEAM_ERR_VARIANT_MISMATCH` otherwise), and both must generate `length`.
- * One histogram is kept per state, charged to the memory budget.
+ * The two models must have the same alphabet and max_length, and `source`
+ * the order of `m` or a lower one (`BEAM_ERR_VARIANT_MISMATCH` otherwise);
+ * both must generate `length`. A source of lower order is read as the same
+ * distribution written at the order of `m`, with conditionals that ignore
+ * the extra context: the mass a path carries is the source's probability of
+ * it. One histogram is kept per state of `m`, charged to the memory budget.
  */
 BeamError beam_model_cross_spectrum(const BeamModel *m,
                                     const BeamModel *source,
