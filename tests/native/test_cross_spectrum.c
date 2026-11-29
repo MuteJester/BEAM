@@ -12,6 +12,14 @@
  *     exactly the enumerated probability of those sequences;
  *   - models of different shapes, a length one of them lacks, and a grid
  *     that does not fit the budget are refused.
+ *
+ * And for `beam_model_cross_lower_tail`, the first bins of the same grid:
+ *
+ *   - split, they are the whole grid's bins to the bit, also where the last
+ *     step moves mass down;
+ *   - rounded down, their running total is never under the enumerated lower
+ *     tail and, `length + 1` bins earlier, never over it;
+ *   - an alphabet too wide for the fused pass gives the same grids.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -232,6 +240,249 @@ static void test_a_pair_that_cannot_be_compared_is_refused(void) {
     PASS();
 }
 
+/* ── The lower tail only: a capped grid, and one-way rounding ────── */
+
+/* A source of order `lower` (0..3) over BG; order 0 is order 1 with its top
+ * level pinned to its parent. */
+static BeamModel *source_of_order(uint32_t lower, bool sparse) {
+    BeamModelConfig cfg;
+    beam_model_config_default_for(BEAM_ALPHABET_NT, &cfg);
+    cfg.order = (uint8_t)(lower ? lower : 1u);
+    cfg.max_length = 8u;
+    cfg.sparse = sparse;
+    if (lower == 0u) cfg.alpha[1] = INFINITY;
+    BeamModel *b = beam_model_new(&cfg);
+    if (!b) return NULL;
+    if (beam_model_observe(b, BG, NULL, N_BG) != BEAM_OK
+        || beam_model_finalize(b) != BEAM_OK) {
+        beam_model_destroy(b);
+        return NULL;
+    }
+    return b;
+}
+
+#define WIDE 512u
+
+/* The bins a capped call keeps are the uncapped call's, to the bit: every
+ * bin is the same products added in the same order, and what the cap drops
+ * only ever moved further up. */
+static void test_a_capped_grid_is_the_uncapped_one_below_the_cap(void) {
+    static const uint32_t KEEP[] = { 1u, 2u, 9u, 40u, 137u, 300u, WIDE };
+    static const int TEAMS[] = { 1, 3 };
+    uint32_t wrong = 0, tried = 0, held = 0;
+    for (int dense = 0; dense < 2; ++dense) {
+        BeamModel *a = build(BEAM_ALPHABET_NT, 3, dense == 0, NT, N_NT);
+        ASSERT_MSG(a, "model did not build");
+        for (uint32_t lower = 0; lower <= 3u; ++lower) {
+            BeamModel *b = source_of_order(lower, dense != 0);
+            ASSERT_MSG(b, "source did not build");
+            for (uint32_t L = 2u; L <= 8u; ++L) {
+                double full[WIDE], ds = 0.0;
+                if (beam_model_cross_spectrum(a, b, L, WIDE, 0.0, full, NULL, &ds)
+                    != BEAM_OK) continue;
+                for (int t = 0; t < 2; ++t) {
+                    beam_model_set_threads(TEAMS[t]);
+                    for (size_t q = 0; q < sizeof KEEP / sizeof KEEP[0]; ++q) {
+                        double got[WIDE];
+                        memset(got, 0x7f, sizeof got);
+                        if (beam_model_cross_lower_tail(a, b, L, ds, KEEP[q], false, got)
+                            != BEAM_OK
+                            || memcmp(got, full, KEEP[q] * sizeof(double)) != 0)
+                            wrong++;
+                        for (uint32_t i = 0; i < KEEP[q]; ++i) if (got[i] > 0.0) { held++; break; }
+                        tried++;
+                    }
+                }
+                beam_model_set_threads(0);
+            }
+            beam_model_destroy(b);
+        }
+        beam_model_destroy(a);
+    }
+    ASSERT_MSG(tried >= 600u, "too few capped grids were compared");
+    ASSERT_MSG(held >= tried / 3u, "the caps tried hold no mass, so they show nothing");
+    ASSERT_MSG(wrong == 0u, "a capped grid is not the uncapped one below its cap");
+    PASS();
+}
+
+/* The last step adds the length's constant, which can be negative: mass that
+ * stood above the cap can come back under it there. The walk keeps the bins
+ * that could. */
+static void test_a_last_step_that_moves_mass_down_is_still_exact(void) {
+    BeamModel *a = build(BEAM_ALPHABET_NT, 3, true, NT, N_NT);
+    BeamModel *b = source_of_order(1u, true);
+    ASSERT_MSG(a && b, "model did not build");
+    uint32_t wrong = 0, tried = 0, moved = 0;
+    for (uint32_t L = 4u; L <= 7u; ++L) {
+        double before[WIDE], full[WIDE], ds = 0.0;
+        ASSERT_MSG(beam_model_cross_spectrum(a, b, L, WIDE, 0.0, before, NULL, &ds)
+                   == BEAM_OK, "the cross spectrum failed");
+        /* 2.6 nats down at the sink: many bins at this spacing. */
+        a->log_z[L] -= 2.6;
+        ASSERT_MSG(beam_model_cross_spectrum(a, b, L, WIDE, ds, full, NULL, NULL)
+                   == BEAM_OK, "the cross spectrum failed");
+        if (memcmp(before, full, sizeof full) != 0 && 2.6 / ds > 8.0) moved++;
+        for (uint32_t keep = 1u; keep <= 260u; keep += 37u) {
+            double got[WIDE];
+            if (beam_model_cross_lower_tail(a, b, L, ds, keep, false, got) != BEAM_OK
+                || memcmp(got, full, keep * sizeof(double)) != 0)
+                wrong++;
+            double down_full[WIDE], down[WIDE];
+            if (beam_model_cross_lower_tail(a, b, L, ds, WIDE, true, down_full) != BEAM_OK
+                || beam_model_cross_lower_tail(a, b, L, ds, keep, true, down) != BEAM_OK
+                || memcmp(down, down_full, keep * sizeof(double)) != 0)
+                wrong++;
+            tried++;
+        }
+        a->log_z[L] += 2.6;
+    }
+    beam_model_destroy(a); beam_model_destroy(b);
+    ASSERT_MSG(moved == 4u, "the constant did not move the grid, so nothing was tried");
+    ASSERT_MSG(tried >= 28u && wrong == 0u,
+               "a capped grid lost bins the last step brings back under the cap");
+    PASS();
+}
+
+/* Rounding every step down puts a sequence's whole mass in ONE bin, at or
+ * below the bin its own surprisal is in and fewer than `length + 1` bins
+ * below it. So the running total of those bins is never under the true
+ * lower tail, and `length + 1` bins earlier is never over it. By
+ * enumeration, for sources of every order. */
+static void test_rounding_down_bounds_the_true_lower_tail(void) {
+    uint32_t wrong = 0, tried = 0, strict = 0;
+    for (uint32_t lower = 0; lower <= 3u; ++lower) {
+        BeamModel *a = build(BEAM_ALPHABET_NT, 3, true, NT, N_NT);
+        BeamModel *b = source_of_order(lower, true);
+        ASSERT_MSG(a && b, "model did not build");
+        for (uint32_t L = 4u; L <= 5u; ++L) {
+            const uint32_t R = a->n_residues;
+            double split[WIDE], down[WIDE], ds = 0.0;
+            ASSERT_MSG(beam_model_cross_spectrum(a, b, L, WIDE, 0.0, split, NULL, &ds)
+                       == BEAM_OK
+                       && beam_model_cross_lower_tail(a, b, L, ds, WIDE, true, down)
+                       == BEAM_OK, "a transport failed");
+            uint32_t n = 1;
+            for (uint32_t i = 0; i < L; ++i) n *= R;
+            double *x = (double *)malloc(n * sizeof(double));
+            double *p = (double *)malloc(n * sizeof(double));
+            ASSERT_MSG(x && p, "out of memory");
+            double total = 0.0;
+            char s[9];
+            for (uint32_t code = 0; code < n; ++code) {
+                uint32_t v = code;
+                for (uint32_t i = 0; i < L; ++i) { s[i] = a->alpha->idx_to_char[v % R]; v /= R; }
+                s[L] = '\0';
+                x[code] = -beam_model_log_pseq(a, s) / ds;
+                p[code] = exp(beam_model_log_pseq(b, s));
+                total += p[code];
+            }
+            double cum_down = 0.0, cum_split = 0.0, all_down = 0.0;
+            double cs[WIDE], cd[WIDE];
+            for (uint32_t j = 0; j < WIDE; ++j) {
+                cum_down += down[j]; cum_split += split[j];
+                cd[j] = cum_down; cs[j] = cum_split;
+            }
+            all_down = cum_down;
+            if (fabs(all_down - total) > 1e-12 * total) wrong++;
+            for (uint32_t j = 0; j < WIDE; ++j) {
+                /* The true tail at the top of bin j, a hair either side of
+                 * the edge so a surprisal ON an edge decides nothing. */
+                double under = 0.0, over = 0.0;
+                for (uint32_t code = 0; code < n; ++code) {
+                    if (x[code] < (double)(j + 1u) - 1e-9) under += p[code];
+                    if (x[code] < (double)(j + 1u) + 1e-9) over += p[code];
+                }
+                if (cd[j] < under * (1.0 - 1e-12)) wrong++;
+                if (j >= L + 1u && cd[j - L - 1u] > over * (1.0 + 1e-12)) wrong++;
+                /* And against the split grid: never under it at the same
+                 * bin, never over it `length + 1` bins on. */
+                const uint32_t far = j + L + 1u < WIDE ? j + L + 1u : WIDE - 1u;
+                if (cd[j] < cs[j] * (1.0 - 1e-12)) wrong++;
+                if (cd[j] > cs[far] * (1.0 + 1e-12)) wrong++;
+                if (cd[j] > cs[j] * (1.0 + 1e-9) && cd[j] < cs[far] * (1.0 - 1e-9)) strict++;
+                tried++;
+            }
+            free(x); free(p);
+        }
+        beam_model_destroy(a); beam_model_destroy(b);
+    }
+    ASSERT_MSG(tried == 8u * WIDE, "not every bin was checked");
+    ASSERT_MSG(strict > 200u, "the two roundings never differ, so the test shows nothing");
+    ASSERT_MSG(wrong == 0u, "the rounded-down grid does not bound the lower tail");
+    PASS();
+}
+
+/* Amino acids have more residues than one fused pass takes, so their edges
+ * are moved one at a time: the same bins below a cap, and rounded down the
+ * same mass, never under the split grid's running total `length + 1` bins on. */
+static void test_a_wider_alphabet_takes_the_same_walk(void) {
+    BeamModel *a = build(BEAM_ALPHABET_AA, 2, true, AA, N_AA);
+    BeamModel *b = build(BEAM_ALPHABET_AA, 2, false, AA, 3u);
+    ASSERT_MSG(a && b, "model did not build");
+    uint32_t wrong = 0, tried = 0;
+    for (uint32_t L = 5u; L <= 7u; ++L) {
+        double full[WIDE], down[WIDE], ds = 0.0, lost = 0.0;
+        if (beam_model_cross_spectrum(a, b, L, WIDE, 0.0, full, &lost, &ds) != BEAM_OK
+            || beam_model_cross_lower_tail(a, b, L, ds, WIDE, true, down) != BEAM_OK) {
+            wrong++;
+            continue;
+        }
+        double tot_full = 0.0, tot_down = 0.0, cs[WIDE], cd[WIDE];
+        for (uint32_t j = 0; j < WIDE; ++j) {
+            tot_full += full[j]; tot_down += down[j];
+            cs[j] = tot_full; cd[j] = tot_down;
+        }
+        if (lost != 0.0 || fabs(tot_full - tot_down) > 1e-12 * tot_full) wrong++;
+        for (uint32_t j = 0; j < WIDE; ++j) {
+            const uint32_t far = j + L + 1u < WIDE ? j + L + 1u : WIDE - 1u;
+            if (cd[j] < cs[j] * (1.0 - 1e-12) || cd[j] > cs[far] * (1.0 + 1e-12)) wrong++;
+        }
+        for (uint32_t keep = 1u; keep <= WIDE; keep += 73u) {
+            double got[WIDE];
+            if (beam_model_cross_lower_tail(a, b, L, ds, keep, false, got) != BEAM_OK
+                || memcmp(got, full, keep * sizeof(double)) != 0) wrong++;
+            if (beam_model_cross_lower_tail(a, b, L, ds, keep, true, got) != BEAM_OK
+                || memcmp(got, down, keep * sizeof(double)) != 0) wrong++;
+            tried++;
+        }
+    }
+    beam_model_destroy(a); beam_model_destroy(b);
+    ASSERT_MSG(tried == 24u && wrong == 0u,
+               "an amino-acid pair did not give the grids a nucleotide pair does");
+    PASS();
+}
+
+static void test_a_capped_call_that_cannot_run_is_refused(void) {
+    BeamModel *a = build(BEAM_ALPHABET_NT, 2, true, NT, N_NT);
+    BeamModel *o3 = build(BEAM_ALPHABET_NT, 3, true, NT, N_NT);
+    ASSERT_MSG(a && o3, "model did not build");
+    double w[BINS];
+    const BeamError none = beam_model_cross_lower_tail(a, a, 6u, 0.05, 0u, false, w);
+    const BeamError flat = beam_model_cross_lower_tail(a, a, 6u, 0.0, 16u, false, w);
+    const BeamError back = beam_model_cross_lower_tail(a, a, 6u, -0.05, 16u, true, w);
+    const BeamError nan_ = beam_model_cross_lower_tail(a, a, 6u, NAN, 16u, true, w);
+    const BeamError inf_ = beam_model_cross_lower_tail(a, a, 6u, INFINITY, 16u, true, w);
+    const BeamError order = beam_model_cross_lower_tail(a, o3, 6u, 0.05, 16u, false, w);
+    const BeamError null_ = beam_model_cross_lower_tail(a, a, 6u, 0.05, 16u, false, NULL);
+    const BeamError dead = beam_model_cross_lower_tail(a, a, 0u, 0.05, 16u, false, w);
+    const BeamError fine = beam_model_cross_lower_tail(a, a, 6u, 0.05, 16u, false, w);
+    const uint64_t budget = beam_model_memory_budget();
+    beam_model_set_memory_budget(4096u);
+    const BeamError poor = beam_model_cross_lower_tail(a, a, 6u, 0.05, BINS, true, w);
+    beam_model_set_memory_budget(budget);
+    beam_model_destroy(a); beam_model_destroy(o3);
+    ASSERT_MSG(none == BEAM_ERR_PARAM_OUT_OF_RANGE, "a grid of no bins was accepted");
+    ASSERT_MSG(flat == BEAM_ERR_PARAM_OUT_OF_RANGE && back == BEAM_ERR_PARAM_OUT_OF_RANGE
+               && nan_ == BEAM_ERR_PARAM_OUT_OF_RANGE && inf_ == BEAM_ERR_PARAM_OUT_OF_RANGE,
+               "a spacing that is no width was accepted");
+    ASSERT_MSG(order == BEAM_ERR_VARIANT_MISMATCH, "a higher-order source was read");
+    ASSERT_MSG(null_ == BEAM_ERR_NULL_ARG, "a missing buffer was written");
+    ASSERT_MSG(dead != BEAM_OK && fine == BEAM_OK,
+               "a length nothing has was not refused, or a live one was");
+    ASSERT_MSG(poor == BEAM_ERR_BUDGET, "a grid over the budget was allocated");
+    PASS();
+}
+
 int main(int argc, char **argv) {
     beam_test_init(argc, argv);
     printf("\ncross-model spectrum\n");
@@ -240,5 +491,10 @@ int main(int argc, char **argv) {
     RUN_TEST(test_what_cannot_be_spelt_is_counted_beside_the_grid);
     RUN_TEST(test_a_source_of_lower_order_is_read_as_its_distribution);
     RUN_TEST(test_a_pair_that_cannot_be_compared_is_refused);
+    RUN_TEST(test_a_capped_grid_is_the_uncapped_one_below_the_cap);
+    RUN_TEST(test_a_last_step_that_moves_mass_down_is_still_exact);
+    RUN_TEST(test_rounding_down_bounds_the_true_lower_tail);
+    RUN_TEST(test_a_wider_alphabet_takes_the_same_walk);
+    RUN_TEST(test_a_capped_call_that_cannot_run_is_refused);
     return beam_test_finish();
 }

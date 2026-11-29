@@ -43,6 +43,7 @@ static PyMethodDef module_methods[] = {
     {"memory_budget",      py_memory_budget,                 METH_NOARGS, NULL},
     {"spectrum_pair",      py_spectrum_pair,                 METH_VARARGS, NULL},
     {"cross_spectrum",     py_cross_spectrum,                METH_VARARGS, NULL},
+    {"cross_lower_tail",   py_cross_lower_tail,              METH_VARARGS, NULL},
     {"log_evidence",       py_log_evidence,                  METH_VARARGS, NULL},
     {"explain_batch",      py_explain_batch,                 METH_VARARGS, NULL},
     {"coarsen",            py_coarsen,                       METH_VARARGS, NULL},

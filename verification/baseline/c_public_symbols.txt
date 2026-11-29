@@ -32,6 +32,7 @@ beam_model_compact
 beam_model_config
 beam_model_config_default
 beam_model_config_default_for
+beam_model_cross_lower_tail
 beam_model_cross_spectrum
 beam_model_depth_occupancy
 beam_model_destroy
