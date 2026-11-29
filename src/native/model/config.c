@@ -79,9 +79,10 @@ const char *beam_config_invalid_reason(const BeamModelConfig *c,
     if (!a) BEAM_CFG_WHY("alphabet id %u is not one this build knows",
                          (unsigned)c->alphabet);
 
-    if (c->order < 2 || c->order > a->max_order)
-        BEAM_CFG_WHY("order=%u, and the %s alphabet permits 2..%u",
-                     (unsigned)c->order, a->name, (unsigned)a->max_order);
+    if (c->order < a->min_order || c->order > a->max_order)
+        BEAM_CFG_WHY("order=%u, and the %s alphabet permits %u..%u",
+                     (unsigned)c->order, a->name, (unsigned)a->min_order,
+                     (unsigned)a->max_order);
     /*
      * `max_length` is a uint32_t, so the TYPE IS NO LONGER THE BOUND. It was
      * a uint8_t, and the absence of an upper test here was justified by that
@@ -133,8 +134,11 @@ const char *beam_config_invalid_reason(const BeamModelConfig *c,
     /* A zero strength lets an unobserved residue reach probability zero at
      * that level, which is the closed world returning through one row; a
      * negative one is not a Dirichlet at all. */
+    /* One exception: at order 1 the top strength may be +inf, the limit in
+     * which a row IS its parent. That is the model with no context. */
     for (uint32_t k = 0; !c->alpha_auto && k <= c->order && k <= BEAM_MAX_ORDER; ++k)
-        if (!(c->alpha[k] > 0.0) || !isfinite(c->alpha[k]))
+        if ((!(c->alpha[k] > 0.0) || !isfinite(c->alpha[k]))
+            && !(k == 1u && c->order == 1u && c->alpha[k] == INFINITY))
             BEAM_CFG_WHY("alpha[%u]=%.17g, and every prior strength up to the "
                          "order must be finite and positive", (unsigned)k,
                          c->alpha[k]);

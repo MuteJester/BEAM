@@ -68,6 +68,7 @@ const BeamAlphabetInfo beam_alphabet_aa = {
      * million contexts per depth, which the wide table cannot carry. */
     .default_order      = 4,
     .max_order          = 4,
+    .min_order          = 2,
     .default_max_length = 27,
     /* Held at 255, the limit from when the field was a uint8_t. Nothing asks
      * for a longer amino-acid model -- a CDR3 is a few dozen residues -- and

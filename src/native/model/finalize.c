@@ -234,6 +234,10 @@ static void blend_top(const BeamModel *m, const HierScratch *h, uint32_t c,
     const uint32_t R = m->n_residues;
     const uint32_t k = m->order - 1u;
     const double *par = h->prob[k] + (size_t)(c % m->lo_ctx[k]) * R;
+    if (beam_top_is_parent(m)) {            /* the limit of the rule below */
+        memcpy(lp, par, (size_t)R * sizeof(double));
+        return;
+    }
     const double a = m->cfg.alpha[m->order], log_a = log(a);
     const double log_z = log(tot + a);
     for (uint32_t x = 0; x < R; ++x)
@@ -769,6 +773,8 @@ static BeamError evidence_collect(BeamModel *st, BeamDir dir, uint32_t k,
 static BeamError estimate_prior(BeamModel *st) {
     if (st->cfg.alpha_auto) {
         for (uint32_t k = 0; k <= st->order; ++k) {
+            /* A level pinned to its parent has no strength to estimate. */
+            if (k == st->order && beam_top_is_parent(st)) continue;
             Evidence e;
             memset(&e, 0, sizeof e);
             BeamError err = BEAM_OK;
@@ -1146,7 +1152,9 @@ BeamError beam_model_log_evidence(const BeamModel *m, const double *alpha,
         return BEAM_ENULL(!m ? "model" : "output buffer");
     if (!m->finalized) return BEAM_ENOTBUILT();
     BeamModel st = *m;
+    const bool pinned = beam_top_is_parent(m);
     for (uint32_t k = 0; alpha && k <= m->order; ++k) {
+        if (pinned && k == m->order) continue;       /* not a strength */
         if (!(alpha[k] > 0.0) || !isfinite(alpha[k]))
             return BEAM_ERANGE("%s: alpha[%u] must be finite and positive, "
                                "got %g", __func__, (unsigned)k, alpha[k]);
@@ -1161,6 +1169,8 @@ BeamError beam_model_log_evidence(const BeamModel *m, const double *alpha,
                            "evidence", __func__);
 
     for (uint32_t k = 0; k <= m->order; ++k) {
+        /* A level pinned to its parent is not part of the model. */
+        if (pinned && k == m->order) { out_levels[k] = 0.0; continue; }
         Evidence e;
         memset(&e, 0, sizeof e);
         BeamError err = BEAM_OK;

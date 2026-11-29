@@ -562,6 +562,37 @@ BeamError beam_model_log_evidence(const BeamModel *m, const double *alpha,
                                   const double *alpha_length,
                                   double *out_levels, double *out_length);
 
+/**
+ * @brief The order a model has as a model: `cfg.order`, or one less when the
+ * top level is pinned to its parent.
+ *
+ * A nucleotide model may be built at order 1 with `cfg.alpha[1] = +inf`.
+ * That is the limit in which every top row equals its parent, so the model
+ * reads no context at all: each expert is a distribution over residues at
+ * each depth, and the model is their normalised product position by
+ * position. Its tables and its counts are still kept at order 1, which is
+ * what `cfg.order` reports; this reports 0.
+ */
+uint32_t beam_model_effective_order(const BeamModel *m);
+
+/**
+ * @brief A NEW, finalized model of a lower order from this model's counts.
+ *
+ * The counts are summed over the residues the lower order drops, which
+ * gives the counts a model built at that order from the same sequences
+ * would hold; the rest of the configuration carries over, with the
+ * strengths of the levels kept (estimated again where they were estimated).
+ * With integer abundances the result is that model to the bit; fractional
+ * abundances are summed in another order and can differ in the last digit.
+ *
+ * `order` runs from the model's own (a copy) down to the alphabet's lowest;
+ * for nucleotides that is 0, returned as order 1 with its top level pinned
+ * (see `beam_model_effective_order`). `m` is not changed. The caller owns
+ * `*out`.
+ */
+BeamError beam_model_coarsen(const BeamModel *m, uint32_t order,
+                             BeamModel **out);
+
 /** Which lengths a finalize prepares; see `beam_model_set_lengths`. */
 typedef enum {
     BEAM_LENGTHS_ALL = 0,      /**< every length 1..max_length (the default) */

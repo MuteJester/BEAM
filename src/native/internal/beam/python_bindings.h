@@ -131,6 +131,7 @@ PyObject *py_spectrum(PyObject *self, PyObject *args);
 PyObject *py_spectrum_pair(PyObject *self, PyObject *args);
 PyObject *py_log_evidence(PyObject *self, PyObject *args);
 PyObject *py_explain_batch(PyObject *self, PyObject *args);
+PyObject *py_coarsen(PyObject *self, PyObject *args);
 PyObject *py_cross_spectrum(PyObject *self, PyObject *args);
 PyObject *py_subtract(PyObject *self, PyObject *args);
 PyObject *py_surprisal_by_depth(PyObject *self, PyObject *args);

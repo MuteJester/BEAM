@@ -3366,6 +3366,42 @@ class BeamModel:
             out[i] = seen[key]
         return out
 
+    def coarsened(self, order: int) -> BeamModel:
+        """A NEW model of a lower order, from this model's counts. Leaves
+        this one intact.
+
+        The counts are summed over the residues the lower order drops, which
+        gives the counts of a model built at that order from the same
+        sequences and abundances; nothing is re-read. Everything else of the
+        configuration carries over, with the prior strengths of the levels
+        kept (estimated again where this model estimates them).
+
+        With whole-number abundances the result is the directly built model
+        to the bit. Fractional abundances are added in another order and can
+        differ in the last digit.
+
+        Args:
+            order: From this model's own order (a copy) down to the
+                alphabet's lowest: 0 for nucleotides, 2 for amino acids.
+
+        Example:
+            >>> model = BeamModel(seqs, alphabet="nt", order=3)
+            >>> independent = model.coarsened(0)     # per-position residues
+            >>> independent.log_pseq(s) - model.log_pseq(s)
+
+        Raises:
+            ValueError: if ``order`` is above this model's or below the
+                alphabet's lowest.
+        """
+        if self._compacted:
+            raise RuntimeError(
+                "coarsened() is unavailable after compact(): the counts it "
+                "sums have been released")
+        order = operator.index(order)
+        if order < 0:
+            raise ValueError(f"order must not be negative, got {order}")
+        return BeamModel._from_capsule(_c.coarsen(self._g, order))
+
     def _check_operand(self, op: str, other: Any) -> None:
         if not isinstance(other, BeamModel):
             raise TypeError(f"{op}() expects a BeamModel, got "

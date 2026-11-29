@@ -241,4 +241,15 @@ static inline size_t beam_n_table(const BeamModel *m) {
     return (size_t)m->max_len * m->n_ctx * m->n_residues;
 }
 
+/**
+ * Whether the top level is pinned to its parent: a top strength of +inf,
+ * the limit in which every top row equals the row one level down. Only an
+ * order-1 model may be built so, and it is then the model with no context:
+ * each expert a distribution over residues at each depth. The counts are
+ * still kept with one residue of context, so the model stays expandable.
+ */
+static inline bool beam_top_is_parent(const BeamModel *m) {
+    return m->cfg.alpha[m->order] == INFINITY;
+}
+
 #endif /* BEAM_INTERNAL_MODEL_STATE_H */

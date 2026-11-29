@@ -80,6 +80,7 @@ const BeamAlphabetInfo beam_alphabet_nt = {
      */
     .default_order      = 6,
     .max_order          = 9,
+    .min_order          = 1,
     /* Three bases to the amino acid, against the amino-acid default of 27. */
     .default_max_length = 81,
     /* A full V(D)J read runs to roughly 400 bases, which is what the model

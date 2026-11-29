@@ -168,9 +168,12 @@ PyObject *py_config(PyObject *self, PyObject *arg) {
     BeamModel *m = edge_from_capsule(arg);
     if (!m) return NULL;
     const BeamModelConfig *c = beam_model_config(m);
-    PyObject *alpha = PyTuple_New((Py_ssize_t)c->order + 1);
+    /* The order the model has as a model: 0 for one whose top level is
+     * pinned, which has one strength and not two. */
+    const uint32_t order = beam_model_effective_order(m);
+    PyObject *alpha = PyTuple_New((Py_ssize_t)order + 1);
     if (!alpha) return NULL;
-    for (uint32_t k = 0; k <= c->order; ++k) {
+    for (uint32_t k = 0; k <= order; ++k) {
         PyObject *v = PyFloat_FromDouble(c->alpha[k]);
         if (!v) { Py_DECREF(alpha); return NULL; }
         PyTuple_SET_ITEM(alpha, (Py_ssize_t)k, v);
@@ -200,7 +203,7 @@ PyObject *py_config(PyObject *self, PyObject *arg) {
     PyObject *out = Py_BuildValue(
         "{s:s,s:i,s:i,s:(dd),s:O,s:d,s:O,s:O,s:O,s:O}",
         "alphabet", beam_alphabet_info(c->alphabet)->name,
-        "order", (int)c->order,
+        "order", (int)order,
         "max_length", (int)c->max_length,
         "weights", c->weight_forward, c->weight_backward,
         "alpha", alpha,
@@ -233,13 +236,16 @@ PyObject *py_alphabet_info(PyObject *self, PyObject *arg) {
         return NULL;
     }
     return Py_BuildValue(
-        "{s:s,s:i,s:i,s:i,s:i,s:i,s:I,s:I,s:s#}",
+        "{s:s,s:i,s:i,s:i,s:i,s:i,s:i,s:I,s:I,s:s#}",
         "name", a->name,
         "id", (int)a->id,
         "residues", (int)a->residues,
         "radix", (int)a->radix,
         "default_order", (int)a->default_order,
         "max_order", (int)a->max_order,
+        /* The lowest order a caller may ask for: where the tables go down
+         * to order 1, order 0 is available as its pinned form. */
+        "min_order", (int)(a->min_order == 1u ? 0 : a->min_order),
         "default_max_length", (unsigned int)a->default_max_length,
         "max_max_length", (unsigned int)a->max_max_length,
         "symbols", a->idx_to_char, (Py_ssize_t)a->residues);
@@ -358,8 +364,10 @@ PyObject *py_log_evidence(PyObject *self, PyObject *args) {
     if (!PyArg_ParseTuple(args, "OOO", &cap, &alpha_obj, &len_obj)) return NULL;
     BeamModel *m = edge_from_capsule(cap);
     if (!m) return NULL;
-    const uint32_t n = (uint32_t)beam_model_config(m)->order + 1u;
-    double alpha[BEAM_MAX_ORDER + 1], levels[BEAM_MAX_ORDER + 1];
+    /* One strength per level the model has; a pinned level has none, and
+     * its slot is passed over by the C side. */
+    const uint32_t n = beam_model_effective_order(m) + 1u;
+    double alpha[BEAM_MAX_ORDER + 1] = {0}, levels[BEAM_MAX_ORDER + 1];
     double alpha_length = 0.0, length = 0.0;
     if (alpha_obj != Py_None) {
         if (!PyTuple_Check(alpha_obj) || (uint32_t)PyTuple_GET_SIZE(alpha_obj) != n) {
@@ -393,6 +401,23 @@ PyObject *py_log_evidence(PyObject *self, PyObject *args) {
     return Py_BuildValue("(Nd)", out, length);
 }
 
+/* coarsen(capsule, order): a new, finalized model of a lower order. */
+PyObject *py_coarsen(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap; unsigned int order;
+    if (!PyArg_ParseTuple(args, "OI", &cap, &order)) return NULL;
+    BeamModel *m = edge_from_capsule(cap);
+    if (!m) return NULL;
+    BeamModel *lo = NULL;
+    BeamError err;
+    BEAM_PY_PLANNED_BEGIN
+    err = beam_model_coarsen(m, order, &lo);
+    BEAM_PY_PLANNED_END
+    if (err != BEAM_OK) return set_beam_error(err);
+    PyObject *out = PyCapsule_New(lo, BEAM_CAPSULE_NAME, capsule_destructor);
+    if (!out) beam_model_destroy(lo);
+    return out;
+}
 PyObject *py_add(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap, *other_cap;

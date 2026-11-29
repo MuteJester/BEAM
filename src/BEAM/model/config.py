@@ -126,7 +126,7 @@ def _config_args(*, order, max_length, weights, alpha=None, alpha_length=None,
     # The order ceiling is the alphabet's own, because the real bound is on
     # radix**order and the two radices are far apart: 21**9 does not fit the
     # uint32 the context count lives in, while 6**9 fits comfortably.
-    order = _check_int("order", order, 2, info["max_order"],
+    order = _check_int("order", order, info["min_order"], info["max_order"],
                        context=f"for the {alphabet} alphabet")
     # The length cap is per-alphabet for the same reason: the real bound is on
     # max_length * radix**order rows (config.c refuses that product), and the

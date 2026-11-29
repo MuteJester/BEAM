@@ -45,6 +45,7 @@ static PyMethodDef module_methods[] = {
     {"cross_spectrum",     py_cross_spectrum,                METH_VARARGS, NULL},
     {"log_evidence",       py_log_evidence,                  METH_VARARGS, NULL},
     {"explain_batch",      py_explain_batch,                 METH_VARARGS, NULL},
+    {"coarsen",            py_coarsen,                       METH_VARARGS, NULL},
     {"spectra_by_length",  py_spectra_by_length,             METH_VARARGS, NULL},
     {"length_derivatives", py_length_derivatives,            METH_VARARGS, NULL},
     {"posterior",          py_posterior,                     METH_VARARGS, NULL},

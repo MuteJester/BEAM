@@ -367,7 +367,11 @@ int edge_parse_config(PyObject *args, BeamModelConfig *cfg,
                      (unsigned)BEAM_LENGTH_BUFFER, max_length);
         return 0;
     }
-    cfg->order = (uint8_t)order;
+    /* Order 0, where the alphabet has it, is order 1 with the top level
+     * pinned to its parent: the tables are kept at one residue of context
+     * and read none (see `beam_model_effective_order`). */
+    const bool no_context = order == 0 && a->min_order == 1u;
+    cfg->order = (uint8_t)(no_context ? 1 : order);
     cfg->max_length = (uint32_t)max_length;
     cfg->weight_forward = wf; cfg->weight_backward = wb;
     cfg->sparse = (bool)sparse;
@@ -379,6 +383,7 @@ int edge_parse_config(PyObject *args, BeamModelConfig *cfg,
         if (PyErr_Occurred()) return 0;
     }
     cfg->alpha_auto = (alpha_obj == Py_None);
+    if (no_context) cfg->alpha[1] = INFINITY;
     if (cfg->alpha_auto) return 1;
     /* One strength per level, 0..order. A wrong count is refused rather than
      * padded: a missing level would silently take the default and a spare one

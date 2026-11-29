@@ -42,6 +42,13 @@ typedef struct {
      */
     uint8_t default_order;
     uint8_t max_order;
+    /**
+     * The smallest order the tables are kept at. Amino acids start at 2.
+     * Nucleotides start at 1, and at 1 the top level may be pinned to its
+     * parent (`alpha[1] = +inf`), which is the model with no context at all:
+     * what a caller of the Python layer asks for as order 0.
+     */
+    uint8_t min_order;
 
     /**
      * Longest sequence accepted: the default when the caller gives none, and
