@@ -102,7 +102,9 @@ With $U = -\ln P_{\text{model}}(s)$ for $s$ drawn from `source`:
 
 Both tails are computed over every sequence `source` can produce, without sampling, so a
 probability of $10^{-30}$ is as available as one of $10^{-2}$. `bins=` sets the resolution of
-the score axis.
+the score axis: by default 16 bins for every residue of `max_length`, and at least 512.
+`null.spacing` is the width of a bin in nats, and a deep tail is settled once more bins no
+longer move it.
 
 ## Evidence of a model
 

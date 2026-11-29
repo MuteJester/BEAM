@@ -3,6 +3,7 @@ algorithm_bindings.c::py_top_k planned
 analytics_bindings.c::py_beta_contour_sums planned
 analytics_bindings.c::py_beta_contour_tail planned
 analytics_bindings.c::py_cohort_private_sums planned
+analytics_bindings.c::py_cross_spectrum planned
 analytics_bindings.c::py_entropy planned
 analytics_bindings.c::py_expected_counts planned
 analytics_bindings.c::py_hill_number planned
@@ -42,9 +43,11 @@ mixture_bindings.c::py_mixture_support_union planned
 model_bindings.c::py_accumulator_max planned
 model_bindings.c::py_add planned
 model_bindings.c::py_build planned
+model_bindings.c::py_coarsen planned
 model_bindings.c::py_depth_occupancy planned
 model_bindings.c::py_finalize planned
 model_bindings.c::py_load planned
+model_bindings.c::py_log_evidence planned
 model_bindings.c::py_log_partition_by_layer planned
 model_bindings.c::py_observe planned
 model_bindings.c::py_path_count_total planned
@@ -65,6 +68,7 @@ query_bindings.c::py_query_neighbours planned
 query_bindings.c::py_query_pair_joint planned
 query_bindings.c::py_query_position_entropy planned
 query_bindings.c::py_query_probability planned
+scoring_bindings.c::py_explain_batch planned
 scoring_bindings.c::py_log_pseq_batch planned
 scoring_bindings.c::py_log_pseq_matrix planned
 scoring_bindings.c::py_log_pseq_packed planned

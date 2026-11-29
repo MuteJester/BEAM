@@ -148,6 +148,13 @@ def test_the_rest_of_the_model_works_at_order_zero():
     assert m.log_pseq_by_position("ACGTA").sum() == pytest.approx(
         m.log_pseq("ACGTA"), rel=1e-12)
     assert m.consensus(5) == "".join(SYMBOLS[i] for i in want.argmax(axis=1))
+    # The expected counts are addressed in the tables the model keeps, which
+    # have one residue of context: every row's depth is a real depth, and
+    # each expert's cells total the length.
+    ec = m.expected_counts(length=5)
+    for side in ("forward", "backward"):
+        assert ec[side]["depth"].max() == 4 and ec[side]["depth"].min() == 0
+        assert ec[side]["counts"].sum() == pytest.approx(5.0, rel=1e-12)
 
 
 # ── Order 1 ──────────────────────────────────────────────────────

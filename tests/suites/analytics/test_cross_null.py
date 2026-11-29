@@ -72,6 +72,23 @@ def test_a_model_against_itself_is_its_own_calibration(pair):
             assert cross.survival[L].tobytes() == own.survival[L].tobytes()
 
 
+def test_the_grid_grows_with_the_longest_sequence():
+    """A grid's first ``max_length + 9`` bins are headroom, so a fixed 512
+    would leave a long model a handful of wide bins to resolve a tail with.
+    The default is sixteen bins a residue, and never fewer than 512."""
+    short = BeamModel(["ACGTTGCA", "ACGTTGCC"], alphabet="nt", order=2, max_length=8)
+    assert short.calibrate_against(short).surprisal.size == 512
+    rng = random.Random(2)
+    kw = dict(alphabet="nt", order=2, max_length=60, lengths="observed")
+    root = "".join(rng.choice(NT) for _ in range(60))
+    long_a = BeamModel(_near(rng, root, 8, 0.05), **kw)
+    long_b = BeamModel(["".join(rng.choice(NT) for _ in range(60)) for _ in range(40)], **kw)
+    null = long_a.calibrate_against(long_b)
+    assert null.surprisal.size == 960
+    assert null.survival[60].tobytes() == \
+        long_a.calibrate_against(long_b, bins=960).survival[60].tobytes()
+
+
 def test_the_cross_null_does_not_depend_on_the_thread_count(pair):
     import BEAM
     family, background = pair

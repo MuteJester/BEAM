@@ -5745,3 +5745,220 @@ Previous versions kept as `python_api.preclustering.txt`,
 `cbeam_methods.preclustering.txt`, `c_public_symbols.preclustering.txt`,
 `c_symbols.preclustering.txt`, `gil_regions.preclustering.txt`,
 `c_cases.preclustering.txt` and `pytest_cases.preclustering.txt`.
+
+# Why the inventories were re-recorded for the cross-model null, the evidence and the low orders
+
+Re-recorded 2026-11-29, in the same pull request as the section above. Again
+only lists of names moved. The 78 numeric keys, the 58 math values, the
+saved-model bytes, the thread-independence values and the 416 quantities
+checked against enumeration are unchanged, every test that existed passes as
+it stood, and nothing at order 2 or above is computed differently.
+
+What was added, all of it a new name or a keyword whose default is the old
+behaviour:
+
+    model.calibrate_against(source, bins=None)
+    calibration.pvalue(length, u, tail="upper")   .scale(..., tail=)
+    model.scale_score(seq, calibration, tail="upper")
+    model.log_evidence(alpha=None, alpha_length=None, parts=False)
+    model.log_pseq_leave_one_out(sequences, abundances=None)
+    model.log_pseq_by_position_batch(sequences)
+    BEAM.log_pseq_by_position_matrix(models, sequences)
+    model.log_pseq_ratio_by_position(other, sequence)
+    model.log_pseq_region(sequence, start, stop, given=None)
+    model.coarsened(order)
+    BeamModel(..., alphabet="nt", order=1 | 0)
+
+`python_api.txt`: those signatures, `log_pseq_by_position_matrix` in
+`__all__`, `Calibration(..., lower=None)`. `cbeam_methods.txt`:
+`cross_spectrum`, `log_evidence`, `explain_batch`, `coarsen`.
+`c_public_symbols.txt` and `c_symbols.txt`: `beam_model_cross_spectrum`,
+`beam_model_log_evidence`, `beam_model_explain_batch`, `beam_model_coarsen`,
+`beam_model_effective_order`. `gil_regions.txt`: the four new bindings, all
+planned. `c_cases.txt`: nine tests in `test_cross_spectrum.c` and
+`test_low_orders.c`. `pytest_cases.txt`: 110 cases in `test_cross_null.py`,
+`test_log_evidence.py`, `test_leave_one_out.py`, `test_position_scores.py`
+and `test_low_orders.py`.
+
+## The cross-model null, exactly
+
+For a scored model A and a source model B of the same alphabet, order and
+max_length, and a length L both generate, `A.calibrate_against(B)` holds the
+law of
+
+    U = -ln P_A(s),   s drawn from P_B( . | length L)
+
+on a grid of `bins` cells of `spacing` nats, as `calibrate()` holds the law
+of the same U for s drawn from A. `P_A(s)` is the joint probability with the
+length, as `log_pseq` returns it. `survival[L][b]` is the mass of the bins
+from b up and `lower[L][b]` the mass of the bins up to b, each summed from
+its own end. A sequence B generates and A cannot spell has infinite U: it is
+in every upper tail and in no lower one.
+
+It is one walk over the states the two models share. B's edge weights are
+the probability a path carries; A's are the surprisal it accumulates, split
+linearly between the two bins it falls between, as the spectrum splits it.
+With B = A every sum is the spectrum's in the spectrum's order, and the
+result is `calibrate()`'s to the bit.
+
+What is exact: the total mass; the mean of U; and that a sequence's mass
+lies within L + 1 bins of its own U, one split per residue and one at the
+sink. So a tail read at u is bracketed by the true tail at
+u - (L + 2) spacing and at u + (L + 2) spacing, at any depth; nothing is
+extrapolated and no mass is invented. The tests hold both tails to that
+bracket against enumeration. What is not exact is the position of a
+sequence's mass inside that window: it is spread with a standard deviation
+of at most sqrt((L + 1) / 4) bins.
+
+That makes the grid the thing to choose. `calibrate()` defaults to 512 bins,
+of which max_length + 9 are headroom: at max_length 361 that leaves 142 bins
+of 16 nats each, and the lower tail at a family member's score reads 1e-35
+where finer grids converge on 1e-193 (2,048 bins: 1e-188; 8,192: 1e-192;
+32,768: 1e-193). The coarse grid errs towards the larger probability, but by
+160 orders of magnitude. `calibrate_against` therefore defaults to
+max(512, 16 max_length) bins, and `bins=` is there to refine it.
+
+A tail that is exact bin for bin is not available: it is a sum over every
+sequence on one side of a threshold. The closest exact quantities are the
+bracket above, and a bound from the exact cross moment
+E_B[P_A(s)^t] -- P_B(U <= u) <= exp(t u) E_B[P_A^t] for every t > 0 -- which
+one sweep over the same states gives for each t. The bound is not built.
+
+## The log evidence, exactly
+
+Every row of a model is a Dirichlet posterior centred on its parent row.
+Level k, for k = 0..order, keeps the k residues nearest the scored one; its
+parent is level k - 1 with one residue fewer, and below level 0 the even
+1/R. `log_evidence(parts=True)["levels"][k]` is
+
+    sum over observed rows of level k, of both experts, at every depth:
+        lnG(a) - lnG(n + a) + sum over x with n_x > 0 of
+        lnG(n_x + a m_x) - lnG(a m_x)
+
+with a = alpha[k], n_x the row's counts, n their total and m the parent's
+prediction built with alpha[0..k-1]. It is the number `finalize` maximises
+(plus a weak hyperprior, not included here) to choose alpha[k]; the test
+holds the fitted strengths to be its maximum, and holds the value to a
+recomputation from the training sequences.
+
+`["length"]` is the same expression for the one row of the length histogram
+against the even distribution over the lengths the model prepares, at
+alpha_length; 0 for a model on observed lengths. `["total"]` is the levels
+added in order and then the length term, and is what `log_evidence()`
+returns.
+
+The two experts enter by their rows being pooled in each level's sum, so
+each residue of each training sequence is counted twice per level: once as
+predicted from the residues before it at its distance from the start, once
+from the residues after it at its distance from the end. The expert weights
+do not enter; they act on the tables, not on the counts.
+
+Level 0 is centred on the even distribution, which no data moves: its term
+is a marginal likelihood outright. A higher level is centred on the level
+below as estimated from the same counts, so its term is a likelihood given
+those centres, and the total is a sum of such terms and not one joint
+likelihood of the sequences. For a merge, at the same strengths,
+evidence(x + y) - evidence(x) - evidence(y) separates two samples of one
+source from samples of two by more than a thousand nats at every strength
+tried, from 0.1 to 100; the level-0 gain has the sign of the answer, and
+the higher levels rank merges without their zero being a boundary (two
+halves of one family: +194, -90, -113, -123 by level at strength 1).
+
+## The rest, and what each is held to
+
+**Leave one out.** `log_pseq_leave_one_out` is
+`without([s], abundances=[a]).log_pseq(s)` for each member, to the bit: a
+copy of the counts, a subtraction and a finalize each, so the strengths are
+estimated again where the model estimates them. `nan` where removing the
+sequence would leave nothing, which `without` refuses.
+
+**By position.** `log_pseq_by_position_batch` is `log_pseq_by_position` row
+by row, to the bit, `nan` past a shorter sequence's end; the expert terms
+come from one parallel pass and a length's share of ln Z is worked out
+once. The matrix form stacks it over models. The ratio is the difference of
+the two calls.
+
+**Regions.** `log_pseq_region(s, a, b)` is ln P(x[a:b] = s[a:b] | length),
+and with `given=(c, d)` the conditional given another stretch; both run on
+the query engine's masked sweep and are held to enumeration and to
+ln P(s | L) = ln P(region | L) + ln P(rest | region, L).
+
+**Orders 1 and 0.** Nucleotide order 1 runs through the code every other
+order runs through. Order 0 is order 1 with its top level pinned to its
+parent -- a top strength of +inf, the limit in which a row is the row one
+level down -- because every sweep is written for a state of at least one
+residue and was left alone. Its counts stay at one residue of context.
+Held to the smoothed per-position frequencies, to enumeration, and to
+round trips through copy, add, subtract and a file.
+
+**Coarsening.** A count row's context is packed most-distant-first, so the
+context a lower order counts the same residue under is its low digits; the
+rows are summed there. Held to the model built directly at each order from
+3 down to 0, to the bit, sparse and dense, under each length setting.
+
+## What it costs
+
+Nucleotides, order 3, observed lengths, one thread, this machine, best of
+five, ms; a model of one sequence and of fifty, at lengths 51 and 361:
+
+                                                51, 1    51, 50   361, 1   361, 50
+    calibrate_against, 512 bins                  5.6       8.0     45.0      50.7
+    scale_score(seq, null, tail="lower")         0.06      0.06     0.06      0.08
+    log_evidence()                               0.14      0.39     0.92      3.6
+    log_evidence(alpha=1.0)                      0.14      0.42     0.92      3.0
+    log_pseq_leave_one_out, every member         0.09    244        0.22   1697
+      the same with alpha given                    --     42.0        --    329
+    log_pseq_by_position_batch, 100 sequences    0.33      0.34     1.8       2.1
+      as 100 log_pseq_by_position calls         15.4      17.8     73.5      90.0
+    log_pseq_by_position_matrix, 10 x 100        4.5       4.3     28.7      28.3
+    log_pseq_ratio_by_position, one sequence     0.61      0.54     3.6       3.7
+    log_pseq_region(seq, 10, 40)                 1.1       1.1      9.1       8.9
+      with given=(0, 10)                         2.3       2.2     18.6      18.0
+    coarsened(1)                                 0.75      1.9      4.2      11.4
+    coarsened(0)                                 0.43      0.94     2.3       5.5
+    BeamModel(order=1) from the sequences        0.75      2.0      4.1      11.3
+    BeamModel(order=0) from the sequences        0.44      0.98     2.3       6.4
+
+The cross-model null is linear in `bins`: at its default grid it is 11 ms
+at length 51 (816 bins) and 487 ms at length 361 (5,776 bins), 0.43 nats a
+bin in both.
+
+## What was not done
+
+**A tail exact bin for bin.** Above: the bracket is what is exact, and the
+moment bound is the exact quantity not built.
+
+**One joint evidence.** Above: the total is the sum the fit maximises level
+by level.
+
+**A shortcut for leave one out.** Each member is a finalize. With the
+strengths estimated one sequence moves them and with them every row; with
+the strengths given the partition function is still summed again in full.
+
+**Amino-acid orders below 2.** The request named nucleotides, and an
+existing test holds `order=0` to be refused for the default alphabet.
+
+**Order 0 as a table of no context.** It is order 1 pinned, so its sweeps
+run over six states where one would do, and `expected_counts` addresses its
+cells in the order-1 tables it keeps.
+
+**Coarsening fractional abundances to the bit.** The counts are added in
+another order than a direct build adds them; whole-number abundances are
+exact.
+
+`test_cross_spectrum`, `test_low_orders`, `test_lengths`,
+`test_scoring_helpers` and `test_model` report nothing under
+AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer with the
+invariants on, and the race detector reports nothing over the 45 suites it
+runs.
+
+`make test` and `make checked`: 555 tests, 555 passed. The Python suite: 1427
+passed, 2 skipped. `verification/tests`: 138 passed. The gate passes with
+nothing else re-recorded. The documentation's tests pass (71), its eleven
+new examples reproduce what was recorded, and the site builds with every
+internal link valid.
+
+Previous versions kept as `python_api.prenull.txt`,
+`cbeam_methods.prenull.txt`, `c_public_symbols.prenull.txt`,
+`c_symbols.prenull.txt`, `gil_regions.prenull.txt`, `c_cases.prenull.txt`
+and `pytest_cases.prenull.txt`.

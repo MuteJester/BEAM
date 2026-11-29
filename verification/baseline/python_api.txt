@@ -1,4 +1,4 @@
-__all__: ['AbundanceSpectrum', 'AlphaFit', 'Atoms', 'Attribution', 'BeamError', 'BeamModel', 'BeamPerformanceWarning', 'BeamQuery', 'BeamTypeError', 'BeamValueError', 'BetaDiversity', 'BudgetExceeded', 'Builder', 'Calibration', 'Condition', 'DepthMatchedProfiles', 'EntropyBounds', 'EntropyEstimate', 'Histogram', 'ImpossibleCondition', 'IncompatibleMembers', 'InternalError', 'InvalidSequence', 'LikelihoodPieceError', 'Mixture', 'MixtureError', 'MixtureTooLarge', 'ModelFileError', 'ModelMismatch', 'NoLivePaths', 'NotFinalized', 'OutOfMemory', 'PairLikelihood', 'Piece', 'PretrainedModel', 'PseqAnalysis', 'PublicnessModel', 'QueryError', 'QueryTooLarge', 'RepertoireLikelihood', 'ResamplingBand', 'SaddlepointDidNotConverge', 'ScaleIndex', 'SupportSize', 'UnsupportedOrder', 'UnsupportedQuery', 'abundance_spectrum', 'attribute', 'auto_profile_edges', 'available_cores', 'depth_matched_hill_profiles', 'effective_threads', 'file_provenance_span', 'fit_alpha', 'load_pretrained', 'log_pseq_matrix', 'memory_budget', 'pair_likelihood', 'parallel_plan', 'pretrained_models', 'pretrained_path', 'repertoire_likelihood', 'set_memory_budget', 'set_threads', 'threads']
+__all__: ['AbundanceSpectrum', 'AlphaFit', 'Atoms', 'Attribution', 'BeamError', 'BeamModel', 'BeamPerformanceWarning', 'BeamQuery', 'BeamTypeError', 'BeamValueError', 'BetaDiversity', 'BudgetExceeded', 'Builder', 'Calibration', 'Condition', 'DepthMatchedProfiles', 'EntropyBounds', 'EntropyEstimate', 'Histogram', 'ImpossibleCondition', 'IncompatibleMembers', 'InternalError', 'InvalidSequence', 'LikelihoodPieceError', 'Mixture', 'MixtureError', 'MixtureTooLarge', 'ModelFileError', 'ModelMismatch', 'NoLivePaths', 'NotFinalized', 'OutOfMemory', 'PairLikelihood', 'Piece', 'PretrainedModel', 'PseqAnalysis', 'PublicnessModel', 'QueryError', 'QueryTooLarge', 'RepertoireLikelihood', 'ResamplingBand', 'SaddlepointDidNotConverge', 'ScaleIndex', 'SupportSize', 'UnsupportedOrder', 'UnsupportedQuery', 'abundance_spectrum', 'attribute', 'auto_profile_edges', 'available_cores', 'depth_matched_hill_profiles', 'effective_threads', 'file_provenance_span', 'fit_alpha', 'load_pretrained', 'log_pseq_by_position_matrix', 'log_pseq_matrix', 'memory_budget', 'pair_likelihood', 'parallel_plan', 'pretrained_models', 'pretrained_path', 'repertoire_likelihood', 'set_memory_budget', 'set_threads', 'threads']
 __version__: 1.0.0.dev0
 class AbundanceSpectrum:
   def __init__(self, *, counts, observed, expected, sd, z, n_sequences, n_reads, expected_reads)
@@ -35,8 +35,10 @@ class BeamModel:
   def add_sequences(self, sequences: 'Iterable[str]', *, abundances: 'Iterable[float] | None' = None, finalize: 'bool' = True) -> 'None'
   property alphabet
   def calibrate(self, *, bins: 'int' = 512) -> 'Calibration'
+  def calibrate_against(self, source: 'BeamModel', *, bins: 'int | None' = None) -> 'Calibration'
   def cgf(self, t: 'float') -> 'float'
   def cgf_jet(self, t: 'float') -> 'dict[str, float]'
+  def coarsened(self, order: 'int') -> 'BeamModel'
   def compact(self) -> 'None'
   property config
   def consensus(self, length: 'int') -> 'str'
@@ -62,6 +64,7 @@ class BeamModel:
   def length_pmf(self) -> 'np.ndarray'
   property live_cache_bytes
   def log_clamp_probability(self, length: 'int', clamp: 'dict') -> 'float'
+  def log_evidence(self, *, alpha=None, alpha_length=None, parts: 'bool' = False)
   def log_length_prior(self, length: 'int') -> 'float'
   def log_mellin(self, q: 'float') -> 'float'
   def log_mellin_complex(self, orders: 'Iterable[complex]') -> 'np.ndarray'
@@ -73,9 +76,13 @@ class BeamModel:
   def log_pseq_arrow(self, array: 'Any') -> 'np.ndarray'
   def log_pseq_batch(self, sequences: 'Sequence[str]') -> 'np.ndarray'
   def log_pseq_by_position(self, sequence: 'str') -> 'np.ndarray'
+  def log_pseq_by_position_batch(self, sequences: 'Iterable[str]') -> 'np.ndarray'
   def log_pseq_chunks(self, sequences: 'Iterable[str]', *, chunk_size: 'int' = 1000000)
   def log_pseq_file(self, path: 'str | os.PathLike', *, sep: 'str' = '\t', column: 'int' = 0, has_header: 'bool' = False, chunk_size: 'int' = 1000000, out: 'Any' = None, dtype: 'Any' = <class 'numpy.float64'>) -> 'np.ndarray'
+  def log_pseq_leave_one_out(self, sequences: 'Iterable[str]', *, abundances: 'Iterable[float] | None' = None) -> 'np.ndarray'
   def log_pseq_parquet(self, path: 'str | os.PathLike', *, column: 'str | None' = None, batch_size: 'int' = 1000000, out: 'Any' = None, dtype: 'Any' = <class 'numpy.float64'>) -> 'np.ndarray'
+  def log_pseq_ratio_by_position(self, other: 'BeamModel', sequence) -> 'np.ndarray'
+  def log_pseq_region(self, sequence: 'str', start: 'int', stop: 'int', *, given: 'tuple[int, int] | None' = None) -> 'float'
   def log_pseq_substitutions(self, sequence: 'str') -> 'np.ndarray'
   property memory_bytes
   def merged(self, other: 'BeamModel') -> 'BeamModel'
@@ -100,7 +107,7 @@ class BeamModel:
   def saddlepoint(self, x, *, tol: 'float' = 1e-09, max_iter: 'int' = 80) -> 'dict'
   def sample(self, n: 'int', *, length: 'int | None' = None, seed: 'int | None' = None) -> 'list[str]'
   def save(self, path: 'str | os.PathLike') -> 'None'
-  def scale_score(self, sequence, calibration: 'Calibration', *, method: 'str' = 'pvalue')
+  def scale_score(self, sequence, calibration: 'Calibration', *, method: 'str' = 'pvalue', tail: 'str' = 'upper')
   def set_alpha(self, alpha: 'float | Iterable[float] | None' = None, alpha_length: 'float | None' = None) -> 'None'
   def simulate(self, n: 'int', *, length: 'int | None' = None, seed: 'int | None' = None) -> 'SimulationResult'
   def spectra_by_length(self, *, measure: 'str' = 'generated', max_length: 'int | None' = None, bins: 'int' = 1024, spacing: 'float | None' = None) -> 'dict[str, Any]'
@@ -170,16 +177,16 @@ class Builder:
   def snapshot(self) -> 'BeamModel'
   property total_weight
 class Calibration:
-  def __init__(self, *, surprisal, spacing, survival, prior=None)
+  def __init__(self, *, surprisal, spacing, survival, prior=None, lower=None)
   def __repr__(self) -> 'str'
   def iqr(self, length: 'int | None' = None) -> 'float'
   property lengths
   def median(self, length: 'int | None' = None) -> 'float'
   property pooled_survival
-  def pvalue(self, length: 'int', surprisal) -> 'float | np.ndarray'
+  def pvalue(self, length: 'int', surprisal, *, tail: 'str' = 'upper') -> 'float | np.ndarray'
   def quantile(self, length: 'int | None', probability)
   property resolution_floor
-  def scale(self, length: 'int', surprisal, *, method: 'str' = 'pvalue')
+  def scale(self, length: 'int', surprisal, *, method: 'str' = 'pvalue', tail: 'str' = 'upper')
 class Condition:
   def __and__(self, other: "'Condition'") -> "'Condition'"
   def __init__(self, length: 'int', alphabet: 'str' = 'aa') -> 'None'
@@ -376,6 +383,7 @@ def effective_threads() -> 'int'
 def file_provenance_span() -> 'tuple[int, int]'
 def fit_alpha(sequences: 'Iterable[str]', abundances: 'Iterable[float] | None' = None, *, held_out: 'tuple | None' = None, fraction: 'float' = 0.5, seed: 'int' = 0, bounds: 'tuple[float, float]' = (0.001, 1000000000000.0), sweeps: 'int' = 2, tol: 'float' = 0.05, **config) -> 'AlphaFit'
 def load_pretrained(name: 'str', *, progress: 'bool' = True)
+def log_pseq_by_position_matrix(models: 'Iterable[BeamModel]', sequences: 'Iterable[str]') -> 'np.ndarray'
 def log_pseq_matrix(models: 'Iterable[BeamModel]', sequences: 'Iterable[str]') -> 'np.ndarray'
 def memory_budget() -> 'int'
 def pair_likelihood(model, sequences_1: 'Sequence[str]', counts_1: 'Iterable', sequences_2: 'Sequence[str]', counts_2: 'Iterable', *, bins: 'int' = 2048, profile_edges: 'Sequence[int]' = (1, 2, 3, 4, 5, 6, 11, 101), atoms=None) -> 'PairLikelihood'

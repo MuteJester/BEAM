@@ -2594,7 +2594,9 @@ class BeamModel:
 
         cfg = self.config
         radix = n_res + 1
-        n_ctx = radix ** int(cfg["order"])
+        # An order-0 model keeps its tables with one residue of context, as
+        # an order-1 model does, and that is the space the rows index.
+        n_ctx = radix ** max(int(cfg["order"]), 1)
         out: dict[str, Any] = {
             "expected_length": float(total),
             "n_residues": int(n_res),
@@ -2798,7 +2800,7 @@ class BeamModel:
         return self._calibration(bins, None)
 
     def calibrate_against(self, source: BeamModel, *,
-                          bins: int = 512) -> Calibration:
+                          bins: int | None = None) -> Calibration:
         """The cross-model null: this model's surprisal under ANOTHER model's
         draws.
 
@@ -2826,7 +2828,14 @@ class BeamModel:
         Args:
             source: A model with this one's alphabet, order and
                 ``max_length``.
-            bins: As in :meth:`calibrate`.
+            bins: Resolution of the surprisal grid, as in :meth:`calibrate`.
+                ``None`` takes 16 bins for every residue of ``max_length``
+                and at least 512. The grid is what a deep tail is resolved
+                by: ``max_length + 9`` bins are headroom, so 512 of them on a
+                model of 361 bases leave 142 bins of 16 nats each, and a
+                tail of 1e-190 reads 1e-35 there. ``null.spacing`` is the
+                bin width in nats; a tail is settled once more bins stop
+                moving it. Cost grows in proportion to ``bins``.
 
         Raises:
             ValueError: if ``source`` has another alphabet, order or
@@ -2845,6 +2854,8 @@ class BeamModel:
                 f"{mine['max_length']} and the source is "
                 f"{theirs['alphabet']} order {theirs['order']} "
                 f"max_length {theirs['max_length']}")
+        if bins is None:
+            bins = max(512, 16 * int(mine["max_length"]))
         return self._calibration(bins, source)
 
     def _calibration(self, bins: int, source: BeamModel | None) -> Calibration:
