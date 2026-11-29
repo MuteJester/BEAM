@@ -278,12 +278,14 @@ int edge_apply_lengths(BeamModel *m, PyObject *lengths,
             return 0;
         }
         for (Py_ssize_t i = 0; i < n; ++i) {
-            const long L = PyLong_AsLong(PySequence_Fast_GET_ITEM(fast, i));
+            /* `long long`, not `long`: on Windows a long is 32 bits, where
+             * `(long)UINT32_MAX` is -1 and every length compared above it. */
+            const long long L = PyLong_AsLongLong(PySequence_Fast_GET_ITEM(fast, i));
             if (L == -1 && PyErr_Occurred()) {
                 PyMem_Free(v); Py_DECREF(fast); return 0;
             }
             /* Out of range either way; the C layer says which range. */
-            v[i] = (L < 0 || L > (long)UINT32_MAX) ? UINT32_MAX : (uint32_t)L;
+            v[i] = (L < 0 || L > (long long)UINT32_MAX) ? UINT32_MAX : (uint32_t)L;
         }
         Py_DECREF(fast);
         err = beam_model_set_lengths(m, BEAM_LENGTHS_LISTED, v, (uint32_t)n);

@@ -1008,6 +1008,7 @@ tests/suites/model/test_lengths.py::test_adding_an_unlisted_length_is_refused_an
 tests/suites/model/test_lengths.py::test_an_observed_model_round_trips
 tests/suites/model/test_lengths.py::test_an_unprepared_length_scores_minus_infinity
 tests/suites/model/test_lengths.py::test_every_length_listed_is_the_default_model
+tests/suites/model/test_lengths.py::test_listed_lengths_keep_their_values_across_the_whole_range
 tests/suites/model/test_lengths.py::test_observed_follows_the_model_as_it_changes
 tests/suites/model/test_lengths.py::test_observed_holds_for_amino_acids_and_dense_tables
 tests/suites/model/test_lengths.py::test_observed_is_the_underflow_trick_to_the_bit

@@ -5776,7 +5776,7 @@ behaviour:
 `beam_model_log_evidence`, `beam_model_explain_batch`, `beam_model_coarsen`,
 `beam_model_effective_order`. `gil_regions.txt`: the four new bindings, all
 planned. `c_cases.txt`: nine tests in `test_cross_spectrum.c` and
-`test_low_orders.c`. `pytest_cases.txt`: 110 cases in `test_cross_null.py`,
+`test_low_orders.c`. `pytest_cases.txt`: 111 cases in `test_lengths.py`, `test_cross_null.py`,
 `test_log_evidence.py`, `test_leave_one_out.py`, `test_position_scores.py`
 and `test_low_orders.py`.
 
@@ -5952,11 +5952,18 @@ AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer with the
 invariants on, and the race detector reports nothing over the 45 suites it
 runs.
 
-`make test` and `make checked`: 555 tests, 555 passed. The Python suite: 1427
+`make test` and `make checked`: 555 tests, 555 passed. The Python suite: 1428
 passed, 2 skipped. `verification/tests`: 138 passed. The gate passes with
 nothing else re-recorded. The documentation's tests pass (71), its eleven
 new examples reproduce what was recorded, and the site builds with every
 internal link valid.
+
+The first run on Windows found what no other platform could: the binding
+that reads a list of lengths checked each against `(long)UINT32_MAX`, which
+is -1 where a `long` is 32 bits, so every listed length was taken for one
+out of range. It reads a `long long` now, and
+`test_listed_lengths_keep_their_values_across_the_whole_range` lists
+lengths on both sides of 64 and holds a refused one to be named as written.
 
 Previous versions kept as `python_api.prenull.txt`,
 `cbeam_methods.prenull.txt`, `c_public_symbols.prenull.txt`,

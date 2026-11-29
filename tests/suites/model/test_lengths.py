@@ -225,3 +225,21 @@ def test_a_long_model_with_few_lengths_does_not_warn_about_cost():
     with warnings.catch_warnings():
         warnings.simplefilter("error", BEAM.BeamPerformanceWarning)
         BeamModel(seqs, alphabet="nt", order=3, max_length=361, lengths="observed")
+
+
+def test_listed_lengths_keep_their_values_across_the_whole_range():
+    """Each listed length reaches the model as the number written, whatever
+    its size: on a platform whose `long` is 32 bits a careless range check
+    turned every one of them into 4294967295."""
+    seqs = ["ACGT" * 10, "ACGT" * 25, "ACGT" * 30]            # 40, 100, 120 bases
+    m = BeamModel(seqs, alphabet="nt", order=2, max_length=128,
+                  lengths=[40, 64, 100, 120, 128])
+    assert m.config["lengths"] == (40, 64, 100, 120, 128)
+    assert m.observed_lengths == (40, 64, 100, 120, 128)
+    assert math.isfinite(m.log_pseq("ACGT" * 16)) and m.log_pseq("ACGT" * 8) == -math.inf
+    # And a length outside 1..max_length is named as written, not as what a
+    # failed conversion left behind.
+    for bad in (0, 129, 2 ** 40, -3):
+        with pytest.raises(ValueError, match=f"lengths holds {bad}, "):
+            BeamModel(seqs[:1], alphabet="nt", order=2, max_length=128,
+                      lengths=[bad])
