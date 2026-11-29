@@ -6045,7 +6045,7 @@ decision inconclusive and cannot make it wrong.
 
 The Python suite: 1443 passed, 2 skipped. `verification/tests` and the
 documentation's tests: 206 passed. The gate passes with nothing else
-re-recorded. Each of nine deliberate breakages of the bracket and the rule
+re-recorded. Each of seven deliberate breakages of the bracket and the rule
 is caught.
 
 Previous versions kept as `python_api.prebounds.txt` and
