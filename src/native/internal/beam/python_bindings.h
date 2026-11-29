@@ -37,7 +37,10 @@ const char **edge_borrow_strings(PyObject *seq, Py_ssize_t *out_n);
 PyObject *edge_doubles_to_bytes(const double *v, size_t n);
 BeamModel *edge_from_capsule(PyObject *capsule);
 PyObject *edge_moment_list(const BeamModel *m, double q, unsigned int order, int cumulants);
-int edge_parse_config(PyObject *args, BeamModelConfig *cfg, PyObject **seqs, PyObject **abund);
+int edge_parse_config(PyObject *args, BeamModelConfig *cfg, PyObject **seqs, PyObject **abund, PyObject **lengths);
+/* Apply a parsed `lengths` (None, "observed" or a sequence) to a model
+ * that has just been made. 0 with a Python error set on failure. */
+int edge_apply_lengths(BeamModel *m, PyObject *lengths, bool alpha_length_given);
 Py_ssize_t f64_buffer_count(const Py_buffer *view);
 int get_f64_buffer(PyObject *obj, Py_buffer *view, int writable, const char *what);
 int get_f64_buffers(PyObject **objs, Py_buffer *views, const int *writable, const char **names, int n);

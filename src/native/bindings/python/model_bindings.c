@@ -27,7 +27,8 @@
 PyObject *py_new(PyObject *self, PyObject *args) {
     (void)self;
     BeamModelConfig cfg;
-    if (!edge_parse_config(args, &cfg, NULL, NULL)) return NULL;
+    PyObject *lengths = Py_None;
+    if (!edge_parse_config(args, &cfg, NULL, NULL, &lengths)) return NULL;
     BeamModel *m = beam_model_new(&cfg);
     /* set_beam_error carries the message AND the right exception type: a
      * model too large for the budget is a MemoryError, not a ValueError, and
@@ -35,6 +36,10 @@ PyObject *py_new(PyObject *self, PyObject *args) {
      * apart. Hard-coding ValueError here made every refusal look like a bad
      * argument and every refusal message unreachable. */
     if (!m) return set_beam_error(beam_last_error());
+    if (!edge_apply_lengths(m, lengths, !cfg.alpha_length_auto)) {
+        beam_model_destroy(m);
+        return NULL;
+    }
     return PyCapsule_New(m, BEAM_CAPSULE_NAME, capsule_destructor);
 }
 PyObject *py_observe(PyObject *self, PyObject *args) {
@@ -85,9 +90,9 @@ PyObject *py_is_finalized(PyObject *self, PyObject *arg) {
 }
 PyObject *py_build(PyObject *self, PyObject *args) {
     (void)self;
-    PyObject *seqs, *abund;
+    PyObject *seqs, *abund, *lengths = Py_None;
     BeamModelConfig cfg;
-    if (!edge_parse_config(args, &cfg, &seqs, &abund)) return NULL;
+    if (!edge_parse_config(args, &cfg, &seqs, &abund, &lengths)) return NULL;
 
     Py_ssize_t n = 0;
     const char **v = edge_borrow_strings(seqs, &n);
@@ -100,6 +105,12 @@ PyObject *py_build(PyObject *self, PyObject *args) {
     if (!m) {
         PyMem_Free(v); PyMem_Free(w);
         return set_beam_error(beam_last_error());
+    }
+
+    if (!edge_apply_lengths(m, lengths, !cfg.alpha_length_auto)) {
+        PyMem_Free(v); PyMem_Free(w);
+        beam_model_destroy(m);
+        return NULL;
     }
 
     BeamError err;
@@ -164,18 +175,43 @@ PyObject *py_config(PyObject *self, PyObject *arg) {
         if (!v) { Py_DECREF(alpha); return NULL; }
         PyTuple_SET_ITEM(alpha, (Py_ssize_t)k, v);
     }
+    /* `lengths`: None, "observed", or the listed lengths ascending. An
+     * observed model's prior is the empirical one, which has no strength:
+     * it reports zero, given, whatever the unused config field holds. */
+    const BeamLengths mode = beam_model_lengths_mode(m);
+    const bool observed = mode == BEAM_LENGTHS_OBSERVED;
+    PyObject *lengths;
+    if (observed) {
+        lengths = PyUnicode_FromString("observed");
+    } else if (mode == BEAM_LENGTHS_LISTED) {
+        PyObject *list = PyList_New(0);
+        for (uint32_t L = 1; list && L <= c->max_length; ++L) {
+            if (!beam_model_lists_length(m, L)) continue;
+            PyObject *v = PyLong_FromLong((long)L);
+            if (!v || PyList_Append(list, v) < 0) { Py_XDECREF(v); Py_CLEAR(list); break; }
+            Py_DECREF(v);
+        }
+        lengths = list ? PyList_AsTuple(list) : NULL;
+        Py_XDECREF(list);
+    } else {
+        lengths = Py_NewRef(Py_None);
+    }
+    if (!lengths) { Py_DECREF(alpha); return NULL; }
     PyObject *out = Py_BuildValue(
-        "{s:s,s:i,s:i,s:(dd),s:O,s:d,s:O,s:O,s:O}",
+        "{s:s,s:i,s:i,s:(dd),s:O,s:d,s:O,s:O,s:O,s:O}",
         "alphabet", beam_alphabet_info(c->alphabet)->name,
         "order", (int)c->order,
         "max_length", (int)c->max_length,
         "weights", c->weight_forward, c->weight_backward,
         "alpha", alpha,
-        "alpha_length", c->alpha_length,
+        "alpha_length", observed ? 0.0 : c->alpha_length,
         "alpha_auto", c->alpha_auto ? Py_True : Py_False,
-        "alpha_length_auto", c->alpha_length_auto ? Py_True : Py_False,
-        "sparse", c->sparse ? Py_True : Py_False);
+        "alpha_length_auto",
+        (c->alpha_length_auto && !observed) ? Py_True : Py_False,
+        "sparse", c->sparse ? Py_True : Py_False,
+        "lengths", lengths);
     Py_DECREF(alpha);
+    Py_DECREF(lengths);
     return out;
 }
 /*

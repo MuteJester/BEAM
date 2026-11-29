@@ -206,6 +206,18 @@ class BeamModel:
             every other row through its parent. ``False`` materialises every
             row -- the same model, bit for bit, at gigabytes for order 4 --
             and exists for equivalence checks.
+        lengths: Which lengths to prepare. Building a model computes a
+            normalising constant per length, which is most of the cost at a
+            large ``max_length``; a model that will only score a few lengths
+            can skip the rest. ``None``, the default, prepares every length
+            up to ``max_length``. ``"observed"`` prepares the lengths present
+            in the model, under the empirical length prior ``n_L / N``
+            (``alpha_length`` cannot be given with it). A list such as
+            ``[355, 358, 361]`` prepares exactly those, with the smoothed
+            prior above spread over the list; a sequence of any other length
+            is refused when it is observed or added. A sequence of a length
+            that was not prepared scores ``-inf``. A model with a list of
+            lengths cannot be saved to a file.
 
     Example:
         >>> model = BeamModel(sequences, abundances=counts)
@@ -227,6 +239,7 @@ class BeamModel:
         alpha: float | Iterable[float] | None = None,
         alpha_length: float | None = None,
         sparse: bool | None = None,
+        lengths: str | Iterable[int] | None = None,
     ) -> None:
         seqs = list(sequences)
         if not seqs:
@@ -248,14 +261,18 @@ class BeamModel:
         cargs = _config_args(alphabet=alphabet, order=order,
                              max_length=max_length, weights=weights,
                              alpha=alpha, alpha_length=alpha_length,
-                             sparse=sparse)
+                             sparse=sparse, lengths=lengths)
         max_length = cargs[1]
-        _warn_if_expensive(max_length, alphabet, cap, n_over)
+        # The cost the warning is about is a partition function for every
+        # length up to max_length, which a model with chosen lengths does
+        # not compute. A clamp that drops sequences is still worth saying.
+        if lengths is None or n_over:
+            _warn_if_expensive(max_length, alphabet, cap, n_over)
 
         try:
             self._g = _c.build(seqs, abund, *cargs)
         except ValueError as exc:
-            if "configuration" in str(exc):
+            if "configuration" in str(exc) or "lists" in str(exc):
                 raise                       # already says what is wrong
             raise ValueError(self._build_failure_reason(
                 seqs, abund, max_length, alphabet, exc)) from None
@@ -2757,8 +2774,10 @@ class BeamModel:
                     list(other), abundances=abundances,
                     alphabet=cfg["alphabet"], order=cfg["order"],
                     max_length=cfg["max_length"], weights=cfg["weights"],
-                    alpha=cfg["alpha"], alpha_length=cfg["alpha_length"],
-                    sparse=cfg["sparse"])
+                    alpha=cfg["alpha"],
+                    alpha_length=(None if cfg["lengths"] == "observed"
+                                  else cfg["alpha_length"]),
+                    sparse=cfg["sparse"], lengths=cfg["lengths"])
         elif abundances is not None:
             raise TypeError(
                 "abundances applies only when `other` is a list of sequences; "

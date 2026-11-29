@@ -130,6 +130,15 @@ BeamError beam_model_add(BeamModel *m, const BeamModel *o) {
                         (unsigned)m->order, (unsigned)m->max_len,
                         o->alpha->name,
                         (unsigned)o->order, (unsigned)o->max_len);
+    /* A model that lists its lengths has no place for another; refused
+     * before anything is added. */
+    if (m->lengths_mode == BEAM_LENGTHS_LISTED)
+        for (uint32_t L = 1; L < o->n_len_slots; ++L)
+            if (o->cnt_length[L] > 0.0 && !beam_model_lists_length(m, L))
+                return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                                "add: the operand holds sequences of length "
+                                "%u, which is not one of the lengths this "
+                                "model lists", (unsigned)L);
 
     if (!m->cfg.sparse && !o->cfg.sparse) {
         /* The dense traversal, kept exactly. */

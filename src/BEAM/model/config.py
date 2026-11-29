@@ -2,6 +2,7 @@
 """
 from __future__ import annotations
 
+import operator
 from typing import Any
 
 
@@ -64,8 +65,41 @@ def _alpha_length(alpha_length):
     return alpha_length
 
 
+def _lengths(lengths, max_length: int, alpha_length):
+    """``lengths`` as the C layer takes it: None, "observed" or a tuple."""
+    if lengths is None:
+        return None
+    if isinstance(lengths, str):
+        if lengths != "observed":
+            raise ValueError(
+                f"lengths={lengths!r}: give None for every length, "
+                f"'observed' for the lengths in the model, or a list of "
+                f"lengths")
+        if alpha_length is not None:
+            raise ValueError(
+                "lengths='observed' uses the empirical length prior n_L / N, "
+                "which has no strength, so alpha_length cannot be given with "
+                "it; list the lengths instead to keep a smoothed prior")
+        return "observed"
+    try:
+        listed = sorted({operator.index(L) for L in lengths})
+    except TypeError:
+        raise TypeError(
+            f"lengths={lengths!r}: give None, 'observed' or a list of "
+            f"whole lengths") from None
+    if not listed:
+        raise ValueError("lengths is empty, and a model of no length is not "
+                         "a model")
+    if listed[0] < 1 or listed[-1] > max_length:
+        raise ValueError(
+            f"lengths holds {listed[0] if listed[0] < 1 else listed[-1]}, "
+            f"and a length is 1..max_length={max_length}")
+    return tuple(listed)
+
+
 def _config_args(*, order, max_length, weights, alpha=None, alpha_length=None,
-                 sparse=None, alphabet=alphabets.DEFAULT_ALPHABET) -> tuple:
+                 sparse=None, alphabet=alphabets.DEFAULT_ALPHABET,
+                 lengths=None) -> tuple:
     """Validate a build configuration and flatten it for the C entry points.
 
     Shared by :class:`BeamModel` and :class:`Builder` so a streamed build and a
@@ -103,6 +137,7 @@ def _config_args(*, order, max_length, weights, alpha=None, alpha_length=None,
                             context=f"for the {alphabet} alphabet")
     weights = tuple(float(w) for w in weights)
     alpha = _alpha_levels(alpha, order)
+    lengths = _lengths(lengths, max_length, alpha_length)
     alpha_length = _alpha_length(alpha_length)
 
     # The weights SHOULD sum to 1 and are not refused if they do not: (1, 0)
@@ -116,7 +151,9 @@ def _config_args(*, order, max_length, weights, alpha=None, alpha_length=None,
 
     # The alphabet is appended rather than placed first, where it belongs, so
     # every existing position in the tuple keeps its meaning.
-    return (order, max_length, weights, alpha, alpha_length, sparse, alphabet)
+    # `lengths` after it, for the same reason.
+    return (order, max_length, weights, alpha, alpha_length, sparse, alphabet,
+            lengths)
 
 
 def _config_args_from_dict(cfg: dict[str, Any]) -> tuple:
@@ -129,5 +166,7 @@ def _config_args_from_dict(cfg: dict[str, Any]) -> tuple:
                         alpha=(None if cfg.get("alpha_auto", True)
                                else cfg.get("alpha")),
                         alpha_length=(None if cfg.get("alpha_length_auto", True)
+                                      or cfg.get("lengths") == "observed"
                                       else cfg.get("alpha_length")),
-                        sparse=cfg.get("sparse", True))
+                        sparse=cfg.get("sparse", True),
+                        lengths=cfg.get("lengths"))

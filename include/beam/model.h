@@ -533,6 +533,56 @@ BeamError beam_model_finalize(BeamModel *m);
 /** True once `beam_model_finalize` has succeeded. */
 bool beam_model_is_finalized(const BeamModel *m);
 
+/** Which lengths a finalize prepares; see `beam_model_set_lengths`. */
+typedef enum {
+    BEAM_LENGTHS_ALL = 0,      /**< every length 1..max_length (the default) */
+    BEAM_LENGTHS_OBSERVED = 1, /**< the lengths the counts contain           */
+    BEAM_LENGTHS_LISTED = 2    /**< the lengths given                        */
+} BeamLengths;
+
+/**
+ * Choose which lengths a finalize prepares.
+ *
+ * A finalize computes a partition function per prepared length, and at a
+ * large `max_length` that is most of what it costs. A model that will only
+ * ever score a few lengths can say so. Not part of `BeamModelConfig`: it is
+ * a secondary setting, and a model that never calls this is untouched.
+ *
+ * BEAM_LENGTHS_ALL, the default, prepares every length 1..max_length under
+ * the smoothed prior `P(L) = (n_L + alpha_length / max_length) / (N +
+ * alpha_length)`. `lengths` is ignored.
+ *
+ * BEAM_LENGTHS_OBSERVED prepares the lengths the counts contain, under the
+ * EMPIRICAL prior `P(L) = n_L / N` -- the limit of the smoothed one as its
+ * strength goes to zero, and bit for bit what an `alpha_length` too small
+ * to add to a count gave. The configured strength is not used and not
+ * estimated. `lengths` is ignored.
+ *
+ * BEAM_LENGTHS_LISTED prepares the `n` lengths in `lengths`, under the
+ * smoothed prior spread over those `k` distinct lengths instead of over all
+ * of them, `P(L) = (n_L + alpha_length / k) / (N + alpha_length)`. Listing
+ * every length is BEAM_LENGTHS_ALL. A sequence of a length that is not
+ * listed is refused where it is observed or added.
+ *
+ * A sequence of a length that was not prepared has probability zero and
+ * scores `-inf`.
+ *
+ * The model is left unfinalized; finalize it before reading it. A model
+ * with listed lengths cannot be saved: the file has no place for the list.
+ *
+ * @return BEAM_ERR_PARAM_OUT_OF_RANGE for an unknown mode, an empty list, a
+ *         length outside 1..max_length, or counts already held at a length
+ *         the list leaves out.
+ */
+BeamError beam_model_set_lengths(BeamModel *m, BeamLengths mode,
+                                 const uint32_t *lengths, uint32_t n);
+
+/** The mode last set, BEAM_LENGTHS_ALL for a model never told otherwise. */
+BeamLengths beam_model_lengths_mode(const BeamModel *m);
+
+/** Whether length `L` is one a BEAM_LENGTHS_LISTED model lists. */
+bool beam_model_lists_length(const BeamModel *m, uint32_t L);
+
 /**
  * Release the raw count tables, keeping only the finalized log-probability
  * tables. Roughly halves resident memory, at the cost of making `observe`,

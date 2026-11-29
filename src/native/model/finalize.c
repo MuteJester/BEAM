@@ -786,7 +786,32 @@ static BeamError estimate_prior(BeamModel *st) {
             if (err != BEAM_OK) return err;
         }
     }
-    if (st->cfg.alpha_length_auto) {
+    if (st->lengths_mode == BEAM_LENGTHS_OBSERVED) {
+        /* The empirical prior has no strength to estimate. */
+    } else if (st->cfg.alpha_length_auto
+               && st->lengths_mode == BEAM_LENGTHS_LISTED) {
+        /* The same one row, over the listed lengths: their counts against
+         * the even distribution over them. */
+        Evidence e;
+        memset(&e, 0, sizeof e);
+        double *lm = (double *)malloc(st->max_len * sizeof(double));
+        double *cn = (double *)malloc(st->max_len * sizeof(double));
+        if (!lm || !cn) { free(lm); free(cn);
+            return BEAM_EALLOC("the length prior's evidence"); }
+        uint32_t k = 0;
+        double tot = 0.0;
+        for (uint32_t L = 1; L < st->n_len_slots; ++L) {
+            if (!beam_model_lists_length(st, L)) continue;
+            cn[k++] = st->cnt_length[L];
+            tot += st->cnt_length[L];
+        }
+        for (uint32_t j = 0; j < k; ++j) lm[j] = -log((double)k);
+        const bool ok = evidence_add(&e, cn, tot, lm, k);
+        free(lm); free(cn);
+        if (!ok) { evidence_free(&e); return BEAM_EALLOC("the length prior's evidence"); }
+        st->cfg.alpha_length = evidence_argmax(&e);
+        evidence_free(&e);
+    } else if (st->cfg.alpha_length_auto) {
         /* One row: the length histogram against the even distribution. */
         Evidence e;
         memset(&e, 0, sizeof e);
@@ -849,7 +874,34 @@ static BeamError finalize_tables(BeamModel *st) {
         return BEAM_FAIL(BEAM_ERR_EMPTY_INPUT,
                         "finalize: the length histogram is empty, so there is "
                         "nothing to build a length prior from");
-    {
+    if (st->lengths_mode == BEAM_LENGTHS_OBSERVED) {
+        /* The empirical prior, n_L / N: the limit of the one above as its
+         * strength goes to zero, and what a strength too small to add to a
+         * count already gave. A length nothing was observed at gets log 0,
+         * and so no partition function below. */
+        st->log_pi[0] = -INFINITY;
+        for (uint32_t L = 1; L < st->n_len_slots; ++L)
+            st->log_pi[L] = log(st->cnt_length[L] / tot);
+    } else if (st->lengths_mode == BEAM_LENGTHS_LISTED) {
+        /* The same smoothing, centred on the even distribution over the
+         * listed lengths; the rest have no mass. */
+        uint32_t k = 0;
+        for (uint32_t L = 1; L < st->n_len_slots; ++L) {
+            if (beam_model_lists_length(st, L)) { ++k; continue; }
+            if (st->cnt_length[L] > 0.0)
+                return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                                "finalize: the counts hold sequences of "
+                                "length %u, which is not one of the lengths "
+                                "this model lists", (unsigned)L);
+        }
+        const double a = st->cfg.alpha_length;
+        const double even = a / (double)k;
+        st->log_pi[0] = -INFINITY;
+        for (uint32_t L = 1; L < st->n_len_slots; ++L)
+            st->log_pi[L] = beam_model_lists_length(st, L)
+                          ? log((st->cnt_length[L] + even) / (tot + a))
+                          : -INFINITY;
+    } else {
         const double a = st->cfg.alpha_length;
         const double even = a / (double)st->max_len;
         st->log_pi[0] = -INFINITY;

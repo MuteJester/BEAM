@@ -201,6 +201,14 @@ struct BeamModel_ {
     bool     tables_all_finite;
 
     /**
+     * Which lengths a finalize prepares (`BeamLengths`,
+     * `beam_model_set_lengths`), and the listed ones as a bit per length:
+     * bit `L` of word `L / 64`. Zero, and so every length, unless set.
+     */
+    uint8_t  lengths_mode;
+    uint64_t lengths_listed[BEAM_MAX_LENGTH_CEILING / 64u + 1u];
+
+    /**
      * How many top rows of each direction the corpus observed: the rows a
      * finalize blended from counts, as against the ones that are their
      * nearest observed ancestor's. A fact about the corpus, so the same

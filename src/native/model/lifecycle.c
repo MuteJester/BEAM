@@ -219,6 +219,56 @@ void beam_model_destroy(BeamModel *m) {
     free(m);
 }
 
+BeamLengths beam_model_lengths_mode(const BeamModel *m) {
+    return m ? (BeamLengths)m->lengths_mode : BEAM_LENGTHS_ALL;
+}
+
+bool beam_model_lists_length(const BeamModel *m, uint32_t L) {
+    return m && L <= BEAM_MAX_LENGTH_CEILING
+        && ((m->lengths_listed[L >> 6] >> (L & 63u)) & 1u) != 0u;
+}
+
+BeamError beam_model_set_lengths(BeamModel *m, BeamLengths mode,
+                                 const uint32_t *lengths, uint32_t n) {
+    if (!m) return BEAM_ENULL("model");
+    if (mode != BEAM_LENGTHS_ALL && mode != BEAM_LENGTHS_OBSERVED
+        && mode != BEAM_LENGTHS_LISTED)
+        return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                        "set_lengths: %d is not a way of choosing lengths",
+                        (int)mode);
+    uint64_t listed[BEAM_MAX_LENGTH_CEILING / 64u + 1u];
+    memset(listed, 0, sizeof listed);
+    if (mode == BEAM_LENGTHS_LISTED) {
+        if (!lengths || n == 0u)
+            return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                            "set_lengths: no length is listed, and a model "
+                            "of no length is not a model");
+        for (uint32_t i = 0; i < n; ++i) {
+            if (lengths[i] < 1u || lengths[i] > m->max_len)
+                return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                                "set_lengths: length %u is listed, and the "
+                                "lengths are 1..max_length=%u",
+                                (unsigned)lengths[i], (unsigned)m->max_len);
+            listed[lengths[i] >> 6] |= (uint64_t)1 << (lengths[i] & 63u);
+        }
+        /* Refused before anything changes: the counts stay a model. */
+        for (uint32_t L = 1; L < m->n_len_slots; ++L)
+            if (m->cnt_length[L] > 0.0
+                && !((listed[L >> 6] >> (L & 63u)) & 1u))
+                return BEAM_FAIL(BEAM_ERR_PARAM_OUT_OF_RANGE,
+                                "set_lengths: the model already holds "
+                                "sequences of length %u, which the list "
+                                "leaves out", (unsigned)L);
+    }
+    /* What a finalize produces changes, so what the last one produced --
+     * and everything derived from it -- no longer describes this model. */
+    beam_live_cache_drop(m);
+    m->lengths_mode = (uint8_t)mode;
+    memcpy(m->lengths_listed, listed, sizeof listed);
+    m->finalized = false;
+    return BEAM_OK;
+}
+
 bool beam_model_is_finalized(const BeamModel *m) {
     return m && m->finalized;
 }
