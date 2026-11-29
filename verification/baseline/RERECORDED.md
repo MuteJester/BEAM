@@ -6050,3 +6050,114 @@ is caught.
 
 Previous versions kept as `python_api.prebounds.txt` and
 `pytest_cases.prebounds.txt`.
+
+# Why the inventories were re-recorded for a source of lower order
+
+Re-recorded 2026-11-29. Lists of names only: `pytest_cases.txt` (25 cases in
+`test_cross_null_lower_order.py`) and `c_cases.txt`
+(`test_a_source_of_lower_order_is_read_as_its_distribution`). No signature
+moved and no value did.
+
+## What changed
+
+`model.calibrate_against(source)` took a source of the model's own
+alphabet, order and max_length. The order may now be LOWER: an order-0, 1
+or 2 background for an order-3 model. Nothing else is accepted that was not;
+a source of higher order is refused as before.
+
+A lower-order model is a higher-order one whose conditionals ignore the
+extra context, and it is read as exactly that. The walk is over the scored
+model's states. A state is the residues last emitted, newest in the lowest
+digit, so the state a model of order k would be in is the low k digits,
+`state % radix^k`; the source's own edge weights and its own tail are read
+there, layer for layer. Along any path those are the terms the source's own
+sweep adds for that sequence, each forward and backward term once, so the
+mass a path carries is the source's probability of it. With the orders equal
+the low digits are the whole state and the arithmetic is what it was.
+
+It is exact in the sense the same-order null is: the total, the mean, and
+the bracket `bounds=True` returns.
+
+## What it is held to
+
+**The same distribution, however it is written.** There is no way to write
+an order-0 model out as an order-3 one to compare with, so the comparison is
+with the definition: every sequence of a length is enumerated, its mass --
+`source.log_pseq`, and nothing else of the source -- is placed on the grid
+by the transport's own rule (one split per residue, one at the end), and
+the masses are added. The Calibration agrees with that to 1e-10 for a model
+of order 3 against sources of order 0, 1 and 2, order 2 against 0 and 1, and
+order 1 against 0; sparse and dense, observed lengths, unequal expert
+weights, given strengths. The same reference reproduces a source of the
+model's OWN order and a model's own `calibrate()`, which is what shows the
+reference is the transport's rule and not a guess at it.
+
+**The bracket.** By enumeration, the true lower tail lies inside
+`pvalue(..., tail="lower", bounds=True)` at every score tried, for sources
+of order 0, 1 and 2, on grids of 64 and 1,024 bins.
+
+**A sample.** The mean of the null is the mean of 60,000 draws from
+`source.sample` scored with `model.log_pseq_batch`, within five standard
+errors, for sources of order 0 and 1.
+
+**Same order, unchanged.** 260 arrays -- survival and lower tail, orders 0
+to 3, sparse and dense, two lengths settings, two grids -- were saved from
+the build before this change and are identical to the bit after it.
+
+Each of four deliberate breakages (the high digits for the low, one tail for
+every state, the source's rows not built where they are read, the order
+test reversed) is caught.
+
+## The kernel is faster, to the same bits
+
+The loop that moves a row's mass now tells the compiler its two rows never
+overlap (`restrict`), and is compiled for AVX-512, AVX2 and the baseline,
+the CPU choosing at load time, as the spectrum's own kernel is. Each bin is
+still its own two products and two sums in the same order, and contraction
+is off, so every copy gives the same bits: the 260 arrays above were
+compared after this change too, and `test_cross_spectrum.c` holds the
+kernel to the spectrum's.
+
+One call, nucleotides, a 50-member order-3 model on observed lengths, one
+thread, ms; the source's order does not change it, since the walk is over
+the scored model's states:
+
+                              length 21    length 51    length 361
+    default grid, before         3.2          11.1         522     (512 / 816 / 5,776 bins)
+    default grid, now            2.2           5.7         217
+    16,384 bins, before         88.6         240.4
+    16,384 bins, now            48.7         118.8
+
+## What the grid has to be
+
+The width of the bracket, as high / low, at the scores where the lower tail
+is 1e-5, 1e-3 and 1e-2; families of 5 and of 50 members, an order-0 source:
+
+                         length 21                       length 51
+      bins     ms    5 members     50 members     ms    5 members     50 members
+     2,048      5   3.5 5.2 4.0  10.2 4.2 2.9     13    59  23  13    105  33  16
+     4,096     10   3.0 3.9 2.8   7.1 2.0 2.2     23   7.6 4.1 3.1    9.6 5.4 3.9
+     8,192     21   3.0 3.4 1.9   3.7 1.3 1.4     51   2.7 2.3 2.0    3.2 2.4 2.0
+    16,384     48   3.0 1.9 1.4   1.6 1.3 1.4    118   1.6 1.4 1.4    1.7 1.5 1.4
+    32,768    105   3.0 1.9 1.1   1.6 1.3 1.1    268   1.2 1.3 1.3    1.3 1.2 1.2
+
+At length 51 the tail is smooth there and 16,384 bins bring the bracket
+inside a factor of two down to 1e-7 (1.7 to 1.9). At length 21 the deep end
+of the tail is not a curve but a staircase: the best few sequences each
+carry 1e-7 to 1e-5 of the background by themselves, the tail jumps by more
+than a factor of two from one to the next, and a bracket around a score that
+sits on a step has the step inside it. More bins do not change that -- the
+3.0 in the first column is such a step -- and at 1e-7 the low end is zero on
+every grid, there being nothing below the best sequence. The high end is
+still a bound; at 16,384 bins it is 2.4 times the value read there.
+
+`test_cross_spectrum` reports nothing under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer with the invariants on, and
+the race detector reports nothing over the 45 suites it runs.
+
+`make test` and `make checked`: 556 tests, 556 passed. The Python suite: 1468
+passed, 2 skipped. `verification/tests`: 138 passed. The gate passes with
+nothing else re-recorded.
+
+Previous versions kept as `pytest_cases.prelower.txt` and
+`c_cases.prelower.txt`.

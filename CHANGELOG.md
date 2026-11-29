@@ -34,6 +34,11 @@ exceptions are listed under Changed.
 - `calibrate_against(source)`: the exact distribution of one model's score
   among another model's sequences, with `tail="lower"` on `pvalue`, `scale`
   and `scale_score` for the share that scores at least as well.
+- `calibrate_against` takes a source of lower order than the model (an
+  order-0 or order-1 background for an order-3 model), read as the same
+  distribution with conditionals that ignore the extra context. Same-order
+  results are unchanged to the bit, and the calculation is about twice as
+  fast.
 - `bounds=True` on `pvalue`, `scale` and `scale_score`: the two values the
   true tail probability lies between, at any grid resolution. A
   `Calibration` reports its grid through `bins`, `spacing`,

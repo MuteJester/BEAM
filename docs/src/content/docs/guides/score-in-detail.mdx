@@ -87,8 +87,10 @@ sequence would leave the model empty.
 
 `calibrate()` gives the distribution of a model's score among its own sequences.
 `calibrate_against(source)` gives the distribution of the same score among sequences drawn from
-another model, at every length both produce. The two models need the same alphabet, `order`
-and `max_length`.
+another model, at every length both produce. The two models need the same alphabet and
+`max_length`, and `source` may have the model's `order` or a lower one. A lower-order source
+is used as the distribution it is: an order-0 source is a per-position background, which
+describes a class of sequences without remembering any one of them.
 
 <Example src="detail/cross_null" />
 

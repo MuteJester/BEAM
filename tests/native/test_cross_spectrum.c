@@ -149,6 +149,53 @@ static void test_what_cannot_be_spelt_is_counted_beside_the_grid(void) {
     PASS();
 }
 
+/* A source of lower order is the same distribution written with conditionals
+ * that ignore the extra context: the grid totals the source's prior of the
+ * length, and its mean is the enumerated mean of the scored model's
+ * surprisal under the source. */
+static void test_a_source_of_lower_order_is_read_as_its_distribution(void) {
+    BeamModelConfig cfg;
+    uint32_t wrong = 0, tried = 0;
+    for (int dense = 0; dense < 2; ++dense) {
+        BeamModel *a = build(BEAM_ALPHABET_NT, 3, dense == 0, NT, N_NT);
+        ASSERT_MSG(a, "model did not build");
+        for (uint32_t lower = 0; lower <= 3u; ++lower) {
+            beam_model_config_default_for(BEAM_ALPHABET_NT, &cfg);
+            cfg.order = (uint8_t)(lower ? lower : 1u);
+            cfg.max_length = 8u;
+            cfg.sparse = dense != 0;
+            if (lower == 0u) cfg.alpha[1] = INFINITY;      /* no context at all */
+            BeamModel *b = beam_model_new(&cfg);
+            ASSERT_MSG(b && beam_model_observe(b, BG, NULL, N_BG) == BEAM_OK
+                       && beam_model_finalize(b) == BEAM_OK, "source did not build");
+            const uint32_t L = 5u, R = a->n_residues;
+            double w[512], lost = -1.0, ds = 0.0, tot = 0.0, mean = 0.0;
+            const BeamError e = beam_model_cross_spectrum(a, b, L, 512u, 0.0, w, &lost, &ds);
+            for (uint32_t i = 0; i < 512u; ++i) { tot += w[i]; mean += w[i] * (double)i * ds; }
+            double want_tot = 0.0, want_mean = 0.0;
+            char s[8];
+            for (uint32_t code = 0; code < 3125u; ++code) {
+                uint32_t v = code;
+                for (uint32_t i = 0; i < L; ++i) { s[i] = a->alpha->idx_to_char[v % R]; v /= R; }
+                s[L] = '\0';
+                const double pb = exp(beam_model_log_pseq(b, s));
+                want_tot += pb;
+                want_mean += pb * -beam_model_log_pseq(a, s);
+            }
+            if (e != BEAM_OK || lost != 0.0
+                || fabs(tot - want_tot) > 1e-12 * want_tot
+                || fabs(mean - want_mean) > 1e-11 * want_mean)
+                wrong++;
+            tried++;
+            beam_model_destroy(b);
+        }
+        beam_model_destroy(a);
+    }
+    ASSERT_MSG(tried == 8u && wrong == 0u,
+               "a lower-order source did not give its own distribution's grid");
+    PASS();
+}
+
 static void test_a_pair_that_cannot_be_compared_is_refused(void) {
     BeamModel *a = build(BEAM_ALPHABET_NT, 2, true, NT, N_NT);
     BeamModel *o3 = build(BEAM_ALPHABET_NT, 3, true, NT, N_NT);
@@ -191,6 +238,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_a_model_against_itself_is_its_spectrum);
     RUN_TEST(test_the_mass_is_the_sources_prior_of_the_length);
     RUN_TEST(test_what_cannot_be_spelt_is_counted_beside_the_grid);
+    RUN_TEST(test_a_source_of_lower_order_is_read_as_its_distribution);
     RUN_TEST(test_a_pair_that_cannot_be_compared_is_refused);
     return beam_test_finish();
 }
