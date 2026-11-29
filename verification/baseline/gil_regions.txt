@@ -66,4 +66,6 @@ query_bindings.c::py_query_pair_joint planned
 query_bindings.c::py_query_position_entropy planned
 query_bindings.c::py_query_probability planned
 scoring_bindings.c::py_log_pseq_batch planned
+scoring_bindings.c::py_log_pseq_matrix planned
 scoring_bindings.c::py_log_pseq_packed planned
+scoring_bindings.c::py_log_pseq_substitutions planned

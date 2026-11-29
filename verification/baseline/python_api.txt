@@ -1,4 +1,4 @@
-__all__: ['AbundanceSpectrum', 'AlphaFit', 'Atoms', 'Attribution', 'BeamError', 'BeamModel', 'BeamPerformanceWarning', 'BeamQuery', 'BeamTypeError', 'BeamValueError', 'BetaDiversity', 'BudgetExceeded', 'Builder', 'Calibration', 'Condition', 'DepthMatchedProfiles', 'EntropyBounds', 'EntropyEstimate', 'Histogram', 'ImpossibleCondition', 'IncompatibleMembers', 'InternalError', 'InvalidSequence', 'LikelihoodPieceError', 'Mixture', 'MixtureError', 'MixtureTooLarge', 'ModelFileError', 'ModelMismatch', 'NoLivePaths', 'NotFinalized', 'OutOfMemory', 'PairLikelihood', 'Piece', 'PretrainedModel', 'PseqAnalysis', 'PublicnessModel', 'QueryError', 'QueryTooLarge', 'RepertoireLikelihood', 'ResamplingBand', 'SaddlepointDidNotConverge', 'ScaleIndex', 'SupportSize', 'UnsupportedOrder', 'UnsupportedQuery', 'abundance_spectrum', 'attribute', 'auto_profile_edges', 'available_cores', 'depth_matched_hill_profiles', 'effective_threads', 'file_provenance_span', 'fit_alpha', 'load_pretrained', 'memory_budget', 'pair_likelihood', 'parallel_plan', 'pretrained_models', 'pretrained_path', 'repertoire_likelihood', 'set_memory_budget', 'set_threads', 'threads']
+__all__: ['AbundanceSpectrum', 'AlphaFit', 'Atoms', 'Attribution', 'BeamError', 'BeamModel', 'BeamPerformanceWarning', 'BeamQuery', 'BeamTypeError', 'BeamValueError', 'BetaDiversity', 'BudgetExceeded', 'Builder', 'Calibration', 'Condition', 'DepthMatchedProfiles', 'EntropyBounds', 'EntropyEstimate', 'Histogram', 'ImpossibleCondition', 'IncompatibleMembers', 'InternalError', 'InvalidSequence', 'LikelihoodPieceError', 'Mixture', 'MixtureError', 'MixtureTooLarge', 'ModelFileError', 'ModelMismatch', 'NoLivePaths', 'NotFinalized', 'OutOfMemory', 'PairLikelihood', 'Piece', 'PretrainedModel', 'PseqAnalysis', 'PublicnessModel', 'QueryError', 'QueryTooLarge', 'RepertoireLikelihood', 'ResamplingBand', 'SaddlepointDidNotConverge', 'ScaleIndex', 'SupportSize', 'UnsupportedOrder', 'UnsupportedQuery', 'abundance_spectrum', 'attribute', 'auto_profile_edges', 'available_cores', 'depth_matched_hill_profiles', 'effective_threads', 'file_provenance_span', 'fit_alpha', 'load_pretrained', 'log_pseq_matrix', 'memory_budget', 'pair_likelihood', 'parallel_plan', 'pretrained_models', 'pretrained_path', 'repertoire_likelihood', 'set_memory_budget', 'set_threads', 'threads']
 __version__: 1.0.0.dev0
 class AbundanceSpectrum:
   def __init__(self, *, counts, observed, expected, sd, z, n_sequences, n_reads, expected_reads)
@@ -26,17 +26,20 @@ class Attribution:
 class BeamError:
 class BeamModel:
   def __contains__(self, sequence: 'str') -> 'bool'
-  def __init__(self, sequences: 'Iterable[str]', *, abundances: 'Iterable[float] | None' = None, alphabet: 'str' = 'aa', order: 'int | None' = None, weights: 'tuple[float, float]' = (0.5, 0.5), max_length: 'int | None' = None, alpha: 'float | Iterable[float] | None' = None, alpha_length: 'float | None' = None, sparse: 'bool | None' = None) -> 'None'
+  def __getattr__(self, name: 'str') -> 'Any'
+  def __init__(self, sequences: 'Iterable[str]', *, abundances: 'Iterable[float] | None' = None, alphabet: 'str' = 'aa', order: 'int | None' = None, weights: 'tuple[float, float]' = (0.5, 0.5), max_length: 'int | None' = None, alpha: 'float | Iterable[float] | None' = None, alpha_length: 'float | None' = None, sparse: 'bool | None' = None, lengths: 'str | Iterable[int] | None' = None) -> 'None'
   def __len__(self) -> 'int'
   def __repr__(self) -> 'str'
   def accumulator_max(self) -> 'float'
-  def add(self, other: 'BeamModel') -> 'None'
+  def add(self, other: 'BeamModel', *, finalize: 'bool' = True) -> 'None'
+  def add_sequences(self, sequences: 'Iterable[str]', *, abundances: 'Iterable[float] | None' = None, finalize: 'bool' = True) -> 'None'
   property alphabet
   def calibrate(self, *, bins: 'int' = 512) -> 'Calibration'
   def cgf(self, t: 'float') -> 'float'
   def cgf_jet(self, t: 'float') -> 'dict[str, float]'
   def compact(self) -> 'None'
   property config
+  def consensus(self, length: 'int') -> 'str'
   def copy(self) -> 'BeamModel'
   def diversity_profile(self) -> 'dict[str, float]'
   def drop_caches(self) -> 'None'
@@ -46,6 +49,7 @@ class BeamModel:
   def entropy(self, *, base: 'float' = 2.718281828459045) -> 'float'
   def expected_counts(self, *, length: 'int | None' = None) -> 'dict[str, Any]'
   def explain(self, sequence: 'str') -> 'dict[str, Any]'
+  def finalize(self) -> 'None'
   def hill_curve(self, orders: 'Iterable[float] | None' = None) -> 'dict[str, np.ndarray]'
   def hill_number(self, q: 'float') -> 'float'
   def hill_numbers(self, orders: 'Iterable[float]') -> 'np.ndarray'
@@ -72,6 +76,7 @@ class BeamModel:
   def log_pseq_chunks(self, sequences: 'Iterable[str]', *, chunk_size: 'int' = 1000000)
   def log_pseq_file(self, path: 'str | os.PathLike', *, sep: 'str' = '\t', column: 'int' = 0, has_header: 'bool' = False, chunk_size: 'int' = 1000000, out: 'Any' = None, dtype: 'Any' = <class 'numpy.float64'>) -> 'np.ndarray'
   def log_pseq_parquet(self, path: 'str | os.PathLike', *, column: 'str | None' = None, batch_size: 'int' = 1000000, out: 'Any' = None, dtype: 'Any' = <class 'numpy.float64'>) -> 'np.ndarray'
+  def log_pseq_substitutions(self, sequence: 'str') -> 'np.ndarray'
   property memory_bytes
   def merged(self, other: 'BeamModel') -> 'BeamModel'
   def metadata(self, *, lengths: 'bool' = True, support: 'bool' = False) -> 'dict[str, Any]'
@@ -91,6 +96,7 @@ class BeamModel:
   def power_sum(self, q: 'float') -> 'float'
   def pseq(self, sequence, *, log: 'bool' = False)
   def pseq_analysis(self) -> 'PseqAnalysis'
+  def remove_sequences(self, sequences: 'Iterable[str]', *, abundances: 'Iterable[float] | None' = None, finalize: 'bool' = True) -> 'None'
   def saddlepoint(self, x, *, tol: 'float' = 1e-09, max_iter: 'int' = 80) -> 'dict'
   def sample(self, n: 'int', *, length: 'int | None' = None, seed: 'int | None' = None) -> 'list[str]'
   def save(self, path: 'str | os.PathLike') -> 'None'
@@ -100,7 +106,7 @@ class BeamModel:
   def spectra_by_length(self, *, measure: 'str' = 'generated', max_length: 'int | None' = None, bins: 'int' = 1024, spacing: 'float | None' = None) -> 'dict[str, Any]'
   def spectrum(self, *, measure: 'str' = 'generated', length: 'int | None' = None, bins: 'int' = 1024, spacing: 'float | None' = None) -> 'dict[str, Any]'
   def spectrum_pair(self, *, length: 'int | None' = None, bins: 'int' = 1024, spacing: 'float | None' = None) -> 'dict[str, Any]'
-  def subtract(self, other: 'BeamModel') -> 'None'
+  def subtract(self, other: 'BeamModel', *, finalize: 'bool' = True) -> 'None'
   def surprisal_by_depth(self, *, q: 'float' = 1.0) -> 'dict[str, Any]'
   def surprisal_cdf(self, x) -> 'np.ndarray'
   def surprisal_cumulants(self, *, q: 'float' = 1.0, order: 'int' = 4) -> 'np.ndarray'
@@ -370,6 +376,7 @@ def effective_threads() -> 'int'
 def file_provenance_span() -> 'tuple[int, int]'
 def fit_alpha(sequences: 'Iterable[str]', abundances: 'Iterable[float] | None' = None, *, held_out: 'tuple | None' = None, fraction: 'float' = 0.5, seed: 'int' = 0, bounds: 'tuple[float, float]' = (0.001, 1000000000000.0), sweeps: 'int' = 2, tol: 'float' = 0.05, **config) -> 'AlphaFit'
 def load_pretrained(name: 'str', *, progress: 'bool' = True)
+def log_pseq_matrix(models: 'Iterable[BeamModel]', sequences: 'Iterable[str]') -> 'np.ndarray'
 def memory_budget() -> 'int'
 def pair_likelihood(model, sequences_1: 'Sequence[str]', counts_1: 'Iterable', sequences_2: 'Sequence[str]', counts_2: 'Iterable', *, bins: 'int' = 2048, profile_edges: 'Sequence[int]' = (1, 2, 3, 4, 5, 6, 11, 101), atoms=None) -> 'PairLikelihood'
 def parallel_plan() -> 'dict'

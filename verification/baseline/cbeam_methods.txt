@@ -38,7 +38,9 @@ log_partition
 log_partition_by_layer
 log_pseq
 log_pseq_batch
+log_pseq_matrix
 log_pseq_packed
+log_pseq_substitutions
 memory_budget
 memory_bytes
 mixture_check_shape

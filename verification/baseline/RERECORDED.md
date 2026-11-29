@@ -5610,3 +5610,138 @@ nothing else re-recorded.
 
 Previous versions kept as `numeric.pretilt.json`, `math_values.pretilt.json`,
 `c_cases.pretilt.txt` and `pytest_cases.pretilt.txt`.
+
+# Why the inventories were re-recorded for the in-place and scoring additions
+
+Re-recorded 2026-11-29. Only lists of names moved: nothing that is computed
+did. The 78 numeric keys, the 58 math values, the saved-model bytes, the
+thread-independence values and the 416 quantities checked against
+enumeration are unchanged, and every test that existed passes as it stood.
+
+What was added, all of it opt-in: a keyword whose default is the old
+behaviour, or a new name.
+
+    BeamModel(..., lengths=None | "observed" | [L, ...])
+    model.add_sequences(sequences, abundances=None, finalize=True)
+    model.remove_sequences(sequences, abundances=None, finalize=True)
+    model.add(other, finalize=True)      model.subtract(other, finalize=True)
+    model.finalize()
+    BEAM.log_pseq_matrix(models, sequences)
+    model.log_pseq_substitutions(sequence)
+    model.consensus(length)
+
+`python_api.txt`: those signatures, `log_pseq_matrix` in `__all__`, and a
+`__getattr__` on `BeamModel` (below). `cbeam_methods.txt`: `log_pseq_matrix`,
+`log_pseq_substitutions`. `c_public_symbols.txt` and `c_symbols.txt`:
+`beam_model_set_lengths`, `beam_model_lengths_mode`,
+`beam_model_lists_length`, `beam_models_log_pseq_batch`,
+`beam_model_log_pseq_substitutions`. `gil_regions.txt`: the two new scoring
+bindings, both planned. `c_cases.txt`: six tests in `test_lengths.c` and
+`test_scoring_helpers.c`. `pytest_cases.txt`: seventy cases in
+`test_lengths.py`, `test_incremental.py` and `test_scoring_helpers.py`.
+
+## What it is for
+
+A loop that keeps one small model per group and, for every new sequence,
+scores it against every model and adds it to one. It calls the library
+hundreds of thousands of times, and nearly all of its time was finalizes:
+two per sequence, one of them for a throwaway one-sequence model, and each
+computing a partition function for every length up to `max_length`.
+
+## Each addition, and what it is held to
+
+**Chosen lengths.** `lengths="observed"` prepares the lengths the model
+contains under the empirical prior `n_L / N`; a list prepares exactly those
+under the smoothed prior spread over the list. The observed form is what
+`alpha_length=5e-324` reached by underflow, and is held to it bit for bit:
+the prior, every partition function, every score. Listing every length is
+held to the default model bit for bit. A length that was not prepared scores
+`-inf`, as a length of zero prior always did. The setting is the model's
+(`beam_model_set_lengths`) and not a field of `BeamModelConfig`, whose
+layout is guarded for C callers that compiled against it. In a file the
+observed form is a length strength of exactly zero, given, which no other
+model can have; a listed model cannot be saved and says so.
+
+**Raw sequences in and out.** `add_sequences` counts the sequences under
+the model's configuration into a model that is never finalized and adds
+those counts, so the counts are formed and added in the order
+`add(BeamModel(sequences, ...))` forms and adds them: the same model bit for
+bit, fractional abundances included, with one finalize. `remove_sequences`
+is the same for `subtract`, with the same refusal when nothing would be
+left.
+
+**Finalizing once.** With `finalize=False` a change stops at the counts. The
+model is finalized by the next call that needs its tables, or by
+`finalize()`, and is then the model that finalizing after every change
+gives, bit for bit. While a finalize is owed the attribute every reader
+takes the handle from is unset, and the lookup that misses it
+(`__getattr__`) is what finalizes and puts it back; a model that owes
+nothing never takes that path. A test counts the finalizes the Python layer
+asks for: none while changes are deferred, one at the first read, none
+after.
+
+**Many models at once.** `log_pseq_matrix` is `log_pseq_batch` on each
+model, bit for bit, from one parallel loop.
+
+**Every substitution.** `log_pseq_substitutions` is the changed strings
+scored, bit for bit. A position's term reads only the residues within
+`order` of it, so the terms of the sequence as given are computed once and
+each substitution adds its window afresh and the rest as they stood, in the
+same order.
+
+**Consensus.** The argmax of `positional_marginals(length)`, as a string.
+
+## What it costs now
+
+Nucleotides, order 3, one thread, this machine, best of five. Building a
+one-sequence model, and adding one sequence to a 50-member model, ms:
+
+                                               length 51      length 361
+    build, as it was                              3.80          108.5
+    build, lengths="observed"                     1.76           10.7
+    build, lengths="observed", alpha given        0.57            3.6
+
+    add, as it was (build a model, add it)       11.5           245
+    add_sequences                                 7.9           132
+    add_sequences, lengths="observed"             5.8            34.0
+    the same with alpha given                     1.7             6.8
+    add_sequences(finalize=False)                 0.11            0.65
+
+After the lengths, what is left of a finalize is the fit of the prior's
+strengths, 70% of it by a stack profile; `alpha=` given as numbers, which
+has always been there, skips it. Every substitution of a 361-base sequence:
+27.2 ms as strings, 0.84 ms. One sequence against 2,000 models on one
+thread: 45.7 ms in a Python loop, 45.2 ms in one call -- the time is the
+models' own lookups.
+
+## What was not done
+
+**Incremental finalize.** Not without changing what is computed. A
+partition function is a sum over every sequence of a length, so one changed
+row changes all of them; and with the strengths estimated from the counts,
+one new sequence moves the strengths and with them every row of every
+table. With the strengths given, a new sequence changes only the rows it
+passes through and the rows that back off to them, but the partition
+functions still have to be summed again in full, and after the strengths
+they are what a finalize costs. Preparing fewer lengths and finalizing less
+often is what was possible.
+
+**Substitutions at distance two.** Offered as optional; not built.
+
+**A listed model in a file.** The header has a length strength and no set
+of lengths. Recording one needs a format change, which is a separate
+decision.
+
+`test_lengths`, `test_scoring_helpers` and `test_model` report nothing under
+AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer with the
+invariants on, and the race detector reports nothing over the 43 suites it
+runs.
+
+`make test` and `make checked`: 546 tests, 546 passed. The Python suite: 1317
+passed, 2 skipped. `verification/tests`: 138 passed. The gate passes with
+nothing else re-recorded.
+
+Previous versions kept as `python_api.preclustering.txt`,
+`cbeam_methods.preclustering.txt`, `c_public_symbols.preclustering.txt`,
+`c_symbols.preclustering.txt`, `gil_regions.preclustering.txt`,
+`c_cases.preclustering.txt` and `pytest_cases.preclustering.txt`.
