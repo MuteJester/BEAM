@@ -107,7 +107,7 @@ class BeamModel:
   def saddlepoint(self, x, *, tol: 'float' = 1e-09, max_iter: 'int' = 80) -> 'dict'
   def sample(self, n: 'int', *, length: 'int | None' = None, seed: 'int | None' = None) -> 'list[str]'
   def save(self, path: 'str | os.PathLike') -> 'None'
-  def scale_score(self, sequence, calibration: 'Calibration', *, method: 'str' = 'pvalue', tail: 'str' = 'upper')
+  def scale_score(self, sequence, calibration: 'Calibration', *, method: 'str' = 'pvalue', tail: 'str' = 'upper', bounds: 'bool' = False)
   def set_alpha(self, alpha: 'float | Iterable[float] | None' = None, alpha_length: 'float | None' = None) -> 'None'
   def simulate(self, n: 'int', *, length: 'int | None' = None, seed: 'int | None' = None) -> 'SimulationResult'
   def spectra_by_length(self, *, measure: 'str' = 'generated', max_length: 'int | None' = None, bins: 'int' = 1024, spacing: 'float | None' = None) -> 'dict[str, Any]'
@@ -177,16 +177,20 @@ class Builder:
   def snapshot(self) -> 'BeamModel'
   property total_weight
 class Calibration:
-  def __init__(self, *, surprisal, spacing, survival, prior=None, lower=None)
+  def __init__(self, *, surprisal, spacing, survival, prior=None, lower=None, max_length=None)
   def __repr__(self) -> 'str'
+  property bins
+  property bins_per_residue
   def iqr(self, length: 'int | None' = None) -> 'float'
+  property is_fine_grained
   property lengths
   def median(self, length: 'int | None' = None) -> 'float'
   property pooled_survival
-  def pvalue(self, length: 'int', surprisal, *, tail: 'str' = 'upper') -> 'float | np.ndarray'
+  def pvalue(self, length: 'int', surprisal, *, tail: 'str' = 'upper', bounds: 'bool' = False)
   def quantile(self, length: 'int | None', probability)
+  def resolution(self, length: 'int') -> 'float'
   property resolution_floor
-  def scale(self, length: 'int', surprisal, *, method: 'str' = 'pvalue', tail: 'str' = 'upper')
+  def scale(self, length: 'int', surprisal, *, method: 'str' = 'pvalue', tail: 'str' = 'upper', bounds: 'bool' = False)
 class Condition:
   def __and__(self, other: "'Condition'") -> "'Condition'"
   def __init__(self, length: 'int', alphabet: 'str' = 'aa') -> 'None'

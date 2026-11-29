@@ -5969,3 +5969,84 @@ Previous versions kept as `python_api.prenull.txt`,
 `cbeam_methods.prenull.txt`, `c_public_symbols.prenull.txt`,
 `c_symbols.prenull.txt`, `gil_regions.prenull.txt`, `c_cases.prenull.txt`
 and `pytest_cases.prenull.txt`.
+
+# Why the inventories were re-recorded for the tail bracket and the grid report
+
+Re-recorded 2026-11-29, a follow-up in the same pull request. Lists of names
+only: `python_api.txt` (a `bounds` keyword on `Calibration.pvalue`,
+`Calibration.scale` and `BeamModel.scale_score`; `max_length` on
+`Calibration`; the properties `bins`, `bins_per_residue`, `is_fine_grained`
+and the method `resolution`) and `pytest_cases.txt` (fifteen cases in
+`test_cross_null.py`). Every default returns what it returned.
+
+## The bracket
+
+`cal.pvalue(length, u, tail=..., bounds=True)` returns `(low, high)`, and
+the true tail probability is never below the first or above the second. It
+is the statement the section above makes in words, taken at its exact size.
+The transport moves a sequence's mass once per residue and once at the
+sink, each time splitting it between the bin its running surprisal falls in
+and the next. So a sequence whose surprisal is at x bins has all its mass in
+the bins k to k + length + 1, where k is the sum of the whole parts of its
+steps and k <= x < k + length + 1. For a score in bin i:
+
+    lower tail   lower[i - length - 1]  <=  P(U <= u)  <=  lower[i + length + 1]
+    upper tail   survival[c + length + 1]  <=  P(U >= u)  <=  survival[i - length]
+
+with c the first bin edge at or above u. Off the bottom of the grid a lower
+tail is 0; off the top an upper tail is at least 0 and at most the last
+bin's. A length the calibration does not cover returns (0, 1).
+
+`scale` and `scale_score` return the same bracket as scores, `(low, high)`
+with `low` from the larger probability. To decide that a score is too good
+to be a draw from the source model the claim is that P(U <= u) is small, so
+the end to act on is `high` (the `low` score): the largest the probability
+could be.
+
+Held to enumeration on models small enough to enumerate, at every kind of
+place a score can fall -- on a sequence's own score, either side of it, on a
+bin edge, off both ends -- for both tails, the cross-model null and a
+model's own, on grids of 32, 256 and 4,096 bins; and to the rule itself on
+a grid made by hand, since a bracket one bin tighter is violated only by a
+sequence whose every step falls just short of a whole bin, which no
+enumeration shows.
+
+What it says at 361 bases, as log10 of [low, read, high] for the lower tail
+of a 50-member model against a background of 500:
+
+                   bins    member                    half mutated
+                    512    [ -inf,  -33.5,   -0.0]   [ -inf,  -7.9,  -0.0]
+                  5,776    [ -inf, -186.1, -134.5]   [-72.2, -48.5, -30.0]
+                 23,104    [-204.9, -187.3, -172.7]  [-53.9, -48.7, -43.8]
+                 92,416    [-191.5, -187.5, -183.6]  [-50.0, -48.7, -47.5]
+
+At 512 bins the bracket is the whole interval: the 1e-33 read there was
+never supported, and now says so.
+
+## The grid, visible
+
+A `Calibration` reports `bins`, `spacing` (nats a bin), `bins_per_residue`
+(`bins / max_length`), `is_fine_grained` (at least 16 bins a residue, the
+rule `calibrate_against` sizes its own grid by) and `resolution(length)`
+(`(length + 1) * spacing`, the bracket's reach in nats). `calibrate()` keeps
+its default of 512 and its results.
+
+A property and not a warning, for three reasons. A warning from
+`calibrate()` would fire on calls that are right today: sixteen bins a
+residue is a rule for deep tails on long sequences, and the suite and the
+documentation read 1% tails off 256 bins of amino-acid models correctly; a
+warning that is usually wrong is one people learn to pass over. Python shows
+a warning once per call site, so in a loop over thousands of models it
+appears once and then nothing more is said, which is the silence that was
+the complaint; a property is there on every object and can be asserted
+where the decision is made. And the bracket carries the signal into the
+answer: on a coarse grid `high` is not small, so the grid can make a
+decision inconclusive and cannot make it wrong.
+
+The Python suite: 1443 passed, 2 skipped. `verification/tests` and the
+documentation's tests: 206 passed. The gate passes with nothing else
+re-recorded. Each of nine deliberate breakages of the bracket and the rule
+is caught.
+
+Previous versions kept as `python_api.prebounds.txt` and
+`pytest_cases.prebounds.txt`.

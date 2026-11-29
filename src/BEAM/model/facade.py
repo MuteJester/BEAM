@@ -2712,7 +2712,8 @@ class BeamModel:
         return PseqAnalysis(self)
 
     def scale_score(self, sequence, calibration: Calibration, *,
-                    method: str = "pvalue", tail: str = "upper"):
+                    method: str = "pvalue", tail: str = "upper",
+                    bounds: bool = False):
         """Length-normalised anomaly score; higher means more surprising.
 
         ``-log10 P(U >= -ln P(s))`` under ``calibration``, which is the model's
@@ -2746,8 +2747,15 @@ class BeamModel:
                     null = model.calibrate_against(background)
                     model.scale_score(seq, null, tail="lower")   # 6.2: 1 in 10^6.2
 
+            bounds: Return ``(low, high)`` instead of one score: the two
+                ends of what the calibration's grid can say (see
+                :meth:`Calibration.pvalue`). ``low`` comes from the largest
+                the tail probability could be, so it is the one to act on:
+                "this score is at least ``low``" holds at any resolution.
+
         Returns:
-            ``float`` for a single string, ``np.ndarray`` otherwise.
+            ``float`` for a single string, ``np.ndarray`` otherwise; with
+            ``bounds=True``, a pair of them.
         """
         # Local: constructed with the model, so a top-level import cycles.
         from ..analytics.calibration import Calibration
@@ -2760,6 +2768,14 @@ class BeamModel:
         u = -self.log_pseq_batch(seqs)
         lengths = np.fromiter((len(x) for x in seqs), dtype=np.int64,
                               count=len(seqs))
+        if bounds:
+            pairs = np.array([calibration.scale(int(L), float(v), method=method,
+                                                tail=tail, bounds=True)
+                              for L, v in zip(lengths, u)],
+                             dtype=np.float64).reshape(len(seqs), 2)
+            if single:
+                return float(pairs[0, 0]), float(pairs[0, 1])
+            return pairs[:, 0].copy(), pairs[:, 1].copy()
         out = np.array([calibration.scale(int(L), float(v), method=method,
                                           tail=tail)
                         for L, v in zip(lengths, u)], dtype=np.float64)
@@ -2855,7 +2871,8 @@ class BeamModel:
                 f"{theirs['alphabet']} order {theirs['order']} "
                 f"max_length {theirs['max_length']}")
         if bins is None:
-            bins = max(512, 16 * int(mine["max_length"]))
+            from ..analytics.calibration import Calibration
+            bins = max(512, Calibration.BINS_PER_RESIDUE * int(mine["max_length"]))
         return self._calibration(bins, source)
 
     def _calibration(self, bins: int, source: BeamModel | None) -> Calibration:
@@ -2910,7 +2927,8 @@ class BeamModel:
                      "calibrate")
         return Calibration(
             surprisal=np.arange(bins) * spacing,
-            spacing=spacing, survival=survival, prior=prior, lower=lower)
+            spacing=spacing, survival=survival, prior=prior, lower=lower,
+            max_length=int(self.config["max_length"]))
 
     # ── Evidence ────────────────────────────────────────────────
 

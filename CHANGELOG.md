@@ -34,6 +34,11 @@ exceptions are listed under Changed.
 - `calibrate_against(source)`: the exact distribution of one model's score
   among another model's sequences, with `tail="lower"` on `pvalue`, `scale`
   and `scale_score` for the share that scores at least as well.
+- `bounds=True` on `pvalue`, `scale` and `scale_score`: the two values the
+  true tail probability lies between, at any grid resolution. A
+  `Calibration` reports its grid through `bins`, `spacing`,
+  `bins_per_residue`, `is_fine_grained` (at least 16 bins per residue of
+  `max_length`) and `resolution(length)`.
 - `log_evidence()`: the log evidence the prior strengths are fitted to, at
   the model's own strengths or at given ones.
 - Nucleotide models of up to 512 bases, which covers the ~400-base reads

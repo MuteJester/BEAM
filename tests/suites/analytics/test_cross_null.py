@@ -249,3 +249,181 @@ def test_an_unknown_tail_is_refused(pair):
         family.scale_score("ACGTTG", cal, tail="low")
     with pytest.raises(ValueError, match="robust"):
         family.scale_score("ACGTTG", cal, method="robust", tail="lower")
+
+
+# ── The bracket around a tail ────────────────────────────────────
+
+def _exact_tails(u, p):
+    """P(U <= x) and P(U >= x) by enumeration, as functions of x."""
+    order = np.argsort(u)
+    us, ps = u[order], p[order]
+    below = np.cumsum(ps)
+    above = np.cumsum(ps[::-1])[::-1]
+
+    def lower(x):
+        k = np.searchsorted(us, x, side="right")
+        return float(below[k - 1]) if k else 0.0
+
+    def upper(x):
+        k = np.searchsorted(us, x, side="left")
+        return float(above[k]) if k < len(us) else 0.0
+    return lower, upper
+
+
+def _scores_to_try(u, spacing):
+    """Every kind of place a score can fall: on a sequence's own score, just
+    either side of it, between two, on a bin edge, and off both ends."""
+    picked = np.unique(u)[:: max(1, len(np.unique(u)) // 60)]
+    edges = np.arange(0.0, u.max() + 3 * spacing, spacing)[::7]
+    return np.concatenate([picked, picked - 1e-9, picked + 1e-9,
+                           picked + 0.37 * spacing, edges,
+                           [u.min() - 5.0, u.max() + 5.0, -1.0, 0.0]])
+
+
+@pytest.mark.parametrize("bins", [32, 256, 4096])
+@pytest.mark.parametrize("length", [5, 6, 7])
+def test_the_bracket_holds_the_true_tail_at_every_score(pair, length, bins):
+    """``bounds=True`` returns the two ends of what the grid can say: the true
+    tail is never below the first or above the second, on a coarse grid as on
+    a fine one, for the cross-model null and for a model's own."""
+    family, background = pair
+    for cal, source in ((family.calibrate_against(background, bins=bins), background),
+                        (family.calibrate(bins=bins), family)):
+        u, p = _enumerated(family, source, length)
+        lower, upper = _exact_tails(u, p)
+        for x in _scores_to_try(u, cal.spacing):
+            for tail, exact in (("lower", lower(x)), ("upper", upper(x))):
+                low, high = cal.pvalue(length, float(x), tail=tail, bounds=True)
+                point = cal.pvalue(length, float(x), tail=tail)
+                assert 0.0 <= low <= high <= 1.0
+                assert low <= exact * (1 + 1e-11) + 1e-15, (tail, x)
+                assert exact <= high * (1 + 1e-11) + 1e-15, (tail, x)
+                assert low <= point <= high
+
+
+def test_the_bracket_is_length_plus_one_bins_to_either_side():
+    """The rule itself, on a grid made by hand so every bin is told apart. A
+    sequence's mass lies in the bins from ``k`` to ``k + length + 1`` with
+    its surprisal between those two, so for a score in bin ``i``: everything
+    at or below bin ``i - length - 1`` is certainly at or below the score,
+    and nothing at or below the score lies above bin ``i + length + 1``.
+    One bin tighter on either side and a sequence whose steps all fall just
+    short of a whole bin escapes it, by an amount no enumeration would show."""
+    from BEAM import Calibration
+    n, length = 40, 3
+    mass = np.arange(1.0, n + 1.0)
+    mass /= mass.sum()
+    cal = Calibration(surprisal=np.arange(n) * 0.5, spacing=0.5,
+                      survival={length: np.cumsum(mass[::-1])[::-1]},
+                      lower={length: np.cumsum(mass)})
+    # A probability is never reported above 1, so the hand-made sums are
+    # read the same way.
+    low_tail = np.minimum(cal.lower[length], 1.0)
+    sf = np.minimum(cal.survival[length], 1.0)
+    for i in (0, 3, 4, 5, 20, 34, 35, 36, 39):
+        inside, on_edge = (i + 0.3) * 0.5, i * 0.5
+        for x in (inside, on_edge):
+            low, high = cal.pvalue(length, x, tail="lower", bounds=True)
+            assert low == (low_tail[i - 4] if i >= 4 else 0.0)
+            assert high == low_tail[min(i + 4, n - 1)]
+        # The upper tail: bins at or above ceil + length + 1 are certainly
+        # at or above the score, and nothing at or above it lies below bin
+        # floor - length.
+        low, high = cal.pvalue(length, inside, bounds=True)
+        assert low == (sf[i + 5] if i + 5 < n else 0.0)
+        assert high == sf[max(i - 3, 0)]
+        low, high = cal.pvalue(length, on_edge, bounds=True)
+        assert low == (sf[i + 4] if i + 4 < n else 0.0)
+        assert high == sf[max(i - 3, 0)]
+
+
+def test_the_bracket_closes_as_the_grid_is_refined(pair):
+    family, background = pair
+    u, _ = _enumerated(family, background, 7)
+    x = float(np.quantile(u, 0.3))                # well inside the distribution
+    widths = []
+    for bins in (64, 512, 4096, 32768):
+        low, high = family.calibrate_against(background, bins=bins).pvalue(
+            7, x, tail="lower", bounds=True)
+        assert high > 0.0
+        widths.append(math.log(high) - math.log(low) if low > 0 else math.inf)
+    assert widths[0] > widths[1] > widths[2] > widths[3]
+    assert widths[3] < 0.05
+    # At the best score there is nothing below to bound it with: the low
+    # end is zero, and the high end is what there is to act on.
+    low, high = family.calibrate_against(background, bins=512).pvalue(
+        7, float(u.min()), tail="lower", bounds=True)
+    assert low == 0.0 < high < 1e-2
+
+
+def test_the_bracket_takes_arrays_and_knows_what_it_cannot_say(pair):
+    family, background = pair
+    cal = family.calibrate_against(background, bins=256)
+    xs = np.array([3.0, 9.0, 20.0, math.inf])
+    low, high = cal.pvalue(6, xs, tail="lower", bounds=True)
+    assert low.shape == high.shape == xs.shape
+    for k, x in enumerate(xs):
+        a, b = cal.pvalue(6, float(x), tail="lower", bounds=True)
+        assert (low[k], high[k]) == (a, b)
+    assert (low[-1], high[-1]) == (1.0, 1.0)      # everything scores below infinity
+    # A length the null does not cover: nothing is known, and it says so.
+    assert cal.pvalue(3_000, 5.0, tail="lower", bounds=True) == (0.0, 1.0)
+    assert cal.pvalue(3_000, 5.0, bounds=True) == (0.0, 1.0)
+
+
+def test_scale_score_returns_the_bracket_as_scores(pair):
+    """The safe end for "is this score too good to be a draw from the
+    source" is the LOW score: the largest the probability could be."""
+    family, background = pair
+    cal = family.calibrate_against(background, bins=1024)
+    seqs = ["ACGTTG", "ACGTTGC", "TTTTTT"]
+    low, high = family.scale_score(seqs, cal, tail="lower", bounds=True)
+    point = family.scale_score(seqs, cal, tail="lower")
+    assert np.all(low <= point) and np.all(point <= high)
+    for s, a, b in zip(seqs, low, high):
+        p_low, p_high = cal.pvalue(len(s), float(-family.log_pseq(s)),
+                                   tail="lower", bounds=True)
+        assert a == pytest.approx(-math.log10(p_high), rel=1e-14)
+        assert b == (math.inf if p_low == 0.0
+                     else pytest.approx(-math.log10(p_low), rel=1e-14))
+    one = family.scale_score(seqs[0], cal, tail="lower", bounds=True)
+    assert one == (low[0], high[0])
+    up_low, up_high = family.scale_score(seqs, cal, bounds=True)
+    up = family.scale_score(seqs, cal)
+    assert np.all(up_low <= up) and np.all(up <= up_high)
+    with pytest.raises(ValueError, match="robust"):
+        family.scale_score(seqs, cal, method="robust", bounds=True)
+
+
+# ── Whether the grid is fine enough ──────────────────────────────
+
+def test_a_calibration_says_how_fine_its_grid_is():
+    """Sixteen bins for every residue of ``max_length`` is the rule
+    ``calibrate_against`` sizes its own grid by. ``calibrate`` keeps its 512,
+    and its calibration says when that is not enough."""
+    rng = random.Random(2)
+    short = BeamModel(["ACGTTGCA", "ACGTTGCC"], alphabet="nt", order=2, max_length=8)
+    cal = short.calibrate()
+    assert (cal.bins, cal.max_length) == (512, 8)
+    assert cal.bins_per_residue == 64.0 and cal.is_fine_grained
+    assert cal.spacing == cal.surprisal[1] - cal.surprisal[0]
+    assert cal.resolution(8) == 9 * cal.spacing
+
+    kw = dict(alphabet="nt", order=2, max_length=60, lengths="observed")
+    root = "".join(rng.choice(NT) for _ in range(60))
+    long_model = BeamModel(_near(rng, root, 8, 0.05), **kw)
+    coarse = long_model.calibrate()                       # 512 bins, as ever
+    assert coarse.bins == 512 and coarse.bins_per_residue == pytest.approx(512 / 60)
+    assert not coarse.is_fine_grained
+    assert long_model.calibrate(bins=960).is_fine_grained
+    assert long_model.calibrate_against(long_model.copy()).is_fine_grained
+    # The coarse grid's bracket is wide in nats, and says so.
+    assert coarse.resolution(60) > 4 * long_model.calibrate(bins=4096).resolution(60)
+
+
+def test_a_calibration_made_by_hand_takes_its_longest_length():
+    from BEAM import Calibration
+    cal = Calibration(surprisal=np.arange(64) * 0.5, spacing=0.5,
+                      survival={4: np.linspace(1.0, 0.0, 64)})
+    assert cal.max_length == 4 and cal.bins_per_residue == 16.0
+    assert cal.is_fine_grained

@@ -13,6 +13,14 @@ from ..math.saddlepoint import _normal_pdf, _normal_cdf
 from .._simulation_result import SimulationResult
 
 
+def _take(values: np.ndarray, index: np.ndarray, below: float,
+          above: float) -> np.ndarray:
+    """``values[index]``, with what lies off either end of the grid."""
+    n = len(values)
+    out = values[np.clip(index, 0, n - 1)]
+    return np.where(index < 0, below, np.where(index >= n, above, out))
+
+
 def _check_tail(tail) -> None:
     if tail not in ("upper", "lower"):
         raise ValueError(f"tail must be 'upper' or 'lower', got {tail!r}")
@@ -36,10 +44,14 @@ class Calibration:
     """
 
     __slots__ = ("surprisal", "spacing", "survival", "lower", "prior",
-                 "_pooled", "_stats")
+                 "max_length", "_pooled", "_stats")
+
+    #: Bins per residue of ``max_length`` at which a grid counts as fine:
+    #: the rule :meth:`BeamModel.calibrate_against` sizes its own grid by.
+    BINS_PER_RESIDUE = 16
 
     def __init__(self, *, surprisal, spacing, survival, prior=None,
-                 lower=None):
+                 lower=None, max_length=None):
         self.surprisal = np.asarray(surprisal, dtype=np.float64)
         self.spacing = float(spacing)
         self.survival = {int(k): np.asarray(v, dtype=np.float64)
@@ -55,6 +67,11 @@ class Calibration:
                        for k, v in lower.items()} if lower is not None
                       else {k: 1.0 - np.append(v[1:], 0.0)
                             for k, v in self.survival.items()})
+        # The model's longest sequence, which is what the grid's headroom
+        # and its resolution are measured against; the longest length
+        # covered, for a calibration made by hand.
+        self.max_length = (int(max_length) if max_length is not None
+                           else max(self.survival, default=1))
         self._pooled: np.ndarray | None = None
         self._stats: dict[int | None, tuple[float, float]] = {}
 
@@ -66,6 +83,45 @@ class Calibration:
     def lengths(self) -> tuple[int, ...]:
         """Lengths this calibration covers."""
         return tuple(sorted(self.survival))
+
+    @property
+    def bins(self) -> int:
+        """Number of bins in the surprisal grid; each is :attr:`spacing` nats
+        wide."""
+        return int(self.surprisal.size)
+
+    @property
+    def bins_per_residue(self) -> float:
+        """``bins / max_length``: how fine the grid is for the model's
+        longest sequence."""
+        return self.bins / self.max_length
+
+    @property
+    def is_fine_grained(self) -> bool:
+        """Whether the grid has at least 16 bins for every residue of
+        ``max_length`` (:attr:`BINS_PER_RESIDUE`).
+
+        The first ``max_length + 9`` bins of a grid are headroom, so a fixed
+        number of bins thins out as sequences get longer: 512 bins on a
+        model of 361 bases leave 142 bins of 16 nats, and a tail of 1e-190
+        reads 1e-35 there. ``False`` means a deep tail read from this
+        calibration is set by the grid and not by the model; rebuild it with
+        more ``bins``, or read the tail with ``bounds=True``, whose bracket
+        is honest at any resolution.
+        """
+        return self.bins >= self.BINS_PER_RESIDUE * self.max_length
+
+    def resolution(self, length: int) -> float:
+        """How far, in nats of surprisal, a sequence's mass can sit from its
+        own surprisal at this length: ``(length + 1) * spacing``.
+
+        The transport splits a sequence's mass between two bins once per
+        residue and once at the end, so the mass lies within ``length + 1``
+        bins of where it belongs. A tail read at ``u`` is the true tail at
+        some score within this distance of ``u``; ``pvalue(...,
+        bounds=True)`` returns the two ends.
+        """
+        return (int(length) + 1) * self.spacing
 
     @property
     def resolution_floor(self) -> float:
@@ -141,7 +197,7 @@ class Calibration:
         return self._median_iqr(length)[1]
 
     def scale(self, length: int, surprisal, *, method: str = "pvalue",
-              tail: str = "upper"):
+              tail: str = "upper", bounds: bool = False):
         """The SCALE anomaly score: higher means more surprising.
 
         ``method="pvalue"`` (the default) returns ``-log10 P(U >= surprisal)``
@@ -167,8 +223,33 @@ class Calibration:
         means a score this GOOD is rarer. It is the reading for a null made
         with :meth:`BeamModel.calibrate_against`. A score below every sequence
         the null can produce has probability exactly zero and scores ``inf``.
+
+        ``bounds=True`` returns ``(low, high)`` instead of one score: the
+        scores of the two ends of :meth:`pvalue`'s bracket, ``low`` from the
+        largest the tail probability could be. ``low`` is the safe one to
+        act on: the true score is at least that.
         """
         _check_tail(tail)
+        if bounds:
+            if method != "pvalue":
+                raise ValueError(
+                    "bounds=True brackets a tail probability; method='robust' "
+                    "has no tail to bracket")
+            p_low, p_high = self.pvalue(length, surprisal, tail=tail, bounds=True)
+            p_low, p_high = np.atleast_1d(p_low), np.atleast_1d(p_high)
+            if tail == "upper":
+                # The upper tail saturates where the grid runs out, as the
+                # single score does.
+                p_low = np.maximum(p_low, self.resolution_floor)
+                p_high = np.maximum(p_high, self.resolution_floor)
+            with np.errstate(divide="ignore"):
+                low, high = -np.log10(p_high), -np.log10(p_low)
+            if tail == "upper":
+                u = np.atleast_1d(np.asarray(surprisal, dtype=np.float64))
+                high = np.where(np.isposinf(u), np.inf, high)
+            if _is_scalar_arg(surprisal):
+                return float(low[0]), float(high[0])
+            return low, high
         if tail == "lower":
             if method != "pvalue":
                 raise ValueError(
@@ -200,8 +281,47 @@ class Calibration:
         out = np.where(np.isposinf(u), np.inf, out)
         return float(out[0]) if _is_scalar_arg(surprisal) else out
 
+    def _bracket(self, length: int, surprisal, tail: str):
+        """(low, high) around a tail probability; see :meth:`pvalue`.
+
+        In bins: a sequence whose surprisal is at ``x`` bins has its mass in
+        the bins from ``k`` to ``k + length + 1``, where ``k <= x < k +
+        length + 1`` is the sum of the whole parts of its ``length + 1``
+        steps. So the sequences at or below ``x`` have all their mass at or
+        below bin ``floor(x) + length + 1``, and everything at or below bin
+        ``floor(x) - length - 1`` belongs to them: the grid's lower tail at
+        those two bins is an upper and a lower bound. The upper tail the
+        same, mirrored.
+        """
+        u = np.atleast_1d(np.asarray(surprisal, dtype=np.float64))
+        sf = self.survival.get(length)
+        if sf is None:
+            low, high = np.zeros_like(u), np.ones_like(u)
+        else:
+            half = length + 1
+            floor = np.searchsorted(self.surprisal, u, side="right") - 1
+            ceil = np.searchsorted(self.surprisal, u, side="left")
+            if tail == "lower":
+                cum = self.lower[length]
+                top = float(cum[-1])
+                low = _take(cum, floor - half, 0.0, top)
+                high = _take(cum, floor + half, 0.0, top)
+                # Everything spellable scores below infinity.
+                low = np.where(np.isposinf(u), 1.0, low)
+                high = np.where(np.isposinf(u), 1.0, high)
+            else:
+                # Off the top of the grid only what cannot be spelt remains:
+                # at most the last bin's tail, and at least nothing.
+                last = float(sf[-1])
+                high = _take(sf, floor - half + 1, float(sf[0]), last)
+                low = _take(sf, ceil + half, float(sf[0]), 0.0)
+            low, high = np.clip(low, 0.0, 1.0), np.clip(high, 0.0, 1.0)
+        if _is_scalar_arg(surprisal):
+            return float(low[0]), float(high[0])
+        return low, high
+
     def pvalue(self, length: int, surprisal, *,
-               tail: str = "upper") -> float | np.ndarray:
+               tail: str = "upper", bounds: bool = False):
         """``P(U >= surprisal)`` for a sequence of this length, or with
         ``tail="lower"`` ``P(U <= surprisal)``.
 
@@ -211,8 +331,24 @@ class Calibration:
         Both are read at the grid's resolution. The upper tail is the mass
         of the bins that start at or above ``surprisal``; the lower tail is
         the mass of the bins up to and including the one holding it.
+
+        ``bounds=True`` returns ``(low, high)`` instead: the true tail
+        probability is never below ``low`` or above ``high``, whatever the
+        grid. A sequence's mass lies within ``length + 1`` bins of its own
+        surprisal, so the grid's tail ``length + 1`` bins to either side of
+        ``surprisal`` brackets the true one; more ``bins`` close the bracket,
+        and on a coarse grid it is wide rather than wrong.
+
+        Which end to act on: to decide that a score is too GOOD to be a draw
+        from the null (``tail="lower"``) or too surprising to be one
+        (``tail="upper"``), the claim is that the probability is small, so
+        compare ``high`` with your threshold. ``high`` is the largest the
+        probability could be, and a decision made on it holds at any
+        resolution. An uncovered length returns ``(0.0, 1.0)``.
         """
         _check_tail(tail)
+        if bounds:
+            return self._bracket(int(length), surprisal, tail)
         sf = self.survival.get(int(length))
         u = np.atleast_1d(np.asarray(surprisal, dtype=np.float64))
         if sf is None:

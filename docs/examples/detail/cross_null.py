@@ -21,3 +21,11 @@ for s in (group[0], "CASSLGQGYEQFF", "CASSPGTGELFFF"):
     u = -model.log_pseq(s)
     p = null.pvalue(len(s), u, tail="lower")       # share of background sequences scoring this well
     print(f"{s:14} {p:9.2e}   {model.scale_score(s, null, tail='lower'):5.2f}")
+
+# The two ends of what the grid can say about that share, and how fine the grid is.
+fine = model.calibrate_against(background, bins=8192)
+u = -model.log_pseq(group[0])
+for name, cal in (("default", null), ("8192 bins", fine)):
+    low, high = cal.pvalue(len(group[0]), u, tail="lower", bounds=True)
+    print(f"{name:10} {cal.bins:5} bins of {cal.spacing:.3f} nats   "
+          f"fine: {cal.is_fine_grained}   between {low:.2e} and {high:.2e}")
