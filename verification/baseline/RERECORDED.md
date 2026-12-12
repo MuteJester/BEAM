@@ -6494,3 +6494,81 @@ and at eight.
 `make test`: 563 tests, 563 passed.
 
 Previous version kept as `c_cases.prepackscratch.txt`.
+
+# Why the C test inventory was re-recorded for the walk's rows
+
+Re-recorded 2026-12-12, for a cross-model walk that reads both models
+through their rows' homes and exponentiates the source's weights once per
+source state (`src/native/math/cross_spectrum.c`).
+
+### `c_cases.txt`: 563 -> 564
+
+One test added, replacing nothing:
+
+- `test_the_walk_reads_both_models_through_their_homes`
+
+`diff c_cases.prewalkhomes.txt c_cases.txt` shows that line and no other.
+
+**No recorded NUMBER changed**: `numeric`, `math values`, `saved-model
+bytes`, `thread independence` and `exact against enumeration` pass
+unre-recorded.
+
+### What changed, and why the bytes do not
+
+Two things, both about work the walk repeated.
+
+Every layer asks each model for the rows of the states it has reached. On a
+sparse model a row nothing was observed at is found by walking to its nearest
+observed ancestor, and the walk did that at every layer of every call, for
+the source as well. It now reads both through `beam_rows_view`, as the
+whole-model analytics do: the homes are resolved once and kept by each
+model's cache, so a background that thousands of families are tested against
+is resolved once. A home names the row the walk returns (`dp/row_home.c`,
+and `test_row_home.c` holds that), so the weights are the same doubles.
+
+An edge used to take `exp` of the source's weight for itself. Every state of
+the scored model that agrees in the residues the source keeps has the same
+source state and so the same number to exponentiate: 216 states over 36, or
+over one, where a family is tested against a background of lower order. The
+source's layer is now turned into factors once, in place. A dead cell is
+marked -1, which no exponential is, so an edge is skipped exactly where it
+was -- by its weight being -inf, not by a factor having underflowed to zero.
+Above 4,096 cells the pass is shared by the team, since on a source of the
+scored model's own order it is as many exponentials as before.
+
+### What the test holds
+
+The walk is run under a budget that leaves neither model's cache room for
+the homes, where it reads the models as it always did, and again with room:
+a capped tail split, a capped tail rounded down and a whole grid must be the
+same bytes, and each run must have taken the path it stands for -- no homes
+held after the first, both models' held after the second. Written first and
+watched to fail on the second of those.
+
+The factors have no test of their own: they are a rearrangement under tests
+that already pin them. Mutated to check that they do -- an exponent off by
+one part in ten million fails five tests of `test_cross_spectrum`.
+
+Beside the gate, 28 cases were recorded as hex floats before the change and
+compared after it, at one thread and at eight: families of 1 to 60 sequences
+against backgrounds of order 0, 2 and 3 at three grid sizes, capped and
+uncapped, the uncapped null in both tails, and amino-acid models sparse and
+dense against a same-order and a lower-order source. All identical.
+
+### What it bought
+
+One thread, the walk alone, both models already read once:
+
+| | before | after |
+|---|---|---|
+| a family of 15, nt order 3, against an order-2 background | 0.54 ms | 0.46 ms |
+| nt order 6, length 45 | 371 ms | 271 ms |
+| aa order 4 against order 2, length 15 | 2.50 s | 2.27 s |
+| aa order 4 against order 4, length 15 | 2.86 s | 2.78 s |
+
+A first call on models nothing has read is unchanged within the noise of the
+measurement: it is dominated by what it already did.
+
+`make test`: 564 tests, 564 passed.
+
+Previous version kept as `c_cases.prewalkhomes.txt`.

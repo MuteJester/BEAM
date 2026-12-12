@@ -121,6 +121,8 @@ typedef struct {
 /* The most edges one pass takes: every residue of the nucleotide radix.
  * A wider alphabet moves its edges one at a time. */
 #define CROSS_FUSE_MAX 6u
+/* Fewer of the source's cells than this are exponentiated without a team. */
+#define CROSS_TEAM_CELLS 4096u
 
 /* dst[d] = the sum of every edge's share, for d in [p0, p1) where ALL the
  * edges land: one pass that reads each source once and writes the target
@@ -246,6 +248,15 @@ static BeamError cross_run(const BeamModel *m, const BeamModel *source,
                            uint32_t length, double ds, uint32_t keep,
                            bool whole, bool one_way, double *weights,
                            double *out_unspellable) {
+    /* Both models as a reader sweeps them: every layer below asks each for
+     * the rows of the states it has reached, and through its view a row is
+     * one load where it was a walk to its nearest observed ancestor. The
+     * homes are the models' caches' to keep, so the source's are resolved
+     * once for every family it is the background of. The same rows either
+     * way (dp/row_home.c). */
+    BeamModel view_m, view_source;
+    m = beam_rows_view(m, &view_m);
+    source = beam_rows_view(source, &view_source);
     const uint32_t A = m->n_alphabet, R = m->n_residues, S = m->n_states;
     const uint32_t SK = m->state_shift;
     /* The source's states: the low digits of the scored model's. */
@@ -323,6 +334,43 @@ static BeamError cross_run(const BeamModel *m, const BeamModel *source,
         }
         beam_layer_weights_live(m, i, length, wa, NULL, av);
         beam_layer_weights_live(source, i, length, wb, NULL, avb);
+        /*
+         * The source's weights as the factors the walk multiplies by, once
+         * per source state. An edge used to exponentiate its own, and every
+         * state of the scored model that shares a source state -- all of them
+         * that agree in the residues the source keeps -- took the exponential
+         * of the same number: 216 states over 36, or over one, where a
+         * family is tested against a background of lower order. The same
+         * `exp` of the same double, so the same factor.
+         *
+         * In place, and a dead cell is marked -1, which no exponential is:
+         * the edge it belongs to is skipped exactly where it was, by the
+         * weight's being -inf and not by a factor's having underflowed.
+         */
+#ifdef _OPENMP
+        const bool wide = beam_threads() > 1
+                       && (uint64_t)SB * R >= CROSS_TEAM_CELLS;
+#else
+        const bool wide = false;
+#endif
+        if (wide) {
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(static) num_threads(beam_threads())
+#endif
+            for (int64_t sb = 0; sb < (int64_t)SB; ++sb) {
+                if (!avb[sb]) continue;
+                double *row = wb + (size_t)sb * R;
+                for (uint32_t x = 0; x < R; ++x)
+                    row[x] = row[x] == -INFINITY ? -1.0 : exp(row[x]);
+            }
+        } else {
+            for (uint32_t sb = 0; sb < SB; ++sb) {
+                if (!avb[sb]) continue;
+                double *row = wb + (size_t)sb * R;
+                for (uint32_t x = 0; x < R; ++x)
+                    row[x] = row[x] == -INFINITY ? -1.0 : exp(row[x]);
+            }
+        }
         /* By the residues a target shares with its sources: every target of
          * one `rest` reads the same A source rows, and each target's row is
          * written by one thread only. */
@@ -344,9 +392,8 @@ static BeamError cross_run(const BeamModel *m, const BeamModel *source,
                 for (uint32_t a = 0; a < A; ++a) {
                     const uint32_t s = a * SK + rest;
                     if (!av[s]) continue;
-                    const double vb = wb[(size_t)(s % SB) * R + x];
-                    if (vb == -INFINITY) continue;        /* no mass crosses */
-                    const double fac = exp(vb);
+                    const double fac = wb[(size_t)(s % SB) * R + x];
+                    if (fac < 0.0) continue;              /* no mass crosses */
                     lost += ic[s] * fac;
                     const CrossRange sr = rc[s];
                     if (sr.lo >= sr.hi) continue;
