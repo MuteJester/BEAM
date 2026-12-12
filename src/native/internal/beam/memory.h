@@ -179,6 +179,25 @@ bool beam_live_cache_least_cell(const BeamModel *m, double *least);
  * does nothing if the cache cannot be made. */
 void beam_live_cache_least_cell_publish(const BeamModel *m, double least);
 
+/**
+ * The extremes of the model's surprisal, if a call has swept for them since
+ * the cache was last dropped: `beam_model_accumulator_max`'s answer, and
+ * `beam_model_surprisal_range`'s. False until the matching `_publish`.
+ *
+ * Each is a function of the finalized tables and of nothing else -- a
+ * maximum does not depend on the order it is taken in, so not on the team --
+ * which is what lets the first answer stand for every later one. Only a
+ * sweep that succeeded publishes: a refusal's zero is not an answer. They go
+ * with the cache when the tables change, and `beam_live_cache_forget_sweeps`
+ * forgets them with the jets.
+ */
+bool beam_live_cache_accumulator_max(const BeamModel *m, double *hi);
+void beam_live_cache_accumulator_max_publish(const BeamModel *m, double hi);
+bool beam_live_cache_surprisal_range(const BeamModel *m, double *least,
+                                     double *greatest);
+void beam_live_cache_surprisal_range_publish(const BeamModel *m, double least,
+                                             double greatest);
+
 /** Whether the cache holds the rows' homes, for the tests that assert it. */
 bool beam_live_cache_holds_homes(const BeamModel *m);
 

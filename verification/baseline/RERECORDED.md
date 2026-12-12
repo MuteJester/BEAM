@@ -6572,3 +6572,85 @@ measurement: it is dominated by what it already did.
 `make test`: 564 tests, 564 passed.
 
 Previous version kept as `c_cases.prewalkhomes.txt`.
+
+# Why the C test inventory was re-recorded for the remembered extremes
+
+Re-recorded 2026-12-12, for a model that remembers `accumulator_max` and
+`surprisal_range` once it has swept for them (`src/native/math/extrema.c`,
+`src/native/memory/live_cache.c`).
+
+### `c_cases.txt`: 564 -> 569
+
+Five tests added, all in the new `tests/native/test_extrema_memo.c`, none
+replacing anything:
+
+- `test_an_extreme_does_not_depend_on_the_threads`
+- `test_a_remembered_extreme_is_answered_without_a_sweep`
+- `test_a_refused_call_remembers_nothing`
+- `test_a_changed_model_forgets_its_extremes`
+- `test_forgetting_the_sweeps_forgets_the_extremes`
+
+`diff c_cases.preextrema.txt c_cases.txt` shows those five lines and no
+others.
+
+**No recorded NUMBER changed**: `numeric`, `math values`, `saved-model
+bytes`, `thread independence` and `exact against enumeration` pass
+unre-recorded. A remembered extreme is the double the sweep returned.
+
+### What changed
+
+Two numbers size every grid laid over a model's surprisal, and each is a
+max-plus sweep of every length. Every spectrum, histogram, calibration and
+cross-model tail spaced automatically swept for them again, on the same
+model, for the same number. They are now kept in the model's cache beside
+the least cell, on the terms the jets are kept on: published only by a sweep
+that succeeded, gone with the cache when the tables change, and forgotten by
+`beam_live_cache_forget_sweeps`.
+
+One thread, a cross-model tail asked a second time of the same pair:
+
+| | before | after |
+|---|---|---|
+| aa order 4 against order 4, length 15 | 9.4 s | 2.8 s |
+| aa order 3 against order 3, length 15 | 546 ms | 147 ms |
+| nt order 6, length 45 | 2.74 s | 0.27 s |
+| a family of 15, nt order 3 | 0.86 ms | 0.46 ms |
+
+The first call is what it was.
+
+### One existing test this would have emptied
+
+`test_accumulator_max_ignores_an_earlier_threads_error` calls
+`accumulator_max` twice on one model, planting a stale error code on every
+worker in between, and requires the second call to succeed. Answered from
+memory, the second call reaches no worker and the test passes whatever the
+sweep does. It now forgets the sweeps before the second call.
+
+Checked both ways against the defect it was written for, the per-sweep
+`beam_clear_error()` in `accumulator_max_at` removed: with the forget it
+fails ("a stale error on a worker was reported as this call's failure");
+without it, it passes on the defect. This is the same hazard the jets
+brought, and the reason every test here that means to compare two
+computations of one model has to make the second one a computation.
+
+The others were read and stand: the out-of-memory sweep test and
+`test_rows_view.c` drop the cache before each call; `test_rescale.c`,
+`test_check.c` and `test_mellin_many.c` ask each model once; the Python
+budget tests drop the caches in a fixture before every test. Every way a
+model's tables can change -- observing more, new strengths, add, subtract,
+posterior, tempering -- was checked from Python to give the extremes of the
+same model built without having been asked first.
+
+### Mutated
+
+A refusal's zero published: `test_a_refused_call_remembers_nothing` fails.
+The forget leaving the extremes: `test_forgetting_the_sweeps_forgets_the_
+extremes` fails. The range published with its ends swapped:
+`test_a_remembered_extreme_is_answered_without_a_sweep` fails. Restored, all
+five pass.
+
+`make test`: 569 tests, 569 passed. The Python suite: 1532 passed, 2
+skipped. The 46 models and 28 cross-model cases recorded as hex floats are
+identical, at one thread and at eight.
+
+Previous version kept as `c_cases.preextrema.txt`.

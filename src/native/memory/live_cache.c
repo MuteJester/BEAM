@@ -106,6 +106,15 @@ struct BeamLiveCache {
      * what else is here; one double, so there are no bytes to count. */
     double     least_cell;
     bool       least_known;
+    /* The extremes of the model's surprisal (math/extrema.c), once a call has
+     * swept for them: the largest value the spectrum's accumulator reaches,
+     * and the least and greatest surprisal. Functions of the same tables and
+     * of nothing else, so they live and die with what else is here; three
+     * doubles, so there are no bytes to count. */
+    double     accumulator_max;
+    bool       accumulator_known;
+    double     surprisal_least, surprisal_greatest;
+    bool       range_known;
     /* The jets of the tilts asked about most recently. See below. */
     JetMemo    jet[BEAM_JET_MEMO_ENTRIES];
     /* And their length weights: `lz` alone, every length at once. */
@@ -349,6 +358,67 @@ void beam_live_cache_least_cell_publish(const BeamModel *m, double least) {
     }
 }
 
+bool beam_live_cache_accumulator_max(const BeamModel *m, double *hi) {
+    bool known = false;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        const BeamLiveCache *c = m->live_cache;
+        if (c && c->accumulator_known) { *hi = c->accumulator_max; known = true; }
+    }
+    return known;
+}
+
+void beam_live_cache_accumulator_max_publish(const BeamModel *m, double hi) {
+    BeamModel *mm = (BeamModel *)m;      /* the cache is state a const model keeps */
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        BeamLiveCache *c = live_cache_ensure(mm);
+        /* Two callers that both swept read the same tables and bring the
+         * same number, so whichever arrives second changes nothing. */
+        if (c && !c->accumulator_known) {
+            c->accumulator_max = hi;
+            c->accumulator_known = true;
+        }
+    }
+}
+
+bool beam_live_cache_surprisal_range(const BeamModel *m, double *least,
+                                     double *greatest) {
+    bool known = false;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        const BeamLiveCache *c = m->live_cache;
+        if (c && c->range_known) {
+            *least = c->surprisal_least;
+            *greatest = c->surprisal_greatest;
+            known = true;
+        }
+    }
+    return known;
+}
+
+void beam_live_cache_surprisal_range_publish(const BeamModel *m, double least,
+                                             double greatest) {
+    BeamModel *mm = (BeamModel *)m;
+#ifdef _OPENMP
+    #pragma omp critical(beam_live_cache)
+#endif
+    {
+        BeamLiveCache *c = live_cache_ensure(mm);
+        if (c && !c->range_known) {
+            c->surprisal_least = least;
+            c->surprisal_greatest = greatest;
+            c->range_known = true;
+        }
+    }
+}
+
 bool beam_live_cache_holds_homes(const BeamModel *m) {
     return m && m->live_cache && m->live_cache->home[BEAM_FWD] != NULL;
 }
@@ -556,5 +626,7 @@ void beam_live_cache_forget_sweeps(BeamModel *m) {
             jet_memo_clear(c, &c->jet[k]);
             jet_memo_clear(c, &c->mellin[k]);
         }
+        /* The extremes are sweeps' answers too. */
+        if (c) { c->accumulator_known = false; c->range_known = false; }
     }
 }

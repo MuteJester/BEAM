@@ -3348,6 +3348,10 @@ static void test_accumulator_max_ignores_an_earlier_threads_error(void) {
     { beam_set_error(BEAM_ERR_INVALID_SEQUENCE, "stale, from an earlier call"); }
 #endif
 
+    /* The model remembers the first answer now, and a remembered answer
+     * sweeps nothing: without this the second call would never reach a
+     * worker, stale code or not, and the test would pass on the defect. */
+    beam_live_cache_forget_sweeps(m);
     const double after = beam_model_accumulator_max(m);
     beam_model_destroy(m);
     ASSERT_MSG(beam_last_error() == BEAM_OK,
