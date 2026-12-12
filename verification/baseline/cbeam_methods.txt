@@ -9,6 +9,7 @@ available_cores
 beta_contour_sums
 beta_contour_tail
 build
+build_fit
 coarsen
 cohort_private_sums
 compact
@@ -25,6 +26,7 @@ explain_batch
 file_provenance_span
 finalize
 fingerprint_search
+fit
 hill_number
 insights_logo_cost
 insights_logos
@@ -88,6 +90,7 @@ query_position_entropy
 query_probability
 sample
 save
+set_fit
 set_memory_budget
 set_prior
 set_threads

@@ -5,9 +5,11 @@ sidebar:
   order: 24
 ---
 
-`BEAM.advanced` is for pipelines that build very many models and already know a model's
-value, because they built the same model before. Most code never needs it, and none of it is on
-`BeamModel`.
+`BEAM.advanced` is for pipelines that build very many models. It offers two things: handing a
+model a value it would otherwise compute, and choosing a faster search for a model's prior
+strengths. Most code never needs either, and none of it is on `BeamModel`.
+
+## Supplying a value
 
 ```python
 from BEAM import advanced
@@ -57,3 +59,39 @@ pipeline rather than in the pipeline.
 Exactly as long as what BEAM remembers for itself. It is dropped when the model changes
 (`add_sequences`, `remove_sequences`, `add`, `subtract`, `posterior`, `set_alpha`) and by
 `drop_caches()`, and a `copy()` of a model starts with nothing.
+
+## A faster search for the strengths
+
+When you do not pass `alpha`, BEAM finds each level's strength by maximising the evidence,
+with about ninety evaluations per level. A model built with `fit="fast"` maximises the same
+quantity with about a third of them.
+
+```python
+m = advanced.build(sequences, abundances=counts, fit="fast", alphabet="nt", order=3)
+advanced.fit(m)                  # 'fast'
+advanced.set_fit(other, "fast")  # for a model that exists: from its next fit on
+```
+
+`advanced.build` takes everything `BeamModel` takes, plus `fit`, which is `"fast"` or
+`"standard"` and has no default. With `"standard"` it returns exactly the model `BeamModel`
+returns.
+
+| | Standard | Fast |
+|---|---|---|
+| Evaluations of the evidence per level | about 90 | about 30 |
+| Strength, against the standard fit | the reference | within about 1e-4 in the log |
+| Score, against the standard fit | the reference | within 1e-4 nats |
+| Same counts give the same model | yes | yes |
+
+The fast search looks on a grid one decade apart, then refines inside the best cell to the
+standard search's tolerance. If that grid shows more than one peak, the level is given to the
+standard search, so its strength is then the standard one exactly.
+
+The choice belongs to the model:
+
+- Every later fit of it (after `add_sequences`, `add`, `subtract`, `posterior`, `set_alpha()`)
+  is searched the same way.
+- A `copy()` is fitted the way its original is.
+- It is not written to a file. A saved model loads with the strengths it was saved with, and
+  as a standard model.
+- A model made any other way than through `BEAM.advanced` uses the standard search.

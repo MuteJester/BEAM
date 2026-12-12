@@ -46,6 +46,7 @@ beam_model_explain
 beam_model_explain_batch
 beam_model_file_provenance_span
 beam_model_finalize
+beam_model_fit
 beam_model_forget_accumulator_max
 beam_model_held_accumulator_max
 beam_model_hill_number
@@ -87,6 +88,7 @@ beam_model_provenance
 beam_model_radix
 beam_model_sample
 beam_model_save
+beam_model_set_fit
 beam_model_set_lengths
 beam_model_set_memory_budget
 beam_model_set_prior

@@ -509,6 +509,45 @@ BeamError beam_model_set_prior(BeamModel *m, const double *alpha,
                                uint32_t n_alpha, double alpha_length);
 
 /**
+ * How a model searches for the strengths it estimates.
+ *
+ * `BEAM_FIT_STANDARD` is the search every model uses unless told otherwise:
+ * a grid a quarter of a decade apart over [1e-3, 1e12] and a golden-section
+ * refinement inside the best cell, about ninety evaluations of the evidence
+ * per level.
+ *
+ * `BEAM_FIT_FAST` maximises the SAME quantity with about a third of the
+ * evaluations: a grid a decade apart, then Brent's method inside the best
+ * cell to the standard search's tolerance. It reaches the same optimum, not
+ * the same double: on clonal families the strengths agree to about 1e-4 in
+ * the log -- as closely as the evidence, nearly flat at its maximum, defines
+ * them -- and the scores to within 1e-4 nats. A level whose coarse grid
+ * shows more than one peak is handed to the standard search, whose answer it
+ * then is to the bit. For a caller that fits thousands of small models and
+ * chooses this model by model.
+ *
+ * Zero is the standard search deliberately: a model made any other way than
+ * by `beam_model_set_fit` uses it.
+ */
+typedef enum {
+    BEAM_FIT_STANDARD = 0,
+    BEAM_FIT_FAST     = 1
+} BeamFit;
+
+/**
+ * Choose how `m` searches for its strengths, from its next fit on. Changes
+ * nothing by itself: the tables stand until something re-finalizes the model.
+ *
+ * The choice is the model's and stays with it through every later change to
+ * its counts. It is NOT part of the configuration and is not saved: a loaded
+ * model uses the standard search, under the strengths its file carries.
+ */
+BeamError beam_model_set_fit(BeamModel *m, BeamFit fit);
+
+/** The search `m` uses. `BEAM_FIT_STANDARD` for a NULL model. */
+BeamFit beam_model_fit(const BeamModel *m);
+
+/**
  * Turn accumulated counts into log-probability tables and compute the
  * per-length partition functions. Must be called before any scoring or
  * analytics entry point. Calling it again after more `observe` calls is

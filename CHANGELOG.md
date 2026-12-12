@@ -68,6 +68,15 @@ exceptions are listed under Changed.
   BEAM computed it or it was supplied, and `verify(model)` recomputes what
   was supplied. A supplied value is used as given and lasts as long as what
   the model remembers for itself. Nothing is added to `BeamModel`.
+- `BEAM.advanced.build(..., fit="fast")`: a model whose prior strengths are
+  found with about a third of the evaluations of the evidence. It maximises
+  the same quantity to the same tolerance, and agrees with the standard fit
+  to about 1e-4 in the log of a strength and within 1e-4 nats in a score; a
+  level whose coarse grid shows more than one peak is fitted by the standard
+  search. The choice stays with the model through later changes and
+  `copy()`, is reported by `advanced.fit` and changed by `advanced.set_fit`,
+  and is not saved. Every model made any other way is fitted as before, to
+  the bit.
 
 ### Changed
 - **Numbers move in the last digits.** The partition functions are now summed

@@ -22,8 +22,20 @@ goes when the model changes (more sequences, new strengths, `add`,
 `subtract`, `posterior`) and when `drop_caches()` is called, and a copy of a
 model is handed nothing.
 
+The module's other half is **how a model searches for its prior strengths**.
+A model built with ``fit="fast"`` finds them with about a third of the
+evaluations the standard search makes::
+
+    m = advanced.build(sequences, abundances=counts, fit="fast", order=3)
+    advanced.fit(m)                  # 'fast'
+
+It reaches the same optimum, not the same double: a strength agrees with the
+standard fit's to about 1e-4 in the log and a score to within 1e-4 nats. The
+choice is made model by model and stays with the model; a model made any
+other way is fitted by the standard search, as always.
+
 None of this is on :class:`~BEAM.BeamModel`, deliberately: the ordinary
-interface has no value in it that BEAM did not compute.
+interface has no value in it that BEAM did not compute, and one search.
 """
 from __future__ import annotations
 
@@ -33,14 +45,20 @@ from typing import NamedTuple
 import numpy as np
 
 from . import _cbeam as _c
-from .model.facade import BeamModel
+from .model.facade import BeamModel, _cost_warning, _new_fit
 
-__all__ = ["provide", "known", "verify", "Known", "Mismatch", "QUANTITIES"]
+__all__ = ["provide", "known", "verify", "Known", "Mismatch", "QUANTITIES",
+           "build", "set_fit", "fit", "FITS"]
 
 #: The values a model can be handed, by the name of the method that computes
 #: them. `accumulator_max` is what sizes every automatically spaced grid: a
 #: spectrum, a histogram, a calibration, a cross-model tail.
 QUANTITIES = ("accumulator_max",)
+
+
+#: The ways a model can search for its strengths. ``"standard"`` is the one
+#: every model uses unless told otherwise.
+FITS = ("standard", "fast")
 
 
 class Known(NamedTuple):
@@ -167,3 +185,78 @@ def verify(model: BeamModel) -> dict[str, Mismatch]:
     if computed == held.value:
         return {}
     return {"accumulator_max": Mismatch(held.value, computed)}
+
+
+# ── How a model searches for its strengths ──────────────────────────────────
+
+def _fit_code(fit) -> int:
+    if not isinstance(fit, str):
+        raise TypeError(f"fit must be one of {', '.join(map(repr, FITS))}, "
+                        f"got {type(fit).__name__}")
+    if fit not in FITS:
+        raise ValueError(f"fit must be one of {', '.join(map(repr, FITS))}, "
+                         f"got {fit!r}")
+    return FITS.index(fit)
+
+
+def build(sequences, *, fit: str, abundances=None, **config) -> BeamModel:
+    """A model whose strengths are searched for the way ``fit`` says.
+
+    ``BeamModel(sequences, abundances=..., **config)`` with one more choice,
+    which has no default here because making it is the reason to call this.
+
+    Args:
+        sequences: As for :class:`~BEAM.BeamModel`.
+        fit: ``"fast"`` or ``"standard"``. ``"standard"`` gives the model
+            ``BeamModel`` gives, to the bit.
+        abundances: As for ``BeamModel``.
+        **config: ``BeamModel``'s other keyword arguments (``alphabet``,
+            ``order``, ``max_length``, ``lengths``, ``alpha``, ...).
+
+    **The fast search** maximises the same evidence as the standard one, with
+    about a third of the evaluations: a grid a decade apart instead of a
+    quarter of a decade, then Brent's method in the best cell, to the same
+    tolerance. Where that coarse grid shows more than one peak the level is
+    given to the standard search, whose answer it then is. On clonal families
+    the two agree to about 1e-4 in the log of a strength -- as closely as the
+    evidence, nearly flat at its maximum, defines one -- and to within 1e-4
+    nats in a score.
+
+    The choice stays with the model: every later fit of it (after
+    ``add_sequences``, ``add``, ``subtract``, ``posterior``, ``set_alpha()``)
+    is searched the same way, and a ``copy()`` is fitted the way its original
+    is. A fast-fitted model is a function of its counts, like any other: the
+    same counts give the same model however it was grown. The choice is not
+    written to a file; a saved model loads with the strengths it was saved
+    with, as a standard model.
+    """
+    code = _fit_code(fit)
+    # The constructor itself, told for this one construction how its model
+    # searches: the search has to be chosen before the first fit, and the
+    # constructor fits. One library frame more than a direct call, which the
+    # cost warning is told so that it still points at the caller's line.
+    token = _new_fit.set(code)
+    try:
+        with _cost_warning(frames=1):
+            return BeamModel(sequences, abundances=abundances, **config)
+    finally:
+        _new_fit.reset(token)
+
+
+def set_fit(model: BeamModel, fit: str) -> None:
+    """Choose how ``model`` searches for its strengths from its next fit on.
+
+    Changes nothing by itself: the model keeps its tables until something
+    re-fits it. See :func:`build` for what ``"fast"`` is.
+    """
+    if not isinstance(model, BeamModel):
+        raise TypeError(f"model must be a BeamModel, got {type(model).__name__}")
+    _c.set_fit(model._handle(), _fit_code(fit))
+
+
+def fit(model: BeamModel) -> str:
+    """The way ``model`` searches for its strengths: ``"standard"`` or
+    ``"fast"``."""
+    if not isinstance(model, BeamModel):
+        raise TypeError(f"model must be a BeamModel, got {type(model).__name__}")
+    return FITS[int(_c.fit(model._handle()))]

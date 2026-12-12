@@ -91,6 +91,11 @@ def _longest_usable(seqs: list, alphabet: str) -> int:
 
 _warn_frames = contextvars.ContextVar("_beam_warn_frames", default=0)
 _warn_off = contextvars.ContextVar("_beam_warn_off", default=False)
+# How the model being constructed searches for its strengths: 0, the standard
+# search, unless `BEAM.advanced.build` says otherwise for one construction.
+# A fact about a call, like the two above, so it travels the same way and is
+# not an argument of the constructor.
+_new_fit = contextvars.ContextVar("_beam_new_fit", default=0)
 
 
 @contextlib.contextmanager
@@ -304,8 +309,10 @@ class BeamModel:
         if lengths is None or n_over:
             _warn_if_expensive(max_length, alphabet, cap, n_over)
 
+        fit = _new_fit.get()
         try:
-            self._g = _c.build(seqs, abund, *cargs)
+            self._g = (_c.build(seqs, abund, *cargs) if not fit
+                       else _c.build_fit(fit, seqs, abund, *cargs))
         except ValueError as exc:
             if "configuration" in str(exc) or "lists" in str(exc):
                 raise                       # already says what is wrong
@@ -3385,6 +3392,10 @@ class BeamModel:
                 "copy() is unavailable after compact(): the raw counts it "
                 "duplicates have been released")
         dst = _c.new(*_config_args_from_dict(self.config))
+        # A copy is re-fitted from the counts, so it searches for its
+        # strengths the way its original does (`BEAM.advanced`): the standard
+        # search unless the original was asked otherwise.
+        _c.set_fit(dst, _c.fit(self._g))
         _c.add(dst, self._g)
         return BeamModel._from_capsule(dst)
 

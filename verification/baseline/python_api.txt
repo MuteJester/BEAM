@@ -381,11 +381,15 @@ class UnsupportedOrder:
 class UnsupportedQuery:
 def abundance_spectrum(model, sequences: 'Sequence[str]', counts: 'Iterable', *, counts_wanted=None, max_count: 'int | None' = None) -> 'AbundanceSpectrum'
 module advanced:
+  FITS = ('standard', 'fast')
   class Known(value, source)
   class Mismatch(supplied, computed)
   QUANTITIES = ('accumulator_max',)
+  def build(sequences, *, fit: 'str', abundances=None, **config) -> 'BeamModel'
+  def fit(model: 'BeamModel') -> 'str'
   def known(model: 'BeamModel') -> 'dict[str, Known]'
   def provide(model: 'BeamModel', **values: 'float') -> 'None'
+  def set_fit(model: 'BeamModel', fit: 'str') -> 'None'
   def verify(model: 'BeamModel') -> 'dict[str, Mismatch]'
 def attribute(model, sequence) -> 'Attribution'
 def auto_profile_edges(lam, max_count: 'int', min_expected: 'float' = 5.0) -> 'tuple'

@@ -543,12 +543,31 @@ void beam_finalize_share_row_terms(bool share) { g_share_row_terms = share; }
  * each. Added to once per evaluation, so the count costs the fit nothing. */
 static unsigned long long g_fit_terms = 0;
 unsigned long long beam_finalize_fit_terms(void) { return g_fit_terms; }
-void beam_finalize_fit_terms_reset(void) { g_fit_terms = 0; }
+static unsigned long long g_fit_evaluations, g_fast_searches, g_fast_fallbacks;
+void beam_finalize_fit_terms_reset(void) {
+    g_fit_terms = 0;
+    g_fit_evaluations = 0;
+    g_fast_searches = 0;
+    g_fast_fallbacks = 0;
+}
 static void fit_terms_note(uint64_t n) {
 #ifdef _OPENMP
     #pragma omp atomic
 #endif
     g_fit_terms += n;
+}
+
+/* And how often it has evaluated the evidence, how many levels the fast
+ * search has fitted, and how many of those it handed back to the standard
+ * one. For the tests that hold the fast search to what it promises. */
+unsigned long long beam_finalize_fit_evaluations(void) { return g_fit_evaluations; }
+unsigned long long beam_finalize_fast_searches(void) { return g_fast_searches; }
+unsigned long long beam_finalize_fast_fallbacks(void) { return g_fast_fallbacks; }
+static void fit_count(unsigned long long *counter) {
+#ifdef _OPENMP
+    #pragma omp atomic
+#endif
+    *counter += 1ull;
 }
 
 static void evidence_index_totals(Evidence *e) {
@@ -883,6 +902,7 @@ static double evidence_at(const Evidence *e, double a) {
 #define ALPHA_HYPER_SD   4.605170185988092   /* ln 100   */
 
 static double evidence_posterior(const Evidence *e, double log_a) {
+    fit_count(&g_fit_evaluations);
     const double z = (log_a - ALPHA_HYPER_MU) / ALPHA_HYPER_SD;
     return evidence_at(e, exp(log_a)) - 0.5 * z * z;
 }
@@ -905,6 +925,142 @@ static double evidence_argmax(const Evidence *e) {
         else         { lo = c; c = d; fc = fd; d = lo + g * (hi - lo); fd = evidence_posterior(e, d); }
     }
     return exp(0.5 * (lo + hi));
+}
+
+/* ── The fast search ─────────────────────────────────────────── */
+
+/*
+ * The same quantity, maximised with about a third of the evaluations, for a
+ * model that was asked to (`BEAM_FIT_FAST`; see beam/model.h for what it is
+ * for and what it gives up). `evidence_argmax` above is the standard search
+ * and is not a party to this: nothing here is read by it, and a level this
+ * search does not trust is simply handed to it.
+ *
+ * Three steps.
+ *
+ * A grid a decade apart: every fourth point of the standard grid, so its
+ * sixteen points are sixteen of the standard search's own.
+ *
+ * One peak, or the standard search. The best cell of a grid this coarse is
+ * the place to look only if the values rise once and fall once. They did on
+ * every level of every clonal family measured (240 of 240); the standard grid
+ * is as fine as it is for the top level of a donor-scale model, where the
+ * evidence has two. So the peaks are counted, and anything but exactly one --
+ * two, or none because the top is flat or a value is not a number -- goes to
+ * `evidence_argmax`, whose answer the level's strength then is, to the bit.
+ *
+ * Brent's method inside the two cells around the best point, to the standard
+ * search's own tolerance. Golden section shrinks its bracket by a fixed
+ * ratio and takes about thirty steps to get there; Brent fits a parabola
+ * through its last three points and takes about ten on a function this
+ * smooth, falling back to a golden step whenever the parabola would leave
+ * the bracket or fail to shrink it. Written out below as in Brent's
+ * `localmin` (1973), on the negated function.
+ *
+ * It keeps nothing between calls: the same evidence gives the same strength,
+ * whatever was fitted before and however the model came to hold its counts.
+ */
+#define ALPHA_FAST_STRIDE 4          /* points of the standard grid per step */
+#define ALPHA_FAST_MOST   32         /* more than the coarse grid can hold   */
+#define ALPHA_FAST_STEPS  200        /* far beyond what Brent takes          */
+
+uint32_t beam_fit_peaks(const double *values, uint32_t n) {
+    uint32_t peaks = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const bool above_left  = i == 0u      || values[i] > values[i - 1u];
+        const bool above_right = i + 1u == n  || values[i] > values[i + 1u];
+        if (above_left && above_right) ++peaks;
+    }
+    return peaks;
+}
+
+static bool g_fast_always_falls_back = false;
+void beam_finalize_fast_always_falls_back(bool always) {
+    g_fast_always_falls_back = always;
+}
+
+static double evidence_argmax_fast(const Evidence *e) {
+    fit_count(&g_fast_searches);
+    const int n_grid = (int)((ALPHA_FIT_HI - ALPHA_FIT_LO) / ALPHA_FIT_STEP + 0.5) + 1;
+    double f[ALPHA_FAST_MOST];
+    int n = 0, best = 0;
+    for (int i = 0; i < n_grid && n < ALPHA_FAST_MOST; i += ALPHA_FAST_STRIDE) {
+        f[n] = evidence_posterior(e, ALPHA_FIT_LO + i * ALPHA_FIT_STEP);
+        if (f[n] > f[best]) best = n;
+        ++n;
+    }
+    if (g_fast_always_falls_back || beam_fit_peaks(f, (uint32_t)n) != 1u) {
+        fit_count(&g_fast_fallbacks);
+        return evidence_argmax(e);
+    }
+    const double cell = ALPHA_FAST_STRIDE * ALPHA_FIT_STEP;
+    double a = ALPHA_FIT_LO + (best > 0 ? best - 1 : 0) * cell;
+    double b = ALPHA_FIT_LO + (best < n - 1 ? best + 1 : n - 1) * cell;
+
+    /* Brent's bounded minimisation of -f on [a, b]. `xf` is the best point
+     * so far, `nfc` the next best and `fulc` the one before; `rat` is the
+     * step being taken and `step` the one before the last. */
+    const double sqrt_eps = 1.4901161193847656e-08;     /* sqrt(2^-52) */
+    const double golden = 0.3819660112501051;           /* (3 - sqrt 5) / 2 */
+    double xf = a + golden * (b - a), nfc = xf, fulc = xf;
+    double rat = 0.0, step = 0.0;
+    double fx = -evidence_posterior(e, xf), fnfc = fx, ffulc = fx;
+    double xm = 0.5 * (a + b);
+    double tol1 = sqrt_eps * fabs(xf) + ALPHA_FIT_TOL / 3.0, tol2 = 2.0 * tol1;
+    for (int it = 0; it < ALPHA_FAST_STEPS
+                     && fabs(xf - xm) > tol2 - 0.5 * (b - a); ++it) {
+        bool take_golden = true;
+        if (fabs(step) > tol1) {
+            /* The parabola through the three points, if it is to be trusted. */
+            double r = (xf - nfc) * (fx - ffulc);
+            double q = (xf - fulc) * (fx - fnfc);
+            double p = (xf - fulc) * q - (xf - nfc) * r;
+            q = 2.0 * (q - r);
+            if (q > 0.0) p = -p;
+            q = fabs(q);
+            r = step;
+            step = rat;
+            if (fabs(p) < fabs(0.5 * q * r) && p > q * (a - xf)
+                && p < q * (b - xf)) {
+                rat = p / q;
+                const double x = xf + rat;
+                if (x - a < tol2 || b - x < tol2)
+                    rat = xm >= xf ? tol1 : -tol1;
+                take_golden = false;
+            }
+        }
+        if (take_golden) {
+            step = xf >= xm ? a - xf : b - xf;
+            rat = golden * step;
+        }
+        const double move = fabs(rat) >= tol1 ? rat : (rat >= 0.0 ? tol1 : -tol1);
+        const double x = xf + move;
+        const double fu = -evidence_posterior(e, x);
+        if (fu <= fx) {
+            if (x >= xf) a = xf; else b = xf;
+            fulc = nfc; ffulc = fnfc;
+            nfc = xf;   fnfc = fx;
+            xf = x;     fx = fu;
+        } else {
+            if (x < xf) a = x; else b = x;
+            if (fu <= fnfc || nfc == xf) {
+                fulc = nfc; ffulc = fnfc;
+                nfc = x;    fnfc = fu;
+            } else if (fu <= ffulc || fulc == xf || fulc == nfc) {
+                fulc = x;   ffulc = fu;
+            }
+        }
+        xm = 0.5 * (a + b);
+        tol1 = sqrt_eps * fabs(xf) + ALPHA_FIT_TOL / 3.0;
+        tol2 = 2.0 * tol1;
+    }
+    return exp(xf);
+}
+
+/* The strength the evidence prefers, by the search this model uses. */
+static double fit_argmax(const BeamModel *st, const Evidence *e) {
+    return st->fit_mode == BEAM_FIT_FAST ? evidence_argmax_fast(e)
+                                         : evidence_argmax(e);
 }
 
 /* Level k's observed rows of one direction, against parents built with the
@@ -991,7 +1147,7 @@ static BeamError estimate_prior(BeamModel *st) {
                                 "to", (unsigned)k);
             if (err == BEAM_OK) {
                 evidence_prepare(&e, true);
-                st->cfg.alpha[k] = evidence_argmax(&e);
+                st->cfg.alpha[k] = fit_argmax(st, &e);
             }
             evidence_free(&e);
             if (err != BEAM_OK) return err;
@@ -1021,7 +1177,7 @@ static BeamError estimate_prior(BeamModel *st) {
         free(lm); free(cn);
         if (!ok) { evidence_free(&e); return BEAM_EALLOC("the length prior's evidence"); }
         evidence_prepare(&e, true);
-        st->cfg.alpha_length = evidence_argmax(&e);
+        st->cfg.alpha_length = fit_argmax(st, &e);
         evidence_free(&e);
     } else if (st->cfg.alpha_length_auto) {
         /* One row: the length histogram against the even distribution. */
@@ -1036,7 +1192,7 @@ static BeamError estimate_prior(BeamModel *st) {
         free(lm);
         if (!ok) { evidence_free(&e); return BEAM_EALLOC("the length prior's evidence"); }
         evidence_prepare(&e, true);
-        st->cfg.alpha_length = evidence_argmax(&e);
+        st->cfg.alpha_length = fit_argmax(st, &e);
         evidence_free(&e);
     }
     return BEAM_OK;

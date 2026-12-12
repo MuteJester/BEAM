@@ -41,9 +41,9 @@ mixture_bindings.c::py_mixture_power_pairs planned
 mixture_bindings.c::py_mixture_power_position planned
 mixture_bindings.c::py_mixture_power_product planned
 mixture_bindings.c::py_mixture_support_union planned
+model_bindings.c::build_fitted planned
 model_bindings.c::py_accumulator_max planned
 model_bindings.c::py_add planned
-model_bindings.c::py_build planned
 model_bindings.c::py_coarsen planned
 model_bindings.c::py_depth_occupancy planned
 model_bindings.c::py_finalize planned
