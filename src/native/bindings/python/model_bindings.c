@@ -606,6 +606,38 @@ PyObject *py_accumulator_max(PyObject *self, PyObject *arg) {
     return PyFloat_FromDouble(v);
 }
 /*
+ * The three calls `BEAM.advanced` is made of. None of them sweeps, so none
+ * releases the GIL: each is a few loads under the cache's lock.
+ */
+PyObject *py_accumulator_max_held(PyObject *self, PyObject *arg) {
+    (void)self;
+    BeamModel *m = edge_from_capsule(arg);
+    if (!m) return NULL;
+    double hi = 0.0;
+    const BeamHeld held = beam_model_held_accumulator_max(m, &hi);
+    if (held == BEAM_HELD_NOTHING) Py_RETURN_NONE;
+    return Py_BuildValue("(dO)", hi,
+                         held == BEAM_HELD_SUPPLIED ? Py_True : Py_False);
+}
+PyObject *py_accumulator_max_supply(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule;
+    double hi;
+    if (!PyArg_ParseTuple(args, "Od", &capsule, &hi)) return NULL;
+    BeamModel *m = edge_from_capsule(capsule);
+    if (!m) return NULL;
+    const BeamError err = beam_model_supply_accumulator_max(m, hi);
+    if (err != BEAM_OK) return set_beam_error(err);
+    Py_RETURN_NONE;
+}
+PyObject *py_accumulator_max_forget(PyObject *self, PyObject *arg) {
+    (void)self;
+    BeamModel *m = edge_from_capsule(arg);
+    if (!m) return NULL;
+    beam_model_forget_accumulator_max(m);
+    Py_RETURN_NONE;
+}
+/*
  * Checks the error, which the plain PyFloat_FromDouble form did not. Both
  * wrapped functions return -INFINITY for a real answer -- the worth of a
  * length the model does not generate -- AND for three error conditions, so

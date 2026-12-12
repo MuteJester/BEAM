@@ -57,6 +57,8 @@ from .pretrained import (PretrainedModel, load_pretrained, pretrained_models,
                          pretrained_path)
 from .query.errors import (ImpossibleCondition, QueryError, QueryTooLarge,
                            UnsupportedQuery)
+# A module, not names: what it offers is kept off the model on purpose.
+from . import advanced
 
 __all__ = [
     # Exceptions. Exported here because a caller cannot catch what it cannot
@@ -88,5 +90,6 @@ __all__ = [
     "fit_alpha", "AlphaFit",
     "load_pretrained", "pretrained_models", "pretrained_path",
     "PretrainedModel",
+    "advanced",
 ]
 __version__ = "1.0.0.dev0"

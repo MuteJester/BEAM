@@ -46,6 +46,9 @@ int get_f64_buffer(PyObject *obj, Py_buffer *view, int writable, const char *wha
 int get_f64_buffers(PyObject **objs, Py_buffer *views, const int *writable, const char **names, int n);
 int get_u32_buffer(PyObject *obj, Py_buffer *view, const char *what);
 PyObject *py_accumulator_max(PyObject *self, PyObject *arg);
+PyObject *py_accumulator_max_held(PyObject *self, PyObject *arg);
+PyObject *py_accumulator_max_supply(PyObject *self, PyObject *args);
+PyObject *py_accumulator_max_forget(PyObject *self, PyObject *arg);
 PyObject *py_add(PyObject *self, PyObject *args);
 PyObject *py_build(PyObject *self, PyObject *args);
 PyObject *py_compact(PyObject *self, PyObject *arg);

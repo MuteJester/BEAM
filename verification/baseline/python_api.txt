@@ -1,4 +1,4 @@
-__all__: ['AbundanceSpectrum', 'AlphaFit', 'Atoms', 'Attribution', 'BeamError', 'BeamModel', 'BeamPerformanceWarning', 'BeamQuery', 'BeamTypeError', 'BeamValueError', 'BetaDiversity', 'BudgetExceeded', 'Builder', 'Calibration', 'Condition', 'DepthMatchedProfiles', 'EntropyBounds', 'EntropyEstimate', 'Histogram', 'ImpossibleCondition', 'IncompatibleMembers', 'InternalError', 'InvalidSequence', 'LikelihoodPieceError', 'Mixture', 'MixtureError', 'MixtureTooLarge', 'ModelFileError', 'ModelMismatch', 'NoLivePaths', 'NotFinalized', 'OutOfMemory', 'PairLikelihood', 'Piece', 'PretrainedModel', 'PseqAnalysis', 'PublicnessModel', 'QueryError', 'QueryTooLarge', 'RepertoireLikelihood', 'ResamplingBand', 'SaddlepointDidNotConverge', 'ScaleIndex', 'SupportSize', 'UnsupportedOrder', 'UnsupportedQuery', 'abundance_spectrum', 'attribute', 'auto_profile_edges', 'available_cores', 'depth_matched_hill_profiles', 'effective_threads', 'file_provenance_span', 'fit_alpha', 'load_pretrained', 'log_pseq_by_position_matrix', 'log_pseq_matrix', 'memory_budget', 'pair_likelihood', 'parallel_plan', 'pretrained_models', 'pretrained_path', 'repertoire_likelihood', 'set_memory_budget', 'set_threads', 'threads']
+__all__: ['AbundanceSpectrum', 'AlphaFit', 'Atoms', 'Attribution', 'BeamError', 'BeamModel', 'BeamPerformanceWarning', 'BeamQuery', 'BeamTypeError', 'BeamValueError', 'BetaDiversity', 'BudgetExceeded', 'Builder', 'Calibration', 'Condition', 'DepthMatchedProfiles', 'EntropyBounds', 'EntropyEstimate', 'Histogram', 'ImpossibleCondition', 'IncompatibleMembers', 'InternalError', 'InvalidSequence', 'LikelihoodPieceError', 'Mixture', 'MixtureError', 'MixtureTooLarge', 'ModelFileError', 'ModelMismatch', 'NoLivePaths', 'NotFinalized', 'OutOfMemory', 'PairLikelihood', 'Piece', 'PretrainedModel', 'PseqAnalysis', 'PublicnessModel', 'QueryError', 'QueryTooLarge', 'RepertoireLikelihood', 'ResamplingBand', 'SaddlepointDidNotConverge', 'ScaleIndex', 'SupportSize', 'UnsupportedOrder', 'UnsupportedQuery', 'abundance_spectrum', 'advanced', 'attribute', 'auto_profile_edges', 'available_cores', 'depth_matched_hill_profiles', 'effective_threads', 'file_provenance_span', 'fit_alpha', 'load_pretrained', 'log_pseq_by_position_matrix', 'log_pseq_matrix', 'memory_budget', 'pair_likelihood', 'parallel_plan', 'pretrained_models', 'pretrained_path', 'repertoire_likelihood', 'set_memory_budget', 'set_threads', 'threads']
 __version__: 1.0.0.dev0
 class AbundanceSpectrum:
   def __init__(self, *, counts, observed, expected, sd, z, n_sequences, n_reads, expected_reads)
@@ -380,6 +380,13 @@ class SupportSize:
 class UnsupportedOrder:
 class UnsupportedQuery:
 def abundance_spectrum(model, sequences: 'Sequence[str]', counts: 'Iterable', *, counts_wanted=None, max_count: 'int | None' = None) -> 'AbundanceSpectrum'
+module advanced:
+  class Known(value, source)
+  class Mismatch(supplied, computed)
+  QUANTITIES = ('accumulator_max',)
+  def known(model: 'BeamModel') -> 'dict[str, Known]'
+  def provide(model: 'BeamModel', **values: 'float') -> 'None'
+  def verify(model: 'BeamModel') -> 'dict[str, Mismatch]'
 def attribute(model, sequence) -> 'Attribution'
 def auto_profile_edges(lam, max_count: 'int', min_expected: 'float' = 5.0) -> 'tuple'
 def available_cores() -> 'int'

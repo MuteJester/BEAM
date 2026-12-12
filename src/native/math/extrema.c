@@ -195,6 +195,34 @@ double beam_model_accumulator_max(const BeamModel *m) {
     return hi;
 }
 
+/* ── A maximum the caller already knows ──────────────────────── */
+
+BeamError beam_model_supply_accumulator_max(BeamModel *m, double hi) {
+    if (!m) return BEAM_ENULL("model");
+    if (!m->finalized) return BEAM_ENOTBUILT();
+    if (!isfinite(hi) || !(hi > 0.0))
+        return BEAM_ERANGE("%s: the accumulator maximum of a model that "
+                           "generates anything is a positive number of "
+                           "nats, got %g", __func__, hi);
+    if (!beam_live_cache_accumulator_max_supply(m, hi))
+        return BEAM_EALLOC("the model's cache");
+    return BEAM_OK;
+}
+
+BeamHeld beam_model_held_accumulator_max(const BeamModel *m, double *hi) {
+    double v = 0.0;
+    bool supplied = false;
+    if (!m || !m->finalized
+        || !beam_live_cache_accumulator_max_held(m, &v, &supplied))
+        return BEAM_HELD_NOTHING;
+    if (hi) *hi = v;
+    return supplied ? BEAM_HELD_SUPPLIED : BEAM_HELD_COMPUTED;
+}
+
+void beam_model_forget_accumulator_max(BeamModel *m) {
+    if (m) beam_live_cache_accumulator_max_forget(m);
+}
+
 /* ── Surprisal range ─────────────────────────────────────────── */
 
 /* Declared in math_internal.h; see there for why it is shared. */

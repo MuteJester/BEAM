@@ -256,6 +256,87 @@ static void test_forgetting_the_sweeps_forgets_the_extremes(void) {
     PASS();
 }
 
+/**
+ * A maximum the caller supplies is the one answered, and is marked as
+ * supplied.
+ *
+ * `beam_model_supply_accumulator_max` is for a caller that already knows the
+ * number and cannot afford the sweep. It is used as given -- answered under a
+ * budget no sweep fits in -- reported as supplied rather than computed,
+ * replaced by a later one, and gone when the model changes or is told to
+ * forget, after which the model sweeps and holds its own. What cannot be a
+ * maximum is refused and leaves the model holding what it held.
+ */
+static void test_a_supplied_maximum_is_answered_and_marked(void) {
+    beam_model_set_memory_budget(0);
+    BeamModel *m = build_aa(), *twin = build_aa();
+    ASSERT_MSG(m && twin, "model did not build");
+    const double truth = beam_model_accumulator_max(twin);
+    beam_model_destroy(twin);
+    ASSERT_MSG(truth > 0.0, "the twin's sweep failed");
+
+    double held = -1.0;
+    const BeamHeld before = beam_model_held_accumulator_max(m, &held);
+    const BeamError e_supply = beam_model_supply_accumulator_max(m, truth);
+    const BeamHeld after = beam_model_held_accumulator_max(m, &held);
+    const double held_supplied = held;
+
+    beam_model_set_memory_budget(no_sweep_fits(m));
+    const double answered = beam_model_accumulator_max(m);
+    const BeamError e_answered = beam_last_error();
+    beam_model_set_memory_budget(0);
+
+    /* What cannot be a maximum. */
+    static const double BAD[5] = { 0.0, -3.0, INFINITY, -INFINITY, NAN };
+    uint32_t accepted = 0;
+    for (int i = 0; i < 5; ++i)
+        if (beam_model_supply_accumulator_max(m, BAD[i]) == BEAM_OK) accepted++;
+    const BeamHeld after_bad = beam_model_held_accumulator_max(m, &held);
+    const double held_after_bad = held;
+
+    /* Replaced by a later one; forgotten on request; then the model's own. */
+    const BeamError e_again = beam_model_supply_accumulator_max(m, truth + 1.0);
+    (void)beam_model_held_accumulator_max(m, &held);
+    const double held_replaced = held;
+    beam_model_forget_accumulator_max(m);
+    const BeamHeld forgotten = beam_model_held_accumulator_max(m, &held);
+    const double swept = beam_model_accumulator_max(m);
+    const BeamHeld own = beam_model_held_accumulator_max(m, &held);
+
+    /* And a change to the model takes a supplied value with it. */
+    beam_model_forget_accumulator_max(m);
+    const BeamError e_last = beam_model_supply_accumulator_max(m, truth);
+    const bool grew = beam_model_observe(m, AA, NULL, 3u) == BEAM_OK
+                   && beam_model_finalize(m) == BEAM_OK;
+    const BeamHeld after_change = beam_model_held_accumulator_max(m, &held);
+    beam_model_destroy(m);
+
+    ASSERT_MSG(before == BEAM_HELD_NOTHING, "a fresh model held a maximum");
+    ASSERT_MSG(e_supply == BEAM_OK && after == BEAM_HELD_SUPPLIED
+               && held_supplied == truth,
+               "a supplied maximum is not held as supplied");
+    ASSERT_MSG(e_answered == BEAM_OK && answered == truth,
+               "a supplied maximum was not answered under a budget no sweep "
+               "fits in");
+    ASSERT_MSG(accepted == 0u, "a value that cannot be a maximum was taken");
+    ASSERT_MSG(after_bad == BEAM_HELD_SUPPLIED && held_after_bad == truth,
+               "a refused value disturbed what the model held");
+    ASSERT_MSG(e_again == BEAM_OK && held_replaced == truth + 1.0,
+               "a later supplied value did not replace the earlier one");
+    ASSERT_MSG(forgotten == BEAM_HELD_NOTHING, "forgetting left the maximum");
+    ASSERT_MSG(swept == truth && own == BEAM_HELD_COMPUTED,
+               "after forgetting, the model did not sweep for and hold its "
+               "own maximum");
+    ASSERT_MSG(e_last == BEAM_OK && grew, "supplying or growing failed");
+    ASSERT_MSG(after_change == BEAM_HELD_NOTHING,
+               "a supplied maximum outlived the model it was supplied to");
+    ASSERT_MSG(beam_model_supply_accumulator_max(NULL, 1.0) == BEAM_ERR_NULL_ARG
+               && beam_model_held_accumulator_max(NULL, &held) == BEAM_HELD_NOTHING,
+               "a missing model was not refused");
+    beam_model_forget_accumulator_max(NULL);            /* and this is safe */
+    PASS();
+}
+
 int main(int argc, char **argv) {
     beam_test_init(argc, argv);
     printf("the extremes a model remembers\n");
@@ -264,5 +345,6 @@ int main(int argc, char **argv) {
     RUN_TEST(test_a_refused_call_remembers_nothing);
     RUN_TEST(test_a_changed_model_forgets_its_extremes);
     RUN_TEST(test_forgetting_the_sweeps_forgets_the_extremes);
+    RUN_TEST(test_a_supplied_maximum_is_answered_and_marked);
     return beam_test_finish();
 }

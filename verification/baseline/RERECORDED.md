@@ -6654,3 +6654,98 @@ skipped. The 46 models and 28 cross-model cases recorded as hex floats are
 identical, at one thread and at eight.
 
 Previous version kept as `c_cases.preextrema.txt`.
+
+# Why the inventories were re-recorded for `BEAM.advanced`
+
+Re-recorded 2026-12-12, for a module through which a caller hands a model a
+value it would otherwise sweep for (`src/BEAM/advanced.py`).
+
+Lists of names only. **No recorded NUMBER changed**: `numeric`, `math
+values`, `saved-model bytes`, `thread independence` and `exact against
+enumeration` pass unre-recorded, and nothing a model does changes for a
+caller who does not import the module.
+
+### `python_api.txt`: 382 -> 389
+
+`advanced` joins `__all__`, and seven lines describe it:
+
+    module advanced:
+      class Known(value, source)
+      class Mismatch(supplied, computed)
+      QUANTITIES = ('accumulator_max',)
+      def known(model: 'BeamModel') -> 'dict[str, Known]'
+      def provide(model: 'BeamModel', **values: 'float') -> 'None'
+      def verify(model: 'BeamModel') -> 'dict[str, Mismatch]'
+
+No line of any class changed: `BeamModel` gained nothing, which is the point
+of a module of its own.
+
+`check.py` had to learn what a module is to write those lines. A module in
+`__all__` fell through to the function case and was recorded as
+`def advanced(?)`, its existence pinned and nothing it offers. It is now
+recorded by what it exports. A class is recorded by the NAMES of what it is
+made from and not by its signature: a NamedTuple's fields render as
+`ForwardRef('float')` on 3.11 to 3.13 and as `float` on 3.14, which would
+have pinned this file to the interpreter that wrote it -- the fault the
+python-API section above was written about, by another road. The seven lines
+were produced on 3.11, 3.12, 3.13 and 3.14 before recording and are
+byte-identical on all four (sha256 3b398af4e40fc338 of the module's block as
+rendered by a stand-in with the same declarations).
+
+### `pytest_cases.txt`: 1534 -> 1561
+
+The 27 cases of `tests/suites/model/test_advanced.py`, none replacing
+anything.
+
+### `c_cases.txt`: 569 -> 570
+
+- `test_a_supplied_maximum_is_answered_and_marked`, in
+  `tests/native/test_extrema_memo.c`.
+
+### The three lists kept by hand
+
+Three names each, all additions: `accumulator_max_forget`,
+`accumulator_max_held` and `accumulator_max_supply` in `cbeam_methods.txt`;
+`beam_model_forget_accumulator_max`, `beam_model_held_accumulator_max` and
+`beam_model_supply_accumulator_max` in `c_public_symbols.txt` and
+`c_symbols.txt`. None of the three bindings releases the GIL -- each is a few
+loads under the cache's lock -- so `gil_regions.txt` did not move.
+
+## What it is for
+
+A pipeline that builds models by the thousand often knows a model's
+`accumulator_max` already: it built the same model in an earlier pass. The
+sweep that finds it costs about what the build does. `provide` hands the
+number over, `known` says what a model holds and whether BEAM computed it or
+it was supplied, and `verify` recomputes what was supplied and reports what
+differs, to the bit.
+
+A supplied value is used as given. It cannot be checked without the sweep it
+is there to spare, so the design keeps a wrong one findable instead: it is
+always marked as supplied; if the model has ALREADY computed the value,
+`provide` compares for nothing and refuses a different number, naming both;
+and it lives exactly as long as what the model remembers for itself, in the
+same cache, dropped by the same calls.
+
+## What it is held to
+
+The Python tests were written first and failed at import. They hold that a
+supplied value is answered under a budget no sweep fits in, while a model
+handed nothing is refused under it; that a cross-model tail laid out from a
+supplied value is the tail laid out from a computed one, to the bit; that
+every way a model can change, and `drop_caches`, and `copy`, leaves nothing
+supplied behind; that what cannot be a maximum, or is not a number, or is not
+a quantity the module takes, is refused with the model undisturbed; that
+`verify` finds nothing wrong with a right value, names a wrong one, and
+leaves the model holding BEAM's own; and that none of the three names is on
+`BeamModel`.
+
+Mutated: `provide` overriding what BEAM computed, `verify` comparing without
+recomputing, a non-number converted instead of refused, and the cache holding
+a supplied value as computed. Each fails the test written for it (one, two,
+two and one failures). Restored, all pass.
+
+`make test` and `make checked`: 570 tests, 570 passed.
+
+Previous versions kept as `python_api.preadvanced.txt`,
+`pytest_cases.preadvanced.txt` and `c_cases.preadvanced.txt`.

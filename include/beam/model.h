@@ -897,6 +897,45 @@ BeamError beam_model_spectrum(const BeamModel *m,
 double beam_model_accumulator_max(const BeamModel *m);
 
 /**
+ * Where a model's accumulator maximum came from, for
+ * `beam_model_held_accumulator_max`.
+ */
+typedef enum {
+    BEAM_HELD_NOTHING  = 0,   /**< not known: the next call sweeps for it  */
+    BEAM_HELD_COMPUTED = 1,   /**< swept for by `beam_model_accumulator_max` */
+    BEAM_HELD_SUPPLIED = 2    /**< handed over by the caller                */
+} BeamHeld;
+
+/**
+ * Hand a model the value `beam_model_accumulator_max` would sweep for.
+ *
+ * For a caller that already knows it -- it built this same model before --
+ * and builds models faster than it can afford the sweep. Every grid spaced
+ * automatically is then laid out from `hi` as given.
+ *
+ * NOT CHECKED, and it cannot be without the sweep it exists to spare: a
+ * wrong value is a wrong grid, and every tail read off it. What the model
+ * holds, and that it was supplied, is `beam_model_held_accumulator_max`;
+ * `beam_model_forget_accumulator_max` followed by
+ * `beam_model_accumulator_max` recomputes it. The value goes when the tables
+ * change, as everything else a model remembers does.
+ *
+ * Replaces whatever the model held. `hi` must be finite and positive, which
+ * the maximum of a model that generates anything is.
+ */
+BeamError beam_model_supply_accumulator_max(BeamModel *m, double hi);
+
+/**
+ * What the model holds for its accumulator maximum, and where it came from.
+ * `*hi` is written unless the answer is `BEAM_HELD_NOTHING`. Sweeps nothing.
+ */
+BeamHeld beam_model_held_accumulator_max(const BeamModel *m, double *hi);
+
+/** Forget the accumulator maximum, computed or supplied. The next
+ * `beam_model_accumulator_max` sweeps for it. */
+void beam_model_forget_accumulator_max(BeamModel *m);
+
+/**
  * @brief One model's surprisal spectrum under ANOTHER model's draws.
  *
  * `weights[b]` is the probability, under `source`, of the sequences of

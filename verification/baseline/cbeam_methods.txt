@@ -1,4 +1,7 @@
 accumulator_max
+accumulator_max_forget
+accumulator_max_held
+accumulator_max_supply
 add
 alphabet_info
 alphabets

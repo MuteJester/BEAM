@@ -62,6 +62,12 @@ exceptions are listed under Changed.
   400. The cost is unchanged and only announced.
 - `BEAM.pretrained.MODEL_FORMATS_READ`, the set of model-file formats this
   build reads.
+- `BEAM.advanced`, a module for pipelines that build very many models:
+  `provide(model, accumulator_max=...)` hands a model a value it would
+  otherwise sweep for, `known(model)` says what a model holds and whether
+  BEAM computed it or it was supplied, and `verify(model)` recomputes what
+  was supplied. A supplied value is used as given and lasts as long as what
+  the model remembers for itself. Nothing is added to `BeamModel`.
 
 ### Changed
 - **Numbers move in the last digits.** The partition functions are now summed
@@ -99,6 +105,28 @@ exceptions are listed under Changed.
   `path_count()` takes between a quarter and two fifths of the time it did,
   `surprisal_range()` about three fifths and `entropy()` about three
   quarters. Later calls reuse the list and are unchanged.
+- **Small models build two to three times faster**, with results identical
+  to the bit. Fitting the prior's strengths computed the same term once per
+  cell and took its working memory once per evaluation, and packing a table
+  took scratch for the largest table possible; a family of a few sequences
+  paid for all of it. On a nucleotide model at order 3 and one length of 48,
+  one thread: 1.80 ms to 0.61 ms for one sequence, 11.6 ms to 6.0 ms for a
+  hundred, and 2.1 ms to 0.95 ms for a hundred with the strengths given.
+- **`accumulator_max()` and `surprisal_range()` are computed once per
+  model** and remembered until the model changes, with the values they had.
+  Every automatically spaced `spectrum`, `histogram`, `calibrate`,
+  `calibrate_against` and `lower_tail_against` used to sweep every length for
+  the first of them again: a second `lower_tail_against` on an amino-acid
+  model at order 4 takes 2.8 s where it took 9.4 s. `drop_caches()` forgets
+  them.
+- **`calibrate_against` and `lower_tail_against` are faster**, identical to
+  the bit: about a quarter less time on nucleotide models and on small ones,
+  a few percent on amino-acid ones.
+- **`spectrum` and `spectrum_pair` now refuse a grid whose working memory
+  exceeds the memory budget**, as `spectra_by_length` already did, instead of
+  allocating it: on the reference model at 16,384 bins that was 19 GiB under
+  a 4 GB budget. Raise the budget with `BEAM.set_memory_budget` to run such
+  a call.
 - **Development only:** the C core's invariants can be checked. A statement
   the code makes about itself -- a row is addressed inside its table, a
   frontier's states ascend -- is written as `BEAM_INVARIANT` and, in a build

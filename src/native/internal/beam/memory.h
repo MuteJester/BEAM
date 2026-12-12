@@ -193,6 +193,17 @@ void beam_live_cache_least_cell_publish(const BeamModel *m, double least);
  */
 bool beam_live_cache_accumulator_max(const BeamModel *m, double *hi);
 void beam_live_cache_accumulator_max_publish(const BeamModel *m, double hi);
+/**
+ * The accumulator maximum the cache holds and whether it was supplied by the
+ * caller rather than swept for; `_supply` puts one there, replacing what was
+ * held, and returns false only if the cache could not be made; `_forget`
+ * removes it, whichever it was. `beam_model_supply_accumulator_max` and its
+ * siblings in beam/model.h are these with their arguments checked.
+ */
+bool beam_live_cache_accumulator_max_held(const BeamModel *m, double *hi,
+                                          bool *supplied);
+bool beam_live_cache_accumulator_max_supply(const BeamModel *m, double hi);
+void beam_live_cache_accumulator_max_forget(const BeamModel *m);
 bool beam_live_cache_surprisal_range(const BeamModel *m, double *least,
                                      double *greatest);
 void beam_live_cache_surprisal_range_publish(const BeamModel *m, double least,
