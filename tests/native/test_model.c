@@ -2771,6 +2771,46 @@ static void test_the_strengths_do_not_depend_on_sharing_a_cells_term(void) {
 }
 
 /**
+ * Finalizing a small model asks the allocator for a small model's worth.
+ *
+ * Every finalized table is offered the dictionary form, and the pass that
+ * learns its distinct values used to take scratch for the worst case the
+ * form allows -- 65,536 distinct values -- whatever the table held. A clonal
+ * family's table is a few hundred cells, and a finalize packs eight tables,
+ * so each build asked for four megabytes of dictionary to hold a few dozen
+ * values, and a clone-assignment method builds thousands of them.
+ *
+ * Held as what one re-finalize asks `malloc` for in all, against four
+ * worst-case dictionaries: it used to ask for eight of those on their own.
+ * What is left is the model's own -- the count tables it thaws, the homes of
+ * its rows, a layer of weights for each length it sums -- and comes to
+ * about half the bound, which is loose because how the lengths are summed
+ * is the thread plan's to say: 0.76 to 1.0 MB over the plans tried.
+ */
+static void test_a_small_finalize_asks_for_scratch_its_own_size(void) {
+    BeamModel *m = build_one_family();
+    ASSERT_MSG(m, "build");
+    const BeamModelConfig cfg = m->cfg;
+    g_alloc_asked = 0;
+    g_alloc_counting = true;
+    const BeamError e = beam_model_set_prior(m, cfg.alpha, cfg.order + 1u,
+                                             cfg.alpha_length);
+    g_alloc_counting = false;
+    const unsigned long long asked = g_alloc_asked;
+    const unsigned long long own = beam_model_memory_bytes(m);
+    beam_model_destroy(m);
+    ASSERT_MSG(e == BEAM_OK, "re-finalize");
+    const unsigned long long one_dictionary =
+        (unsigned long long)BEAM_PACK_MAX_DICT * sizeof(double);
+    printf("    asked for %llu bytes; the model is %llu, one worst-case "
+           "dictionary %llu\n", asked, own, one_dictionary);
+    ASSERT_MSG(asked < 4u * one_dictionary,
+               "a re-finalize of a small family asked for worst-case "
+               "dictionaries of scratch");
+    PASS();
+}
+
+/**
  * A finalized table does not depend on how many threads built it.
  *
  * Smoothing blends every observed row with its parent, and the rows of one
@@ -4567,6 +4607,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_a_thaw_allocates_each_partition_once_at_its_size);
     RUN_TEST(test_the_strengths_do_not_depend_on_sharing_a_rows_term);
     RUN_TEST(test_the_strengths_do_not_depend_on_sharing_a_cells_term);
+    RUN_TEST(test_a_small_finalize_asks_for_scratch_its_own_size);
     RUN_TEST(test_finalized_tables_do_not_depend_on_the_thread_count);
     RUN_TEST(test_an_operand_is_left_frozen_and_no_larger);
     RUN_TEST(test_a_frozen_operand_gives_what_a_thawed_one_gives);

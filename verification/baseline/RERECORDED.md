@@ -6435,3 +6435,62 @@ not something the default may do.
 `make test`: 562 tests, 562 passed.
 
 Previous version kept as `c_cases.precellterms.txt`.
+
+# Why the C test inventory was re-recorded for the dictionary's scratch
+
+Re-recorded 2026-12-12, for a dictionary pass that takes scratch for the
+table it is packing rather than for the largest table the form allows
+(`src/native/storage/packed_rows.c`).
+
+### `c_cases.txt`: 562 -> 563
+
+One test added, replacing nothing:
+
+- `test_a_small_finalize_asks_for_scratch_its_own_size`
+
+`diff c_cases.prepackscratch.txt c_cases.txt` shows that line and no other.
+
+**No recorded NUMBER changed**: `numeric`, `math values`, `saved-model
+bytes`, `thread independence` and `exact against enumeration` pass
+unre-recorded.
+
+### What changed, and why the bytes do not
+
+Every finalized table is offered the dictionary form. The pass that learns
+its distinct values sized its hash table and its dictionary for 65,536
+values whatever the table held: half a megabyte cleared and half a megabyte
+taken, eight times a finalize. A table cannot hold more distinct values than
+it has cells, so the scratch is now sized for `min(cells, 65,536)`.
+
+The dictionary is filled in order of first appearance and the indices are
+read back from it, so the size of the hash table decides where a value is
+looked for and nothing about what is found. The limit at which the form is
+abandoned is the same number, reached by the same tables. Saved models are
+the same bytes, which the gate checks.
+
+### What the test holds
+
+One re-finalize of a clonal family (24 nucleotide sequences, order 3, a model
+of 28 kB) asked `malloc` for 5.0 MB before and 0.76 to 1.0 MB after, over the
+thread plans tried. The bound is four worst-case dictionaries, half of what
+the dictionaries alone came to; what is left is the model's own scratch.
+Written first and watched to fail at 5,017,824 bytes.
+
+### What it bought
+
+Nucleotides, order 3, one length of 48, one thread, strengths given:
+
+| sequences | before | after |
+|---|---|---|
+| 1 | 0.56 ms | 0.45 ms |
+| 15 | 1.35 ms | 0.61 ms |
+| 100 | 2.08 ms | 0.95 ms |
+
+and the same saving in a build that fits its strengths: with the shared cell
+terms before it, 1.80 -> 0.61 ms at one sequence and 11.61 -> 6.04 ms at a
+hundred. The 46 models recorded as hex floats are identical, at one thread
+and at eight.
+
+`make test`: 563 tests, 563 passed.
+
+Previous version kept as `c_cases.prepackscratch.txt`.
