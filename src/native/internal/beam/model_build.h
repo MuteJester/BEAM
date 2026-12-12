@@ -91,4 +91,21 @@ void beam_free_tables(BeamModel *m);
  */
 void beam_finalize_share_row_terms(bool share);
 
+/**
+ * The same for a CELL's term, which depends on the cell only through its
+ * count and its parent's probability: computed once per distinct pair (the
+ * default) or once per cell. The same strengths to the bit, and a switch for
+ * the same reason. Process-wide and not synchronised: for tests only.
+ */
+void beam_finalize_share_cell_terms(bool share);
+
+/**
+ * How many terms of the evidence the prior-strength fit has computed since
+ * the last reset, over every model finalized in the process. What sharing a
+ * term saves is this number, and a test that only compared two builds'
+ * strengths would pass on a switch that did nothing. For tests only.
+ */
+unsigned long long beam_finalize_fit_terms(void);
+void beam_finalize_fit_terms_reset(void);
+
 #endif /* BEAM_INTERNAL_MODEL_BUILD_H */

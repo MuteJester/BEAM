@@ -6345,3 +6345,93 @@ Known and deliberately not addressed here: `spectrum_bytes` accounts for 7 of
 is about twice the measured peak (one layer). Both are recorded in
 `.private/memory_observability/DESIGN.md`; completing the figure moves it, and
 moving it changes what is refused, so it is its own piece of work.
+
+# Why the C test inventory was re-recorded for the shared cell terms
+
+Re-recorded 2026-12-12, for a fit of the prior's strengths that computes a
+cell's term of the evidence once per distinct cell and takes its working
+arrays once per level (`src/native/model/finalize.c`).
+
+### `c_cases.txt`: 561 -> 562
+
+One test added, replacing nothing:
+
+- `test_the_strengths_do_not_depend_on_sharing_a_cells_term`
+
+`diff c_cases.precellterms.txt c_cases.txt` shows that line and no other.
+
+**No recorded NUMBER changed.** In the run that failed on this one line,
+`numeric` (78 keys), `math values` (58 quantities, bit-identical),
+`saved-model bytes`, `thread independence` and all 416 `exact against
+enumeration` quantities were OK. That is the requirement the change was made
+under, not a by-product of it: the default build has to give the bytes it
+gave before, and be faster.
+
+### What changed, and why the bytes do not
+
+The fit evaluates the evidence about ninety times per level. Each evaluation
+used to allocate two arrays, enter two parallel regions and compute one
+log-gamma difference per cell. On a repertoire that overhead is nothing. On a
+clonal family of a few nucleotide sequences, which is what a clone-assignment
+method builds by the thousand, it was most of the build: 69% of it at one
+sequence.
+
+- A cell's term depends on the cell only through its count and its parent's
+  probability, and the pairs repeat, as the row totals already indexed do.
+  The term is computed once per distinct pair and read back for each cell,
+  **added in the cells' own order**. Multiplying a term by how often it
+  occurs would be the same work saved and a different rounding; that form
+  was measured to move the fitted strengths by up to 5e-5 relative, and is
+  not what this does.
+- The arrays an evaluation writes are the evidence's, taken once.
+- Where there are fewer than 4,096 terms no team is formed. A region is
+  entered through the runtime even at one thread, so the small case is a loop
+  with no pragma on it. A term is the same function of the same two numbers
+  on any thread, and the chunk sums are added in order either way.
+
+The index is given up, past the first 4,096 cells, as soon as more than half
+the cells seen were new, and dropped at the end unless it spares an eighth of
+the terms; then every cell's term is computed where it is needed, as before.
+Which of the two happened cannot show in the result.
+
+### What the test holds
+
+Three corpora are built with the index and without it (a switch for tests,
+as the row totals have): a clonal family, and the two corpora the row-total
+test uses. The strengths, the length prior, the partition functions and
+every finalized row must be the same bytes. Bytes alone would pass on a
+switch that did nothing, so the terms the fit computed are counted as well
+and the family's must at least halve: 107,415 without the index, 29,388 with.
+
+Written first and watched to fail on that count, against a stub of the
+switch. Mutated against the real build afterwards: with pairs matched on the
+count alone the strengths move (3.91 against 2.45 at one level of the family)
+and the byte comparison fails for all three corpora; with the switch ignored
+the bytes agree and the count fails. Restored, it passes.
+
+Beside the gate, 46 models were recorded as hex floats before the change and
+compared after it, at one thread and at eight: families of 1 to 250
+sequences with whole, repeated and fractional weights, amino-acid corpora at
+orders 2 to 4 in every length mode, dense tables, and a corpus large enough
+that the evidence is summed in several chunks. Strengths, partition
+functions, scores and entropy: all identical.
+
+### What it bought
+
+Nucleotides, order 3, one length of 48, one thread, strengths fitted:
+
+| sequences | before | after |
+|---|---|---|
+| 1 | 1.80 ms | 0.72 ms |
+| 5 | 2.55 ms | 1.14 ms |
+| 15 | 4.73 ms | 2.48 ms |
+| 100 | 11.61 ms | 7.43 ms |
+
+A build with the strengths given is unchanged. What is left of the fit at
+100 sequences is the evaluations themselves, about 31 ns a term; fewer
+evaluations would be a different search and a different strength, which is
+not something the default may do.
+
+`make test`: 562 tests, 562 passed.
+
+Previous version kept as `c_cases.precellterms.txt`.
