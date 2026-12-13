@@ -23,7 +23,7 @@ def case(name, group, kind="struct", tiers=("tiny", "small", "foundation"),
     """`reps_by_tier` caps repetitions per tier.
 
     The spectrum family runs for tens of minutes on the foundation model --
-    METHOD.md puts one spectrum build at ~20 min at order 4 -- so repeating it
+    one spectrum build was measured at ~20 min at order 4 -- so repeating it
     three times would cost hours for a variance estimate nobody reads. Those
     cases take one rep there and the table records `reps` alongside the mean.
     """

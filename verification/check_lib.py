@@ -207,7 +207,7 @@ def gil_regions(root: Path) -> tuple[list[str], list[str], list[str]]:
     exists to stop asking for.
 
     All 69 now resolve a plan. The 40 were wired once fitting had been
-    profiled, which is what DESIGN.md decision 9 asked for ("Query-time
+    profiled, which is what the design had deferred them to ("Query-time
     calls only, for now; fitting keeps today's behaviour until it is
     profiled"): fitting peaks at 1.18x on 3 threads at order 2 and 1.67x on
     6 at order 3, and DEGRADES past 8 -- 0.46x and 0.91x at sixteen -- so

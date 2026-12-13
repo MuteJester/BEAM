@@ -223,9 +223,9 @@ BeamError beam_mixture_log_power_product_by_length(
  * `*out_sink` is the final edge into the sink, which closes the last residue's
  * backward term and is NOT commensurable with the positions: report it apart.
  * `*out_const` is `sum_f a_f (log_pi[len] - log_z[len])`, the length prior and
- * partition function -- the part that is not positional at all, and which
- * `05_next.md` item 4 asks to be computable on its own, since a positional
- * signature reproduced by it alone would be the length prior in disguise.
+ * partition function -- the part that is not positional at all. It is
+ * reported on its own because a positional signature reproduced by it alone
+ * would be the length prior in disguise.
  *
  * Any of `out_by_position`, `out_sink` and `out_const` may be NULL. A length
  * no member can produce, or one whose supports never meet, sets every term to
