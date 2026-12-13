@@ -1,7 +1,7 @@
 """Optional regression against the frozen Figure 5 mouse calculations.
 
-Requires local manuscript fixtures, which are deliberately not package data.
-Run under verification/bounded. This reads existing models/tables and writes
+Requires local manuscript fixtures, which are deliberately not package data:
+`--studies` names the folder that holds them. Run under verification/bounded. This reads existing models/tables and writes
 only the requested JSON report; it never refits models or changes figures.
 Independent sequence-enumeration tests live in tests/suites/analytics.
 """
@@ -35,8 +35,8 @@ def close(actual, expected, label, *, atol=2e-11):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--studies", type=Path, default=Path(__file__).resolve().parents[1]
-                        / ".private/likelihood_studies")
+    parser.add_argument("--studies", type=Path, required=True,
+                        help="folder holding the frozen study outputs")
     parser.add_argument("--mice", type=int, nargs="+", default=[1, 2])
     parser.add_argument("--top-k", type=int, default=4096)
     parser.add_argument("--threads", type=int, default=2)

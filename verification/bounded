@@ -11,7 +11,7 @@
 # that asked for it. Nothing that builds or scores a BEAM model should be run
 # any other way, and that includes one-line sanity checks.
 #
-#   .dev/bounded [-m GB] [-t SECONDS] -- command...
+#   verification/bounded [-m GB] [-t SECONDS] -- command...
 set -u
 MEM_GB=${BEAM_BOUND_GB:-12}
 SECS=${BEAM_BOUND_SECS:-900}
@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
     *)  break ;;
   esac
 done
-[ $# -gt 0 ] || { echo "usage: .dev/bounded [-m GB] [-t SECS] -- cmd..." >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: verification/bounded [-m GB] [-t SECS] -- cmd..." >&2; exit 2; }
 ulimit -v $((MEM_GB * 1024 * 1024)) 2>/dev/null || {
   echo "bounded: could not set an address-space limit; refusing to run" >&2
   exit 3

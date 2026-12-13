@@ -117,11 +117,6 @@ static inline void BEAM_KFN(state_weights_dense)(const BeamModel *m, uint32_t i,
      * 2 and 3. With one table per direction the state holds exactly the
      * residues the context needs, so `cw0 + x` is the whole context at every
      * order and the gate has nothing left to guard.
-     *
-     * Worth 2.60x single-threaded and 1.69x on sixteen threads over a full
-     * layer, with a bit-identical result -- the prototype in
-     * `.dev/loop_study/` checks the whole 194,481 x 20 output with memcmp and
-     * reports a maximum difference of 0 ULP.
      */
     const uint32_t cw0 = beam_ctx_backward_finalized_from_state(
         s, 0u, m->state_shift, K, m->order, A);

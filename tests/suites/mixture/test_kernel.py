@@ -25,11 +25,14 @@ from BEAM import BeamModel, Mixture
 from BEAM import _cbeam as _c
 from oracles.mixture import MAX_LENGTH, POOL_A, POOL_B, strings, tiny_model
 
-FOUNDATION = Path(".dev/runtime_profile/cache/foundation.beam")
+#: The one test below that needs a large model takes its path from here. The
+#: file is hundreds of megabytes and is not part of the repository, so the
+#: test is skipped unless somebody points it at a copy.
+FOUNDATION_VARIABLE = "BEAM_FOUNDATION_MODEL"
 
 
 def _foundation_or_skip():
-    """The cached foundation model, or a skip that says which of the two
+    """The foundation model the variable names, or a skip that says which of the two
     reasons applies.
 
     Presence is no longer sufficient. The cache is a file this build may
@@ -40,14 +43,18 @@ def _foundation_or_skip():
     difference between a skip somebody acts on and one they ignore. Matched
     on the refusal's own words, so any other load failure still raises.
     """
-    if not FOUNDATION.exists():
-        pytest.skip("the cached foundation model is not present")
+    named = os.environ.get(FOUNDATION_VARIABLE)
+    if not named:
+        pytest.skip(f"set {FOUNDATION_VARIABLE} to a foundation model file "
+                    f"to run this test")
+    if not Path(named).is_file():
+        pytest.fail(f"{FOUNDATION_VARIABLE} names {named!r}, which is not a file")
     try:
-        return BeamModel.from_file(str(FOUNDATION))
+        return BeamModel.from_file(named)
     except Exception as exc:                       # noqa: BLE001
         if "earlier development build" not in str(exc).lower():
             raise
-        pytest.skip(f"the cached foundation model predates this build and "
+        pytest.skip(f"the foundation model named predates this build and "
                     f"must be rebuilt: {exc}")
 
 
