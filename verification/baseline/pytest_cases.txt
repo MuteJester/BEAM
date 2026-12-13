@@ -1571,3 +1571,4 @@ tests/suites/test_error_contract.py::test_the_observed_exception_class_is_unchan
 tests/suites/test_error_contract.py::test_the_observed_exception_class_is_unchanged[subtract across alphabets]
 tests/suites/test_error_contract.py::test_the_observed_exception_class_is_unchanged[topology length out of range]
 tests/suites/test_error_contract.py::test_the_query_facade_narrows_builtins_to_its_own_classes
+tests/suites/test_public_docstrings.py::test_every_public_name_has_a_docstring

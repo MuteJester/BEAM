@@ -114,3 +114,25 @@ def test_no_published_source_points_into_an_ignored_working_folder():
             if IGNORED_POINTER.search(line):
                 found.append(f"{rel}:{number}: {line.strip()[:90]}")
     assert found == [], "\n".join(found)
+
+
+#: BEAM is described in its own terms. Some of its text used to explain a
+#: name, a default or a convention by what an earlier project did, which tells
+#: a reader of this repository nothing they can look up.
+OTHER_PROJECT = re.compile(r"flashback|lzgraph", re.IGNORECASE)
+
+
+def test_no_published_source_explains_itself_by_another_project():
+    found = []
+    paths = list(_published_files()) + [ROOT / "README.md", ROOT / "CONTRIBUTING.md",
+                                        ROOT / "CHANGELOG.md"]
+    for path in paths:
+        rel = path.relative_to(ROOT).as_posix()
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except UnicodeDecodeError:
+            continue
+        for number, line in enumerate(lines, 1):
+            if OTHER_PROJECT.search(line):
+                found.append(f"{rel}:{number}: {line.strip()[:90]}")
+    assert found == [], "\n".join(found)

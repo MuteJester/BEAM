@@ -118,10 +118,12 @@ class DepthMatchedProfiles:
 
     @property
     def n_repertoires(self) -> int:
+        """How many repertoires were compared: the rows of ``profiles``."""
         return int(self.profiles.shape[0])
 
     @property
     def n_orders(self) -> int:
+        """How many Hill orders each profile was evaluated at."""
         return int(self.orders.shape[0])
 
     def resampling_band(self, lo: float = 5.0,

@@ -107,8 +107,7 @@ def diversity_profile(model: BeamModel) -> dict[str, float]:
         "D0": d0,
         "D1": d1,
         "D2": model.hill_number(2.0),
-        # Spelled as FlashBackGraph spells it. Cross-model summary code
-        # reads this key and would otherwise have to special-case BeamModel.
+        # The key carries its unit, because summary code reads it by name.
         "entropy_nats": h,
     }
 

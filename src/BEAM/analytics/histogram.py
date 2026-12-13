@@ -16,9 +16,6 @@ from .._simulation_result import SimulationResult
 class Histogram:
     """One reconstructed surprisal spectrum on a deterministic grid.
 
-    Carries the attribute names :class:`FlashBackGraph`'s ``PseqHistogram``
-    carries, so spectrum code written against that reads across unchanged.
-
     ``weights`` are raw masses: without a length restriction they sum to 1 for
     ``measure='generated'`` and to the support size for ``'counting'``.
     """
@@ -45,10 +42,13 @@ class Histogram:
 
     @property
     def total_mass(self) -> float:
+        """The sum of ``weights``: 1 for the generated measure over all
+        lengths, the support size for the counting measure."""
         return float(np.sum(self.weights, dtype=np.longdouble))
 
     @property
     def normalized_weights(self) -> np.ndarray:
+        """``weights`` divided by their sum, or zeros when the sum is zero."""
         total = self.total_mass
         return self.weights / total if total > 0 else np.zeros_like(self.weights)
 
@@ -65,12 +65,19 @@ class Histogram:
 
     @property
     def variance(self) -> float:
+        """Variance of surprisal on this grid.
+
+        Not exact: placing mass on a grid inflates it by up to
+        ``(L + 1) * spacing**2 / 6``. :meth:`BeamModel.surprisal_moments`
+        gives the exact value.
+        """
         w = self.normalized_weights
         d = self.surprisal - self.mean
         return float(np.dot(w, d * d))
 
     @property
     def std(self) -> float:
+        """Square root of :attr:`variance`, with the same grid inflation."""
         return math.sqrt(max(self.variance, 0.0))
 
     def cdf(self, x):

@@ -6857,3 +6857,33 @@ told for one construction how its model searches, and
 Previous versions kept as `python_api.prefastfit.txt`,
 `pytest_cases.prefastfit.txt`, `c_cases.prefastfit.txt` and
 `gil_regions.prefastfit.txt`.
+
+# Re-recorded 2026-12-13: a test that every public name has a docstring
+
+The Python test inventory, 1573 -> 1574 lines. One line added, none removed:
+
+    tests/suites/test_public_docstrings.py::test_every_public_name_has_a_docstring
+
+## What it is
+
+`help(model.pseq)` is the documentation most users read first. Eleven public
+members answered it with a signature and nothing else: `BeamQuery.model`,
+`Condition.length`, `Condition.alphabet`, `DepthMatchedProfiles.n_repertoires`
+and `.n_orders`, `Histogram.total_mass`, `.normalized_weights`, `.variance` and
+`.std`, and `piece` on `RepertoireLikelihood` and `PairLikelihood`. Each has
+one now, and the test holds every name in `BEAM.__all__`, and every public
+method and property of the classes among them, to having one. It failed on
+exactly those eleven before they were written.
+
+## What else changed, and why no number did
+
+Comments and docstrings only. No function body, no signature and no recorded
+value moved: the gate's other checks pass unchanged.
+
+`header_file_refs_historical.txt` loses one entry,
+`grid.h:lib/flashback/graph_analytics.c`, and the paragraph that explained the
+category it was the only member of (a pointer into a different source tree).
+The comment in `grid.h` that named the file is gone, so the exception is no
+longer needed, and the gate fails on a recorded exception nobody uses.
+
+Previous version kept as `pytest_cases.predocstrings.txt`.

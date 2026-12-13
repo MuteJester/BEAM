@@ -5,12 +5,12 @@
  * Twenty residues in the conventional single-letter order, plus one sentinel
  * at index 20 that pads contexts at the termini and is never emitted.
  *
- * It used to carry a second encoding as well -- `beam_aa_to_bit`, the
- * FlashBack walk dictionary's bitmask, whose own section header opened by
- * admitting it was "unrelated to the model's own alphabet". The two disagreed
- * deliberately and in opposite directions: `'X'` and lower case are refused
- * here and folded to bit 31 there, and `'@'` and `'$'` are residues there and
- * not here. Neither had a caller, and the only thing that referenced either
+ * It used to carry a second encoding as well -- `beam_aa_to_bit`, a
+ * bitmask for a walk dictionary this model does not have, whose own section
+ * header opened by admitting it was "unrelated to the model's own alphabet".
+ * The two disagreed deliberately and in opposite directions: `'X'` and lower
+ * case are refused here and folded to bit 31 there, and `'@'` and `'$'` are
+ * residues there and not here. Neither had a caller, and the only thing that referenced either
  * was `beam_aa_bitmask` in common.h, which had no caller either and mapped
  * every non-standard byte to the same bit, so an all-lower-case sequence and
  * an all-`X` sequence produced identical masks. Both are gone. A maintainer

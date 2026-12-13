@@ -99,6 +99,7 @@ class BeamQuery:
 
     @property
     def model(self):
+        """The model this engine asks its questions of."""
         return self._model
 
     def condition(self, length: int) -> Condition:

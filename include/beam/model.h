@@ -58,17 +58,8 @@
  *
  * ## Naming
  *
- * The C symbols are `BeamModel` / `beam_model_*` rather than
- * `beam_*`, because `beam_v_prob`, `beam_has_v` and friends in
- * gene_data.h already refer to *graph* edges. The user-facing Python class is
- * `BEAM`.
- *
- * ## Relationship to FlashBack
- *
- * BEAM is a separate model, not a FlashBack variant. It keeps the geometric
- * insight the FlashBack peel exposed on amino acids (distance from each
- * terminus is the informative coordinate) and drops the token fusion.
- * Nothing in the FlashBack implementation is changed or shared.
+ * The C symbols are `BeamModel` / `beam_model_*`. The user-facing Python
+ * class is `BeamModel`.
  */
 #ifndef BEAM_MODEL_H
 #define BEAM_MODEL_H
@@ -470,8 +461,7 @@ BeamError beam_model_add(BeamModel *m, const BeamModel *other);
  *
  *     p_post = (c_individual + kappa * p_prior) / (n_individual + kappa)
  *
- * before BEAM's own smoothing, which is the same convention
- * `beam_flashback_graph_posterior` uses for graph edges.
+ * before BEAM's own smoothing.
  *
  * `kappa = 0` is a no-op on the counts. A row the prior never observed is
  * left alone: an empty row carries no belief, and spreading `kappa` uniformly

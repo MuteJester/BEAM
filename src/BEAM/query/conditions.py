@@ -55,10 +55,12 @@ class Condition:
 
     @property
     def length(self) -> int:
+        """The sequence length this condition is expressed over."""
         return self._length
 
     @property
     def alphabet(self) -> str:
+        """``"aa"`` or ``"nt"``: the alphabet the residues are named in."""
         return self._alphabet
 
     @property

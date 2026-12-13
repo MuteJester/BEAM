@@ -60,8 +60,8 @@
  *     INVALID_VARIANT  LENGTH_MISMATCH  HAS_CYCLES     NO_GENE_DATA
  *     GENE_NOT_FOUND   MISSING_EDGE     CONVERGENCE    OVERFLOW
  *
- * Three of them (NO_GENE_DATA, GENE_NOT_FOUND, MISSING_EDGE) are vestigial
- * from the LZGraphs extraction and describe a graph this model does not have.
+ * Three of them (NO_GENE_DATA, GENE_NOT_FOUND, MISSING_EDGE) are vestigial:
+ * they describe gene data and graph edges, which this model does not have.
  * They are kept because removing a member of a public enum breaks anyone who
  * names it, and listed here so nobody writes a handler for a failure that
  * cannot happen.

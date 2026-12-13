@@ -818,8 +818,8 @@ class BeamModel:
         length prior. A model that normalised only per length, or whose length
         prior had leaked, would fail one of them.
 
-        The name is the one :class:`FlashBackGraph` uses; the quantity here is
-        Pseq, and BeamModel has no generation model, so nothing in it is a Pgen.
+        The name is historical: the quantity here is Pseq, and BeamModel has
+        no generation model, so nothing in it is a Pgen.
         """
         mass = math.exp(self.log_mellin(1.0))
         prior = float(sum(self.length_distribution.values()))
@@ -1127,19 +1127,15 @@ class BeamModel:
 
         Args:
             sequence: A single string, or any sequence of strings.
-            log: Return ``ln P`` instead of ``P``. ``log=True`` with a list is
-                the spelling :class:`FlashBackGraph` uses, so pipeline code
-                written against that reads across unchanged.
+            log: Return ``ln P`` instead of ``P``.
 
         Returns:
             ``float`` for a single string, ``np.ndarray`` for anything else.
 
         Note:
-            The default is ``log=False`` — the LINEAR probability — which is
-            the opposite of :class:`FlashBackGraph`'s default. BeamModel named the
-            log form :meth:`log_pseq` from the start and that name is what its
-            own callers use, so flipping this default would silently rescale
-            every existing script rather than break it.
+            The default is ``log=False``, the LINEAR probability. The log
+            form has its own name, :meth:`log_pseq`, and that name is what
+            most callers use.
         """
         if isinstance(sequence, str):
             v = self.log_pseq(sequence)
@@ -3303,15 +3299,14 @@ class BeamModel:
         """Fold a prior model's belief into this model's counts, in place.
 
         A Dirichlet-multinomial update. Every row of every count table is one
-        categorical distribution — over the alphabet's residues for the three
-        expert tables, over lengths for the length histogram — and this adds
+        categorical distribution — over the alphabet's residues for the two
+        anchored tables, over lengths for the length histogram — and this adds
         ``kappa * p_prior[row]`` to each of this model's rows, where
         ``p_prior`` is that row of ``prior`` NORMALISED. A row then reads::
 
             p_post = (c_own + kappa * p_prior) / (n_own + kappa)
 
-        before BeamModel's own smoothing, which is the convention
-        :meth:`FlashBackGraph.posterior` uses for graph edges.
+        before BeamModel's own smoothing.
 
         This is the personalisation primitive: a foundation model as the
         prior, one donor's own sequences as the counts, and ``kappa`` as how
