@@ -54,3 +54,45 @@ many large members, holding the models in memory runs out before the sweeps do.
 | `gram_matrix()`, `log_gram_matrix()` | $G_{ij} = \sum_s P_i(s) P_j(s)$: the chance that one draw from member $i$ and one from member $j$ are the same sequence. |
 | `bhattacharyya_coefficient(i, j)`, `bhattacharyya_matrix()` | $\sum_s \sqrt{P_i(s) P_j(s)}$, from 0 (no shared sequence) to 1 (identical members). |
 | `hellinger_distance(i, j)` | $\sqrt{1 - \text{BC}_{ij}}$, a distance between two members. |
+| `log_bhattacharyya(i, j)`, `log_bhattacharyya_matrix()` | The Bhattacharyya coefficient on the log scale, for one pair or for all pairs: 0 for identical members, `-inf` for members that share no sequence. |
+| `log_bhattacharyya_pairs(pairs)` | The same for a list of `(i, j)` pairs, one value per pair; cheaper than the matrix when only some pairs are needed. |
+| `log_inner_product(*members)`, `inner_product(*members)` | $\ln \sum_s \prod_f P_f(s)$ over the members named, and the sum itself. For two members it is an entry of the Gram matrix. |
+| `log_power_product(*members, exponents=None)` | $\ln \sum_s \prod_f P_f(s)^{a_f}$, with one exponent per member named. `exponents=(0.5, 0.5)` is the Bhattacharyya coefficient; an exponent of 0 leaves that member out. |
+| `log_power_product_by_length(*members, exponents=None)` | The same split by sequence length: entry `L` covers the sequences of length `L`, and the entries add up, as logs, to the total. It shows how much of an overlap comes from the length distributions agreeing. |
+| `log_power_product_by_position(*members, length, exponents=None)` | The same at one length, split by position: `(by_position, sink, const, total)`, where `total == const + by_position.sum() + sink`. |
+| `log_power_sum(q)` | $\ln \sum_s \bar P(s)^q$ of the mixture, for an integer `q ≥ 2`. |
+| `n_members`, `members`, `weights` | The number of members, the member models, and the mixing weights. |
+
+## What the calls return
+
+`beta_diversity` returns a `BetaDiversity`:
+
+| Field | Meaning |
+|---|---|
+| `order` | The Hill order $q$. |
+| `gamma`, `alpha`, `beta` | The diversity of the mixture, the diversity of a typical member, and their ratio. `gamma` and `beta` are `None` at an order with no direct formula ($q = 1$). |
+| `lower`, `upper`, `exact` | Guaranteed bounds on beta; they equal `beta` when `exact` is `True`. |
+| `estimate`, `stderr` | A sampled beta and its standard error, filled in only when `samples=` was given. |
+
+`entropy_bounds` returns an `EntropyBounds`, and `entropy_estimate` an `EntropyEstimate`:
+
+| Field | Meaning |
+|---|---|
+| `EntropyBounds.lower`, `.upper` | The two bounds, in nats. |
+| `EntropyBounds.weight_entropy`, `.width` | The entropy of the mixing weights, which is the distance between the bounds. |
+| `EntropyBounds.brackets(value)` | Whether a value lies between the bounds. |
+| `EntropyBounds.exact` | `True`: both bounds are computed directly. |
+| `EntropyEstimate.value`, `.stderr` | The sampled entropy and its standard error, in nats. |
+| `EntropyEstimate.n_samples`, `.seed` | How many sequences were drawn, and the seed, so the draw can be repeated. |
+| `EntropyEstimate.bounds` | The `EntropyBounds` of the same mixture, which the estimate lies between. |
+| `EntropyEstimate.diversity` | `exp(value)`, the estimated $D_1$ of the mixture. |
+| `EntropyEstimate.exact` | `False`: the value is sampled. |
+
+`support_size` returns a `SupportSize`:
+
+| Field | Meaning |
+|---|---|
+| `value` | The number of distinct sequences, or `None` when only bounds were asked for. |
+| `lower`, `upper` | The largest member's count, and the sum of the members' counts. |
+| `exact` | Whether `value` is filled in. |
+| `peak_states` | The most working states any position needed, which is what limits how many members a direct count can take. |

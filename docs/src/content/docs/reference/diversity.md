@@ -45,3 +45,21 @@ depends on every repertoire passed, so compare profiles from one call.
 `resampling_band(lo=5, hi=95)` returns the `lower`, `median` and `upper` profile of each
 repertoire over its resamples. It describes how much the result moves between resamples; it is
 not a confidence interval for the repertoire's true diversity.
+
+## What the call returns
+
+A `DepthMatchedProfiles`:
+
+| Field | Meaning |
+|---|---|
+| `profiles` | An array of (repertoires × resamples × orders): the Hill number of each resample's model at each order. |
+| `orders`, `n_orders` | The Hill orders, and how many there are. |
+| `depth` | The common depth every resample draws: the smallest total count among the repertoires. |
+| `n_repertoires`, `n_bootstraps` | How many repertoires were compared, and the resamples drawn from each. |
+| `weighting`, `seed`, `config` | The weighting used, the seed the draws came from, and the model configuration of every resample. |
+| `n_templates`, `n_distinct` | Each repertoire's total count and its number of distinct sequences. |
+| `n_distinct_drawn` | The number of distinct sequences each resample reached, per repertoire and resample. |
+
+`resampling_band` returns a `ResamplingBand`: `lower`, `median` and `upper`, each an array of
+(repertoires × orders); the percentiles `lo` and `hi` they span; and the `orders`, `depth` and
+`n_bootstraps` of the result they came from.

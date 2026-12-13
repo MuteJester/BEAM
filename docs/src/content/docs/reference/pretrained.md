@@ -24,8 +24,8 @@ your own sequences in the meantime ([Building a model](/BEAM/guides/build-a-mode
 :::
 
 `load_pretrained(name, *, progress=True)` and `pretrained_path(name, *, progress=True)` print
-download progress; `progress=False` silences it. `pretrained_models()` returns, for each model,
-its `name`, `release`, `file`, `bytes`, `sha256`, `format`, `description`, `urls`, `doi`,
+download progress; `progress=False` silences it. `pretrained_models()` returns a
+`PretrainedModel` for each model, with its `name`, `release`, `file`, `bytes`, `sha256`, `format`, `description`, `urls`, `doi`,
 `citation`, `license` and `built_with`.
 
 ## Download and checking

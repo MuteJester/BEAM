@@ -27,6 +27,11 @@ that length, without sampling.
 | `count("FWY", 2, 4)` | between 2 and 4 positions, inclusive, hold one of the residues. |
 | `a & b`, `a \| b`, `~a` | both, either, not. |
 
+`q.condition(length)` returns a `Condition`. Besides the builders it has `length` and
+`alphabet`; `pattern()`, the pinned positions as a string with a letter where a residue is
+fixed; `is_free`, true while nothing has been narrowed; and `needs_product`, true once the
+condition holds a motif, a count or a combination, which is when `q.cost(c)` is worth reading. `q.model` is the model the answers come from.
+
 Position restrictions (`at`, `oneof`, `exclude`, `run`) cost nothing extra. Motifs and counts
 (`contains`, `count`) and `|`, `~` multiply the cost by the size of the pattern's automaton;
 `q.cost(c)` returns the states, edges and bytes needed, in advance.

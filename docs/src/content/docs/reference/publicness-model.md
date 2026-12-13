@@ -38,3 +38,4 @@ contains a sequence of probability $p$ with probability $1 - (1 - p)^d$. See
 | `n_repertoires` | Number of repertoires in the cohort. |
 | `n_depth_groups`, `depth_groups()` | How many depth groups are used, and their representative depths with how many repertoires each stands for. |
 | `depth_spread` | Widest ratio of depths within a group; 1.0 means no grouping. |
+| `k_fft` | The number of points `pmf` evaluates the generating function at to invert it. |

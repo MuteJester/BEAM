@@ -27,6 +27,7 @@ Set it before starting work, not while another thread is computing.
 
 ```python
 BEAM.parallel_plan()         # what the default resolved to, and from what
+BEAM.available_cores()       # the cores BEAM estimates are free right now
 ```
 
 For a benchmark or a figure you want to reproduce exactly, pin the machine estimate with the

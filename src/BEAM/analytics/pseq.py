@@ -22,7 +22,7 @@ from .._simulation_result import SimulationResult
 
 
 class PseqAnalysis:
-    """Spectrum and diversity analytics, under the names the graph models use.
+    """Spectrum and diversity analytics of one model.
 
     Returned by :meth:`BeamModel.pseq_analysis`. Everything here is exact dynamic
     programming over the trellis or arithmetic on a reconstructed spectrum;
@@ -262,8 +262,8 @@ class PseqAnalysis:
         """``{length: {counting, generated, mean_surprisal, variance}}``.
 
         ``counting`` sums to the support size and ``generated`` to 1, which is
-        what makes this a decomposition rather than a summary. Keyed by length
-        and spelled as the graph models spell it.
+        what makes this a decomposition rather than a summary. Keyed by
+        length.
         """
         lm = self.model.length_marginals()
         out = {}
@@ -283,8 +283,7 @@ class PseqAnalysis:
         """Mellin derivatives grouped by sequence length, at any ``q``.
 
         For length ``L``, element ``r`` is
-        ``sum_{len(s)=L} P(s)**q * ln(P(s))**r`` — the unnormalised jet the
-        graph models return, so pipeline code reads across unchanged.
+        ``sum_{len(s)=L} P(s)**q * ln(P(s))**r``, the unnormalised jet.
 
         Exact at every ``(q, order)``: :meth:`BeamModel.length_moments` supplies
         each length's share of the ``q``-tilted law and its conditional

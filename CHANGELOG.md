@@ -187,6 +187,12 @@ exceptions are listed under Changed.
   comments no longer explain a name or a default by another project, and none
   points at a file outside the repository. Every public method and property
   now has a docstring; eleven had none.
+- **The reference pages cover the whole public API.** A new page,
+  "BeamModel: advanced methods", documents the surprisal distribution, power
+  sums at any order, the probability spectrum, calibration objects,
+  `attribute`, `ScaleIndex`, `fit_alpha` and the model's layout; the Mixture,
+  likelihood, distance, diversity, insights, query, publicness, runtime and
+  published-models pages gained the methods and result types they lacked.
 
 ### Fixed
 - A model tempered very hard could lose lengths: `tempered(1000)` of a

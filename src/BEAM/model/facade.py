@@ -395,8 +395,7 @@ class BeamModel:
     ) -> BeamModel:
         """Train from a delimited text file without materialising it.
 
-        The file the graph builders in this library take: one record per line,
-        ``sequence<TAB>abundance``. A line with only one field is read as an
+        One record per line, ``sequence<TAB>abundance``. A line with only one field is read as an
         abundance of 1, so a plain list of sequences works too.
 
         Args:
@@ -575,11 +574,11 @@ class BeamModel:
 
     @property
     def n_states(self) -> int:
-        """Nodes per layer of the DAG, ``21 ** order``.
+        """Nodes per layer of the DAG: ``(n_residues + 1) ** order``, which is
+        ``21 ** order`` for amino acids and ``6 ** order`` for nucleotides.
 
-        A state holds exactly the residues one context needs. It was
-        ``max(order, 3)`` while a second expert of fixed order 3 existed,
-        because a narrower state could not have supplied its context.
+        A state holds exactly the residues one context needs, and the extra
+        symbol is the sentinel that pads contexts at the start.
         """
         return int(_c.n_states(self._g))
 
@@ -2675,7 +2674,7 @@ class BeamModel:
 
     # ── Length-conditioned anomaly scoring ──────────────────────
 
-    # ── Spectrum analytics under the graph models' names ────────
+    # ── Insights and spectrum analytics ─────────────────────────
 
     @property
     def insights(self):
@@ -2696,9 +2695,7 @@ class BeamModel:
     def pseq_analysis(self) -> PseqAnalysis:
         """An :class:`PseqAnalysis` over this model.
 
-        The accessor the graph models in this library expose, so spectrum,
-        discovery and length-marginal code written against
-        ``graph.pseq_analysis()`` reads across to BeamModel unchanged. The object
+        Spectra, discovery curves and per-length summaries. The object
         caches its reconstructions, so asking for the same spectrum twice
         costs one transport.
 

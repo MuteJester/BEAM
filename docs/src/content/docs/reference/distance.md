@@ -29,6 +29,8 @@ distance itself is always complete.
 
 ## Result
 
+`compare` returns a `DistanceComparison`.
+
 | Field | Meaning |
 |---|---|
 | `distance` | The distance; 0 for identical models. |
@@ -45,6 +47,18 @@ distance itself is always complete.
 `length_squared_distance + pattern_squared_distance` equals `squared_distance`, and the
 returned patterns plus `remainder` equal the pattern part, both to floating-point precision.
 
+The result also records what was compared: `alphabet`, `order`, `width` and `top_k`; `model_p`
+and `model_q`, a `ModelSnapshot` of each model (`alphabet`, `order`, `max_length`, `n_observed`,
+`total_weight`, `config`); and `scratch_bytes`, the working memory the comparison used.
+
+The entries of `lengths`, `windows` and `patterns` are small records:
+
+| Record | Fields |
+|---|---|
+| `LengthContribution` | `length`; `p` and `q`, the length's probability in each model; `contribution`, the length term; `pattern_contribution`, the pattern term at that length; `squared_distance`, their sum. |
+| `WindowContribution` | `length`, `start`, `width` and `end` of the window (`end` is not included), and its `contribution`. |
+| `PatternContribution` | `length`, `start`, `end`, `width` and `word`; `conditional_p` and `conditional_q`; `delta`, their difference; `direction`; and `contribution`. |
+
 ## Grouping overlapping patterns
 
 `result.group_overlaps(min_overlap=None)` joins overlapping returned patterns into longer
@@ -53,3 +67,11 @@ length and in the same direction, overlapping by at least `min_overlap` letters 
 `width − 1`) with no conflicting letter. Each group has `length`, `start`, `consensus`,
 `direction`, `members`, `contribution` (the sum of its members) and `probabilities(a, b)`, the
 consensus's probability in each model.
+
+It returns a `GroupedDistanceComparison`, which carries the original `comparison`, the
+`min_overlap` used and the `groups`, and repeats the totals of the comparison (`distance`,
+`squared_distance`, `coverage` and the rest). Each group is a `PatternGroup`, with `end` and
+`width` beside the fields above. `probabilities(a, b)` returns a `PatternProbabilities`:
+`conditional_p` and `conditional_q`, the consensus's probability given the length in each model
+(`None` where a model does not produce that length); `length_p` and `length_q`, the length's
+probability in each; and `p` and `q`, the products.

@@ -12,6 +12,10 @@ from BEAM import BeamModel
 A probability distribution over amino-acid or nucleotide sequences, built from their counts. See
 [Building a model](/BEAM/guides/build-a-model/) for a walk-through.
 
+This page lists the methods most work needs. The distribution of surprisal, power sums at any
+order, the probability spectrum and the model's internal layout are on
+[BeamModel: advanced methods](/BEAM/reference/beammodel-advanced/).
+
 ## Constructor
 
 ```python
@@ -49,6 +53,8 @@ conserved start and end residues.
 
 A `Builder` takes batches with `b.observe(sequences, abundances=None)`; `b.build()` returns the
 model and closes the builder, and `b.snapshot()` returns the model so far and keeps it open.
+While it accumulates, `n_observed`, `n_skipped`, `total_weight`, `n_nonzero_cells` and
+`memory_bytes` report what it holds.
 
 ## Scoring
 
