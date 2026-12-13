@@ -183,6 +183,10 @@ exceptions are listed under Changed.
   32-bit row index. Both configuration errors now name the alphabet whose
   limit they quote, for `order` as well as `max_length`; the order limits are
   further apart (4 for amino acids, 9 for nucleotides) than the length limits.
+- **Documentation describes BEAM in its own terms.** Docstrings and header
+  comments no longer explain a name or a default by another project, and none
+  points at a file outside the repository. Every public method and property
+  now has a docstring; eleven had none.
 
 ### Fixed
 - A model tempered very hard could lose lengths: `tempered(1000)` of a
