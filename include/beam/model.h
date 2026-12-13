@@ -67,13 +67,8 @@
  *
  * BEAM is a separate model, not a FlashBack variant. It keeps the geometric
  * insight the FlashBack peel exposed on amino acids (distance from each
- * terminus is the informative coordinate) and drops the token fusion, which
- * measurement showed costs ~900x the parameters for ~1% of the information.
+ * terminus is the informative coordinate) and drops the token fusion.
  * Nothing in the FlashBack implementation is changed or shared.
- *
- * Reference implementation and the measurements behind every default:
- * `.private/edge/METHOD.md`, a working-tree document that is not shipped
- * with the package. Every number quoted in these comments comes from it.
  */
 #ifndef BEAM_MODEL_H
 #define BEAM_MODEL_H
@@ -229,8 +224,7 @@ typedef enum {
 
 /**
  * Build-time configuration. `beam_model_config_default()` fills this with
- * the values measured in `.private/edge/METHOD.md` (working tree, not
- * shipped); change a field only with a
+ * the defaults named on each field below; change a field only with a
  * measurement to justify it.
  */
 typedef struct {

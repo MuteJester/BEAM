@@ -456,8 +456,8 @@ else:
   elif _new_unplanned:
       # The one that matters most. A region added without the macro runs at
       # omp_get_max_threads(), which is one thread per core -- between 1.7x and
-      # 3814x the optimum by the measurements in .private/parallelism, and
-      # bimodal, so it is unpredictable as well as slow.
+      # 3814x the optimum on the three machines measured (the account is in
+      # plan.h), and bimodal, so it is unpredictable as well as slow.
       fail.append("new unplanned GIL region")
       print(f"  FAIL  {len(_new_unplanned)} new region(s) drop the GIL and "
             f"resolve no thread plan:")

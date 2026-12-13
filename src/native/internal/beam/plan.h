@@ -20,7 +20,7 @@
  * the old default is unpredictable as well as slow. No constant fraction of
  * the core count fixes it either -- half the cores is 301x worse than serial
  * on a saturated 48-core node. The governing quantity is FREE cores, and the
- * optimum is about half of them. See .private/parallelism/ for the data.
+ * optimum is about half of them.
  */
 #ifndef BEAM_INTERNAL_PLAN_H
 #define BEAM_INTERNAL_PLAN_H

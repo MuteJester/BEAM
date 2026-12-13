@@ -215,10 +215,10 @@ BeamError beam_mixture_log_power_product_by_length(
  * maxima chosen for numerical range, so splitting the total along them is
  * GAUGE-DEPENDENT: it would sum correctly while carrying no invariant meaning,
  * and three sweeps rescaled by three different maxima could not be compared
- * term by term. That is the defect recorded against the score-share
- * decomposition in `.private/divergence_geometry/04_refuted.md`, which summed
- * correctly and told a different mechanistic story from the chain rule on the
- * same models. A ratio of sums depends on nothing but the model.
+ * term by term. That is the defect an earlier score-share decomposition
+ * had: it summed correctly and told a different mechanistic story from the
+ * chain rule on the same models. A ratio of sums depends on nothing but the
+ * model.
  *
  * `*out_sink` is the final edge into the sink, which closes the last residue's
  * backward term and is NOT commensurable with the positions: report it apart.

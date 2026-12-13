@@ -212,7 +212,7 @@ def gil_regions(root: Path) -> tuple[list[str], list[str], list[str]]:
     profiled"): fitting peaks at 1.18x on 3 threads at order 2 and 1.67x on
     6 at order 3, and DEGRADES past 8 -- 0.46x and 0.91x at sixteen -- so
     the old default of one thread per core was the worst point on both
-    curves. See .private/parallelism/fitting/.
+    curves.
 
     The baseline stays because the check is not about today's count: a NEW
     unplanned region fails, so a future entry point cannot quietly skip the

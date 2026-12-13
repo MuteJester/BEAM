@@ -66,3 +66,31 @@ def test_every_path_under_tests_that_a_source_names_exists():
                     stale.append(
                         f"{path.relative_to(ROOT).as_posix()}:{number}: {pointer}")
     assert stale == [], "\n".join(stale)
+
+
+#: The code and documentation that ship or are read as part of the package.
+#: `.private/` is an ignored working folder: a reader of the repository cannot
+#: open a path under it, so a comment that sends them there sends them nowhere.
+#: The verification scripts and dated records are outside this: they describe
+#: how the project was worked on, and some of them say where.
+PUBLISHED = ("src", "include", "tests", "docs/src")
+
+PRIVATE_POINTER = re.compile(r"(?<![\w)\]])\.private/")
+
+
+def test_no_published_source_points_into_the_private_folder():
+    found = []
+    for where in PUBLISHED:
+        base = ROOT / where
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            rel = path.relative_to(ROOT).as_posix()
+            if (not path.is_file() or path.suffix not in SUFFIXES
+                    or "__pycache__" in rel or "node_modules" in rel):
+                continue
+            for number, line in enumerate(
+                    path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if PRIVATE_POINTER.search(line):
+                    found.append(f"{rel}:{number}: {line.strip()[:90]}")
+    assert found == [], "\n".join(found)

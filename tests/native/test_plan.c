@@ -17,8 +17,7 @@
  * alone ran 186x worse than serial on a saturated node -- and BEAM's own
  * scaling bounds it from above, eight capturing 93-100% of each call's peak.
  * An earlier draft of this file described an `available / 2` rule, which the
- * cross-core-count sweep refuted at 301x and 2275x worse than serial. The
- * numbers are in .private/parallelism/phase0/.
+ * cross-core-count sweep refuted at 301x and 2275x worse than serial.
  */
 #define _GNU_SOURCE          /* setenv/unsetenv under -std=c11 */
 
