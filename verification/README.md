@@ -1,7 +1,7 @@
 # Verification
 
 Evidence for the reorganization, tracked in the repository rather than left in
-an ignored directory. It was in `.private/` until a reviewer pointed out that
+an ignored directory. It was in one until a reviewer pointed out that
 `git clean -fdx` would have destroyed the only copies.
 
 ## Which interpreter

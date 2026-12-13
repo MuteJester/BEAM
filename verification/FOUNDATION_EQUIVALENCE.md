@@ -7,7 +7,7 @@ Recorded 2026-08-27, before Phase 4 of the reorganization.
 | | EDGE-era | BEAM |
 |---|---|---|
 | host | ig03 | ig05 |
-| file | `/home/bcrlab/thomas/edge_data/edge_full_strict.edge` | `~/beam_work/models/beam_full_strict.beam` |
+| file | `edge_full_strict.edge` | `beam_full_strict.beam` |
 | built by | LZGraphs, 2026-08-26 | BEAM commit 9117dd3, 2026-08-27 |
 | compiler | gcc on ig03 | gcc 11.5.0 on ig05 |
 | size | 701,713,116 | 701,713,116 |
@@ -64,5 +64,4 @@ again is the check. It is stronger than comparing figures, because a figure
 can absorb a last-bit change without visibly moving.
 
 Also worth recording: ig05 (gcc 11.5.0, Python 3.11) reproduces the full
-`.private/baseline/check.py` bit-identically, including the saved-model
-sha256. Cross-compiler reproducibility is not assumed here, it is measured.
+baseline check bit-identically, including the saved-model sha256. Cross-compiler reproducibility is not assumed here, it is measured.

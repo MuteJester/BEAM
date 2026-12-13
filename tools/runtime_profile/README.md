@@ -5,7 +5,7 @@ work can be done without fearing regression: every run is stamped with the
 commit it measured, and every run stores what each function *returned*, not
 just how long it took.
 
-The scripts are tracked; everything they PRODUCE is not. `runs/`, `cache/` and `TIMINGS.md` are gitignored, so a measurement stays on the machine that took it while the tool that took it travels with the repository. They used to live in `.dev/`, untracked, which meant a fix to the methodology reached no other machine.
+The scripts are tracked; everything they PRODUCE is not. `runs/`, `cache/` and `TIMINGS.md` are gitignored, so a measurement stays on the machine that took it while the tool that took it travels with the repository. They used to be untracked, which meant a fix to the methodology reached no other machine.
 
 ## Why the return values are stored
 
@@ -52,10 +52,26 @@ are measured. `foundation` is built once by `build_foundation.py` and cached;
 its build timings are carried forward from that cache and its `load` is
 measured live.
 
+## Input data
+
+The repertoires the tiers are built from are not part of the repository. Point
+`BEAM_PROFILE_DATA` at a folder that holds them:
+
+```
+$BEAM_PROFILE_DATA/
+  10x_vdj/<donor>/all_contig_annotations.csv      tiny and small
+  release_20260812_censored/
+    tcrb_human_cdr3_abundance_productive_maxlen27_censored.parquet    foundation
+    tcrb_human_repertoires_20260812.tsv                               foundation
+```
+
+A script that needs a file the folder lacks stops and names it.
+
 ## Usage
 
 ```bash
 V=.venv/bin/python
+export BEAM_PROFILE_DATA=/path/to/data
 
 # baseline, before touching anything
 $V tools/runtime_profile/profile.py --tiers tiny,small --reps 3

@@ -1618,8 +1618,8 @@ it fails if the addressing in `indexing.h` moves.
 
 ### Where the check came from
 
-`.private/manuscript/figures/.../parameter_discovery` already had this
-reasoning and its own brute-force verifier, written when the figure was built.
+The manuscript's figure work already had this reasoning and its own
+brute-force verifier, written when the figure was built.
 It was the only place that knew, and it ran only when the figure ran. The
 check now lives in the test suite; the figure asserts agreement with
 `metadata()` instead of keeping a second, separately-verified opinion.
@@ -2478,8 +2478,8 @@ regression tests and all 28 native mixture tests passed.
 No numerical baselines were rewritten. The 78 numerical keys, saved-model
 bytes, thread independence and 411 independent enumeration checks passed
 before reconciling the inventories; the surface checks then passed separately.
-The fingerprint pilot's validation logs and exact additions are recorded under
-`.private/likelihood_studies/56_gapped_fingerprint/`.
+The fingerprint pilot's validation logs and exact additions are kept with the
+pilot's working files, outside the repository.
 
 # Why the pytest inventory moved for the swept power sums
 
@@ -3312,7 +3312,7 @@ which is one thread per core: the default `plan.h` exists to stop asking for.
 Measured on this 16-core box with 15 cores free, `BEAM.parallel_plan()`
 reports `plan: 8` while `effective_threads()` is 16, so an analytics call runs
 8 and `py_observe` runs 16. On the saturated 48-core node it asks for 48,
-which `.private/parallelism` measures at 301x worse than serial at half that.
+which was measured at 301x worse than serial at half that.
 
 `model_bindings.c`'s 14 are the expensive half of the library: `py_observe`,
 `py_finalize`, `py_build`, `py_load`, `py_save`, `py_temper`, `py_posterior`,
@@ -3425,7 +3425,7 @@ binary is the point of the numeric baselines, not a contradiction of them.
 > only**, for now; fitting keeps today's behaviour until it is profiled. |
 
 Matched-sample sweep, 5 processes per thread count, median of medians, on the
-16-core desktop at load 2.8-6.5 (`.private/parallelism/fitting/`):
+16-core desktop at load 2.8-6.5:
 
 | threads | order 2 | order 3 |
 |---|---|---|
@@ -6342,9 +6342,9 @@ would have missed `spectrum_pooled`'s shared allocation.
 
 Known and deliberately not addressed here: `spectrum_bytes` accounts for 7 of
 `spec_work_new`'s 15 allocations, and the row pool it charges at `2 * maxlive`
-is about twice the measured peak (one layer). Both are recorded in
-`.private/memory_observability/DESIGN.md`; completing the figure moves it, and
-moving it changes what is refused, so it is its own piece of work.
+is about twice the measured peak (one layer). Both are known; completing the
+figure moves it, and moving it changes what is refused, so it is its own piece
+of work.
 
 # Why the C test inventory was re-recorded for the shared cell terms
 

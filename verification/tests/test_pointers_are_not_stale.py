@@ -68,41 +68,40 @@ def test_every_path_under_tests_that_a_source_names_exists():
     assert stale == [], "\n".join(stale)
 
 
-#: The code and documentation that ship or are read as part of the package,
-#: and the verification scripts that run on it.
-PUBLISHED = ("src", "include", "tests", "docs/src", "benchmarks")
-
 #: Working folders that `.gitignore` keeps out of the repository. A reader
 #: cannot open a path under one, so a comment that sends them there sends them
 #: nowhere, and code that reads one runs on the author's machine only. What is
-#: worth pointing at is worth writing where the pointer is, or publishing.
-#:
-#: Not covered: the dated records under `verification/` (`*.md`), which are
-#: accounts of how the project was worked on and say where, and
-#: `tools/runtime_profile`, whose scripts read their input data from one of
-#: these folders by design.
-IGNORED_POINTER = re.compile(r"(?<![\w)\]])\.(?:private|dev|research)/")
+#: worth pointing at is worth writing where the pointer is, or publishing; data
+#: a script needs is named by whoever runs it.
+IGNORED_POINTER = re.compile(r"(?<![\w)\]])\.(?:private|dev|research)\b")
+
+#: Everything in the repository that is text, wherever it is.
+EVERYWHERE = ("src", "include", "tests", "docs/src", "docs/tools", "docs/examples",
+              "benchmarks", "tools", "verification", ".github")
 
 
-def _published_files():
-    for where in PUBLISHED:
+def _published_files(folders=EVERYWHERE):
+    """Sources, documentation and the dated records alike. The one file left
+    out is this one, which has to spell the folders to look for them."""
+    here = Path(__file__).resolve()
+    for where in folders:
         base = ROOT / where
         if not base.exists():
             continue
         for path in sorted(base.rglob("*")):
             rel = path.relative_to(ROOT).as_posix()
-            if (path.is_file() and (path.suffix in SUFFIXES or path.suffix == "")
+            if (path.is_file() and path.resolve() != here
+                    and (path.suffix in SUFFIXES or path.suffix in ("", ".sh", ".mdx", ".mjs", ".json"))
                     and "__pycache__" not in rel and "node_modules" not in rel
-                    and "/runs/" not in rel):
+                    and "/runs/" not in rel and "/cache/" not in rel
+                    and "/dist/" not in rel and "/.astro/" not in rel):
                 yield path
-    # The gate's own scripts, but not its tests (which quote these folders as
-    # data, this file included) and not its records.
-    for path in sorted((ROOT / "verification").iterdir()):
-        if path.is_file() and path.suffix in (".py", ""):
+    for path in sorted(ROOT.glob("*.md")) + sorted(ROOT.glob("*.toml")) + [ROOT / "Makefile", ROOT / "setup.py"]:
+        if path.is_file():
             yield path
 
 
-def test_no_published_source_points_into_an_ignored_working_folder():
+def test_nothing_in_the_repository_points_into_an_ignored_working_folder():
     found = []
     for path in _published_files():
         rel = path.relative_to(ROOT).as_posix()
@@ -119,14 +118,17 @@ def test_no_published_source_points_into_an_ignored_working_folder():
 #: BEAM is described in its own terms. Some of its text used to explain a
 #: name, a default or a convention by what an earlier project did, which tells
 #: a reader of this repository nothing they can look up.
+#:
+#: This one covers the code and the documentation, not the dated records under
+#: `verification/`: one of those is the comparison of BEAM's foundation model
+#: with the build that preceded it, and has to say what that build was.
 OTHER_PROJECT = re.compile(r"flashback|lzgraph", re.IGNORECASE)
+DESCRIBED = ("src", "include", "tests", "docs/src", "docs/examples", "benchmarks", "tools")
 
 
 def test_no_published_source_explains_itself_by_another_project():
     found = []
-    paths = list(_published_files()) + [ROOT / "README.md", ROOT / "CONTRIBUTING.md",
-                                        ROOT / "CHANGELOG.md"]
-    for path in paths:
+    for path in _published_files(DESCRIBED):
         rel = path.relative_to(ROOT).as_posix()
         try:
             lines = path.read_text(encoding="utf-8").splitlines()

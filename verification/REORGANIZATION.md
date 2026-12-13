@@ -1,14 +1,16 @@
 # Reorganization progress
 
-Executing `.private/REPOSITORY_REORGANIZATION_PLAN.md`. One phase per commit.
-Baseline artifacts live in `.private/baseline/`.
+Executing the repository reorganization plan, a working document that is not
+part of the repository. One phase per commit. The baseline artifacts were kept
+in a working folder while this was written; they are `verification/baseline/`
+now, and the check is `verification/check.py`.
 
 ## Validation gate (run after every phase)
 
 ```bash
 make clean && make test          # 66 C cases
 python -m pytest tests -q        # 278 cases
-python3 .private/baseline/check.py   # bit-identity vs baseline/numeric.json
+python3 verification/check.py    # bit-identity vs baseline/numeric.json
 ```
 
 For a phase that only moves declarations between headers, there is a stronger
@@ -93,7 +95,7 @@ which makes it useless as a gate.
 What replaces it, in increasing order of authority:
 
 1. `make test` and `pytest`.
-2. `.private/baseline/check.py` -- 78 quantities as hex floats, plus the
+2. The baseline check -- 78 quantities as hex floats, plus the
    saved-model sha256 and thread independence.
 3. Rebuild the 927M foundation on ig05 and compare the file sha256 against
    `3aa59ba3dd7b6f95cdb1f2ad4d43b5bc30f7260ebbc9d03fd2d70a628c553dae`.
@@ -182,7 +184,7 @@ that also moved the Python tests and the docs.
 ## Summary for review
 
 Twelve commits, from 321739a to here. Every phase gated on 66 C tests, the
-Python suite, and `.private/baseline/check.py`. Every native phase also gated
+Python suite, and the baseline check. Every native phase also gated
 on rebuilding the 927M-sequence foundation and comparing the file sha256; it
 was identical at phases 4, 5, 6, 7, 8 and after phases 9-11.
 
@@ -233,10 +235,10 @@ Run after Phase 11, all clean:
   outside the checkout, compatibility modules resolve. Previously only the
   sdist had been checked.
 - **External C consumer**: compiles against `include/beam/` alone.
-- Dead `.private/edge/` links repaired: the methodology document and prototype
-  source were recovered from LZGraphs into this repo's working tree, and the
-  four references now say the document is working-tree only and not shipped,
-  so a reader of the public repo is not sent after a missing file.
+- Four comments cited the prototype's methodology document, which was not in
+  the repository. They were first marked as pointing at a working document,
+  and later removed, so a reader of the public repo is not sent after a
+  missing file.
 - `an BeamModel` -> `a BeamModel` in five places, including one error message
   and the test that matches it. That grammar error was introduced by the
   rename; the original read `an EDGE`.
