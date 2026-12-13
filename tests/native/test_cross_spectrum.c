@@ -204,6 +204,96 @@ static void test_a_source_of_lower_order_is_read_as_its_distribution(void) {
     PASS();
 }
 
+/* A model long enough that a budget with no room for its rows' homes still
+ * has room for a walk: the homes grow with the longest length and the walk's
+ * histograms with the bins asked for. */
+static BeamModel *build_long(uint32_t order, const char **seqs, uint32_t n) {
+    BeamModelConfig cfg;
+    beam_model_config_default_for(BEAM_ALPHABET_NT, &cfg);
+    cfg.order = (uint8_t)order;
+    cfg.max_length = 24u;
+    cfg.sparse = true;
+    BeamModel *m = beam_model_new(&cfg);
+    if (!m) return NULL;
+    if (beam_model_observe(m, seqs, NULL, n) != BEAM_OK
+        || beam_model_finalize(m) != BEAM_OK) {
+        beam_model_destroy(m);
+        return NULL;
+    }
+    return m;
+}
+
+/**
+ * The walk reads both models through their rows' homes, and reads the same
+ * rows.
+ *
+ * Every layer of the walk asks each model for the rows of the states it has
+ * reached, and on a sparse model a row nothing was observed at is found by
+ * walking down the hierarchy to its nearest observed ancestor. The whole-model
+ * analytics resolve every row once and keep the answers in the model's cache
+ * (`beam_rows_view`); this walk did not, and walked again at every layer of
+ * every call -- for the source too, which a method that tests thousands of
+ * families against one background reads thousands of times.
+ *
+ * Two things are held, as they are for every other reader. That it is not
+ * different: with the budget set so that neither cache has room for the
+ * homes, the walk reads the models as it always did, and with room it reads
+ * through the views; the weights must be the same bytes. And that each run
+ * took the path it is meant to stand for, so the comparison cannot pass by
+ * comparing a path with itself.
+ */
+static void test_the_walk_reads_both_models_through_their_homes(void) {
+    enum { KEEP = 12 };
+    const uint64_t budget = beam_model_memory_budget();
+    BeamModel *a = build_long(2, NT, N_NT);
+    BeamModel *b = build_long(2, BG, N_BG);
+    ASSERT_MSG(a && b, "model did not build");
+    ASSERT_MSG(!beam_live_cache_holds_homes(a) && !beam_live_cache_holds_homes(b),
+               "homes held before any reader");
+
+    /* Three calls: the capped tail split and rounded down, and a whole grid. */
+    double got[2][3][KEEP], lost[2] = { -1.0, -1.0 };
+    bool ok[2] = { true, true }, held[2][2];
+    for (int homed = 0; homed < 2; ++homed) {
+        /* A quarter of the budget is the cache's bound: four times the homes,
+         * less a little, is the largest budget with no room for them. */
+        if (!homed) beam_model_set_memory_budget(4u * beam_row_home_bytes(a) - 4u);
+        ok[homed] = ok[homed]
+            && beam_model_cross_lower_tail(a, b, 7u, 1.0, KEEP, false,
+                                           got[homed][0]) == BEAM_OK
+            && beam_model_cross_lower_tail(a, b, 7u, 1.0, KEEP, true,
+                                           got[homed][1]) == BEAM_OK
+            && beam_model_cross_spectrum(a, b, 7u, KEEP, 2.5, got[homed][2],
+                                         &lost[homed], NULL) == BEAM_OK;
+        held[homed][0] = beam_live_cache_holds_homes(a);
+        held[homed][1] = beam_live_cache_holds_homes(b);
+        if (!homed) {
+            beam_model_set_memory_budget(budget);
+            beam_live_cache_drop(a);
+            beam_live_cache_drop(b);
+        }
+    }
+    const bool same = memcmp(got[0], got[1], sizeof got[0]) == 0
+                   && lost[0] == lost[1];
+    double mass = 0.0;
+    for (int i = 0; i < KEEP; ++i) mass += got[1][2][i];
+    if (!ok[0] || !ok[1])
+        printf("    walked ok=%d, homed ok=%d [%s]\n", ok[0], ok[1],
+               beam_error_message());
+    beam_model_destroy(a);
+    beam_model_destroy(b);
+    ASSERT_MSG(ok[0] && ok[1], "a walk was refused or failed");
+    ASSERT_MSG(mass > 0.0, "the grid holds no mass, so equal bytes prove "
+                           "nothing");
+    ASSERT_MSG(!held[0][0] && !held[0][1],
+               "homes were held with no room for them, so the reference is "
+               "not the walk it is meant to be");
+    ASSERT_MSG(held[1][0], "the walk left the scored model's homes unresolved");
+    ASSERT_MSG(held[1][1], "the walk left the source's homes unresolved");
+    ASSERT_MSG(same, "the weights changed with how the rows were found");
+    PASS();
+}
+
 static void test_a_pair_that_cannot_be_compared_is_refused(void) {
     BeamModel *a = build(BEAM_ALPHABET_NT, 2, true, NT, N_NT);
     BeamModel *o3 = build(BEAM_ALPHABET_NT, 3, true, NT, N_NT);
@@ -490,6 +580,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_the_mass_is_the_sources_prior_of_the_length);
     RUN_TEST(test_what_cannot_be_spelt_is_counted_beside_the_grid);
     RUN_TEST(test_a_source_of_lower_order_is_read_as_its_distribution);
+    RUN_TEST(test_the_walk_reads_both_models_through_their_homes);
     RUN_TEST(test_a_pair_that_cannot_be_compared_is_refused);
     RUN_TEST(test_a_capped_grid_is_the_uncapped_one_below_the_cap);
     RUN_TEST(test_a_last_step_that_moves_mass_down_is_still_exact);

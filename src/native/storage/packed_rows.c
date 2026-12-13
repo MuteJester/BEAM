@@ -42,17 +42,26 @@ BeamError beam_sparse_pack_cells(BeamSparseRows *t) {
      * Open addressing over slots that hold "value index + 1", so zero means
      * empty and the table needs no separate occupancy array. Sized for the
      * worst case -- every cell distinct -- and abandoned if that many really
-     * do turn up, because then this form would cost more than it saves. */
+     * do turn up, because then this form would cost more than it saves.
+     *
+     * The worst case of THIS table: it cannot hold more distinct values
+     * than it has cells. It used to be the form's own limit whatever the
+     * table held, a megabyte of scratch taken and cleared to learn the few
+     * dozen values of a clonal family's table, eight times a finalize. The
+     * dictionary is filled in order of first appearance either way, so the
+     * packed table is the same bytes. */
     uint64_t cells = 0;
     for (uint32_t s = 0; s < rows; ++s)
         for (uint32_t x = 0; x < R; ++x)
             if (cell_finite(src[(size_t)s * R + x])) cells++;
     if (cells == 0u) return BEAM_OK;
 
+    const size_t most = cells < (uint64_t)BEAM_PACK_MAX_DICT
+                      ? (size_t)cells : (size_t)BEAM_PACK_MAX_DICT;
     size_t slots = 1u;
-    while (slots < (size_t)BEAM_PACK_MAX_DICT * 2u) slots <<= 1;
+    while (slots < most * 2u) slots <<= 1;
     uint32_t *ht = (uint32_t *)calloc(slots, sizeof *ht);
-    double *dict = (double *)malloc((size_t)BEAM_PACK_MAX_DICT * sizeof *dict);
+    double *dict = (double *)malloc(most * sizeof *dict);
     if (!ht || !dict) { free(ht); free(dict);
                         return BEAM_EALLOC("the value-dictionary scratch"); }
 

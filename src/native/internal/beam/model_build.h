@@ -91,4 +91,48 @@ void beam_free_tables(BeamModel *m);
  */
 void beam_finalize_share_row_terms(bool share);
 
+/**
+ * The same for a CELL's term, which depends on the cell only through its
+ * count and its parent's probability: computed once per distinct pair (the
+ * default) or once per cell. The same strengths to the bit, and a switch for
+ * the same reason. Process-wide and not synchronised: for tests only.
+ */
+void beam_finalize_share_cell_terms(bool share);
+
+/**
+ * How many terms of the evidence the prior-strength fit has computed since
+ * the last reset, over every model finalized in the process. What sharing a
+ * term saves is this number, and a test that only compared two builds'
+ * strengths would pass on a switch that did nothing. For tests only.
+ */
+unsigned long long beam_finalize_fit_terms(void);
+void beam_finalize_fit_terms_reset(void);
+
+/**
+ * Three more counts since that reset: evaluations of the evidence the fit
+ * has made, levels the fast search (`BEAM_FIT_FAST`) has fitted, and how
+ * many of those it handed to the standard search. The fast search is held to
+ * being cheaper, to never running unasked and to falling back where it
+ * promises to, and none of the three shows in a model's bytes. For tests.
+ */
+unsigned long long beam_finalize_fit_evaluations(void);
+unsigned long long beam_finalize_fast_searches(void);
+unsigned long long beam_finalize_fast_fallbacks(void);
+
+/**
+ * How many peaks `n` values have: entries strictly above both neighbours, an
+ * end counting with its one. What the fast search asks of its coarse grid
+ * before trusting the best cell -- anything but exactly one goes to the
+ * standard search.
+ */
+uint32_t beam_fit_peaks(const double *values, uint32_t n);
+
+/**
+ * Make the fast search hand every level to the standard one, as it does for
+ * a grid with more than one peak. No small corpus has such a grid, so this is
+ * how a test reaches that branch. Process-wide and not synchronised: for
+ * tests only.
+ */
+void beam_finalize_fast_always_falls_back(bool always);
+
 #endif /* BEAM_INTERNAL_MODEL_BUILD_H */

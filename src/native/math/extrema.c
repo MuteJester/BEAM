@@ -138,6 +138,17 @@ double beam_model_accumulator_max(const BeamModel *m) {
         return 0.0;
     }
     beam_clear_error();
+    /*
+     * Swept once for a model and remembered with its frontiers
+     * (memory/live_cache.c). Every grid spaced automatically starts here --
+     * each spectrum, histogram, calibration and cross-model tail -- and used
+     * to sweep every length again for a number that is a function of the
+     * tables alone. The maximum does not depend on the order it is taken in,
+     * so the first answer is the one any later call would compute.
+     */
+    const BeamModel *const asked = m;
+    double held = 0.0;
+    if (beam_live_cache_accumulator_max(asked, &held)) return held;
     /* Every sweep below reads the same rows; see `beam_rows_view`. */
     BeamModel rows;
     m = beam_rows_view(m, &rows);
@@ -178,7 +189,38 @@ double beam_model_accumulator_max(const BeamModel *m) {
                        "bound would be too low");
         return 0.0;
     }
+    /* Only an answer: a refusal returned above, and a model that generates
+     * nothing has no sweep to spare. */
+    if (hi > 0.0) beam_live_cache_accumulator_max_publish(asked, hi);
     return hi;
+}
+
+/* ── A maximum the caller already knows ──────────────────────── */
+
+BeamError beam_model_supply_accumulator_max(BeamModel *m, double hi) {
+    if (!m) return BEAM_ENULL("model");
+    if (!m->finalized) return BEAM_ENOTBUILT();
+    if (!isfinite(hi) || !(hi > 0.0))
+        return BEAM_ERANGE("%s: the accumulator maximum of a model that "
+                           "generates anything is a positive number of "
+                           "nats, got %g", __func__, hi);
+    if (!beam_live_cache_accumulator_max_supply(m, hi))
+        return BEAM_EALLOC("the model's cache");
+    return BEAM_OK;
+}
+
+BeamHeld beam_model_held_accumulator_max(const BeamModel *m, double *hi) {
+    double v = 0.0;
+    bool supplied = false;
+    if (!m || !m->finalized
+        || !beam_live_cache_accumulator_max_held(m, &v, &supplied))
+        return BEAM_HELD_NOTHING;
+    if (hi) *hi = v;
+    return supplied ? BEAM_HELD_SUPPLIED : BEAM_HELD_COMPUTED;
+}
+
+void beam_model_forget_accumulator_max(BeamModel *m) {
+    if (m) beam_live_cache_accumulator_max_forget(m);
 }
 
 /* ── Surprisal range ─────────────────────────────────────────── */
@@ -267,6 +309,16 @@ BeamError beam_model_surprisal_range(const BeamModel *m,
                                         double *out_min, double *out_max) {
     if (!m) return BEAM_ENULL("model");
     if (!m->finalized) return BEAM_ENOTBUILT();
+    /* Remembered on the same terms as `beam_model_accumulator_max`. */
+    const BeamModel *const asked = m;
+    {
+        double lo = 0.0, hi = 0.0;
+        if (beam_live_cache_surprisal_range(asked, &lo, &hi)) {
+            if (out_min) *out_min = lo;
+            if (out_max) *out_max = hi;
+            return BEAM_OK;
+        }
+    }
     /* Every sweep below reads the same rows; see `beam_rows_view`. */
     BeamModel rows;
     m = beam_rows_view(m, &rows);
@@ -308,6 +360,7 @@ BeamError beam_model_surprisal_range(const BeamModel *m,
     if (best == INFINITY)
         return BEAM_ENOPATHS("no length has a producible sequence, so "
                                  "the surprisal has no range");
+    beam_live_cache_surprisal_range_publish(asked, best, worst);
     if (out_min) *out_min = best;
     if (out_max) *out_max = worst;
     return BEAM_OK;

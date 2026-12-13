@@ -125,6 +125,19 @@ BeamError beam_model_posterior(BeamModel *m, const BeamModel *prior,
     return BEAM_OK;
 }
 
+BeamError beam_model_set_fit(BeamModel *m, BeamFit fit) {
+    if (!m) return BEAM_ENULL("model");
+    if (fit != BEAM_FIT_STANDARD && fit != BEAM_FIT_FAST)
+        return BEAM_ERANGE("%s: the fit is BEAM_FIT_STANDARD or BEAM_FIT_FAST, "
+                           "got %d", __func__, (int)fit);
+    m->fit_mode = (uint8_t)fit;
+    return BEAM_OK;
+}
+
+BeamFit beam_model_fit(const BeamModel *m) {
+    return m ? (BeamFit)m->fit_mode : BEAM_FIT_STANDARD;
+}
+
 BeamError beam_model_set_prior(BeamModel *m, const double *alpha,
                                uint32_t n_alpha, double alpha_length) {
     if (!m) return BEAM_ENULL("model");

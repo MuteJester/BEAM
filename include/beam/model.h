@@ -509,6 +509,45 @@ BeamError beam_model_set_prior(BeamModel *m, const double *alpha,
                                uint32_t n_alpha, double alpha_length);
 
 /**
+ * How a model searches for the strengths it estimates.
+ *
+ * `BEAM_FIT_STANDARD` is the search every model uses unless told otherwise:
+ * a grid a quarter of a decade apart over [1e-3, 1e12] and a golden-section
+ * refinement inside the best cell, about ninety evaluations of the evidence
+ * per level.
+ *
+ * `BEAM_FIT_FAST` maximises the SAME quantity with about a third of the
+ * evaluations: a grid a decade apart, then Brent's method inside the best
+ * cell to the standard search's tolerance. It reaches the same optimum, not
+ * the same double: on clonal families the strengths agree to about 1e-4 in
+ * the log -- as closely as the evidence, nearly flat at its maximum, defines
+ * them -- and the scores to within 1e-4 nats. A level whose coarse grid
+ * shows more than one peak is handed to the standard search, whose answer it
+ * then is to the bit. For a caller that fits thousands of small models and
+ * chooses this model by model.
+ *
+ * Zero is the standard search deliberately: a model made any other way than
+ * by `beam_model_set_fit` uses it.
+ */
+typedef enum {
+    BEAM_FIT_STANDARD = 0,
+    BEAM_FIT_FAST     = 1
+} BeamFit;
+
+/**
+ * Choose how `m` searches for its strengths, from its next fit on. Changes
+ * nothing by itself: the tables stand until something re-finalizes the model.
+ *
+ * The choice is the model's and stays with it through every later change to
+ * its counts. It is NOT part of the configuration and is not saved: a loaded
+ * model uses the standard search, under the strengths its file carries.
+ */
+BeamError beam_model_set_fit(BeamModel *m, BeamFit fit);
+
+/** The search `m` uses. `BEAM_FIT_STANDARD` for a NULL model. */
+BeamFit beam_model_fit(const BeamModel *m);
+
+/**
  * Turn accumulated counts into log-probability tables and compute the
  * per-length partition functions. Must be called before any scoring or
  * analytics entry point. Calling it again after more `observe` calls is
@@ -895,6 +934,45 @@ BeamError beam_model_spectrum(const BeamModel *m,
  * index past its own top. Size grids with this, which covers both.
  */
 double beam_model_accumulator_max(const BeamModel *m);
+
+/**
+ * Where a model's accumulator maximum came from, for
+ * `beam_model_held_accumulator_max`.
+ */
+typedef enum {
+    BEAM_HELD_NOTHING  = 0,   /**< not known: the next call sweeps for it  */
+    BEAM_HELD_COMPUTED = 1,   /**< swept for by `beam_model_accumulator_max` */
+    BEAM_HELD_SUPPLIED = 2    /**< handed over by the caller                */
+} BeamHeld;
+
+/**
+ * Hand a model the value `beam_model_accumulator_max` would sweep for.
+ *
+ * For a caller that already knows it -- it built this same model before --
+ * and builds models faster than it can afford the sweep. Every grid spaced
+ * automatically is then laid out from `hi` as given.
+ *
+ * NOT CHECKED, and it cannot be without the sweep it exists to spare: a
+ * wrong value is a wrong grid, and every tail read off it. What the model
+ * holds, and that it was supplied, is `beam_model_held_accumulator_max`;
+ * `beam_model_forget_accumulator_max` followed by
+ * `beam_model_accumulator_max` recomputes it. The value goes when the tables
+ * change, as everything else a model remembers does.
+ *
+ * Replaces whatever the model held. `hi` must be finite and positive, which
+ * the maximum of a model that generates anything is.
+ */
+BeamError beam_model_supply_accumulator_max(BeamModel *m, double hi);
+
+/**
+ * What the model holds for its accumulator maximum, and where it came from.
+ * `*hi` is written unless the answer is `BEAM_HELD_NOTHING`. Sweeps nothing.
+ */
+BeamHeld beam_model_held_accumulator_max(const BeamModel *m, double *hi);
+
+/** Forget the accumulator maximum, computed or supplied. The next
+ * `beam_model_accumulator_max` sweeps for it. */
+void beam_model_forget_accumulator_max(BeamModel *m);
 
 /**
  * @brief One model's surprisal spectrum under ANOTHER model's draws.

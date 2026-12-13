@@ -107,9 +107,12 @@ beam_model_explain
 beam_model_explain_batch
 beam_model_file_provenance_span
 beam_model_finalize
+beam_model_fit
+beam_model_forget_accumulator_max
 beam_model_freeze_counts
 beam_model_frozen_bytes
 beam_model_frozen_table
+beam_model_held_accumulator_max
 beam_model_hill_number
 beam_model_is_finalized
 beam_model_length_derivatives
@@ -150,6 +153,7 @@ beam_model_radix
 beam_model_release_frozen
 beam_model_sample
 beam_model_save
+beam_model_set_fit
 beam_model_set_lengths
 beam_model_set_memory_budget
 beam_model_set_prior
@@ -158,6 +162,7 @@ beam_model_spectra_by_length
 beam_model_spectrum
 beam_model_spectrum_pair
 beam_model_subtract
+beam_model_supply_accumulator_max
 beam_model_surprisal_by_depth
 beam_model_surprisal_cumulants
 beam_model_surprisal_moments

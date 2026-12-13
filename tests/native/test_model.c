@@ -84,9 +84,10 @@ static long g_alloc_fail_at = -1;      /* -1 = never fail */
 static long g_alloc_refused = 0;       /* how many calls it has failed */
 static bool g_alloc_counting = false;  /* sum what is asked for, when set */
 static unsigned long long g_alloc_asked = 0;
+static unsigned long long g_alloc_calls = 0;   /* and how many times */
 
 void *__wrap_malloc(size_t n) {
-    if (g_alloc_counting) g_alloc_asked += n;
+    if (g_alloc_counting) { g_alloc_asked += n; g_alloc_calls++; }
     if (g_alloc_fail_at >= 0) {
         if (g_alloc_fail_at == 0) { g_alloc_refused++; return NULL; }
         g_alloc_fail_at--;
@@ -2651,6 +2652,164 @@ static void test_the_strengths_do_not_depend_on_sharing_a_rows_term(void) {
     PASS();
 }
 
+/* Whether two finalized models are the same bytes: the strengths, the length
+ * prior, the partition functions and every row of both tables. */
+static bool same_finalized_bytes(const BeamModel *a, const BeamModel *b) {
+    if (memcmp(a->cfg.alpha, b->cfg.alpha, sizeof a->cfg.alpha) != 0
+        || memcmp(&a->cfg.alpha_length, &b->cfg.alpha_length, sizeof(double)) != 0
+        || memcmp(a->log_z, b->log_z, a->n_len_slots * sizeof(double)) != 0
+        || memcmp(a->log_pi, b->log_pi, a->n_len_slots * sizeof(double)) != 0)
+        return false;
+    const uint32_t nres = a->n_residues;
+    for (int dir = 0; dir < 2; ++dir)
+        for (uint32_t d = 0; d < a->max_len; ++d)
+            for (uint32_t c = 0; c < a->n_ctx; ++c) {
+                const BeamLogRow ra = beam_lp_row(a, (BeamDir)dir, d, c);
+                const BeamLogRow rb = beam_lp_row(b, (BeamDir)dir, d, c);
+                double va[BEAM_MAX_RESIDUES], vb[BEAM_MAX_RESIDUES];
+                beam_log_row_into(&ra, nres, va);
+                beam_log_row_into(&rb, nres, vb);
+                if (memcmp(va, vb, (size_t)nres * sizeof(double)) != 0)
+                    return false;
+            }
+    return true;
+}
+
+/* One clonal family as a clone-assignment method builds it: copies of one
+ * nucleotide sequence with a few substitutions each, every one counted ten
+ * times. Counts and parents repeat from cell to cell, which is the case the
+ * sharing of a cell's term is for. */
+static BeamModel *build_one_family(void) {
+    enum { N = 24, LEN = 36 };
+    static char text[N][LEN + 1];
+    static const char *seqs[N];
+    static double w[N];
+    static const char NTS[] = "ACGT";
+    BeamRng rng;
+    beam_rng_seed(&rng, 20261212u);
+    for (uint32_t j = 0; j < LEN; ++j) text[0][j] = NTS[beam_rng_next(&rng) % 4u];
+    for (int i = 0; i < N; ++i) {
+        if (i) memcpy(text[i], text[0], LEN);
+        for (int s = 0; i && s < 3; ++s)
+            text[i][beam_rng_next(&rng) % LEN] = NTS[beam_rng_next(&rng) % 4u];
+        text[i][LEN] = '\0';
+        seqs[i] = text[i];
+        w[i] = 10.0;
+    }
+    BeamModelConfig cfg;
+    beam_model_config_default_for(BEAM_ALPHABET_NT, &cfg);
+    cfg.order = 3;
+    cfg.max_length = LEN;
+    BeamModel *m = beam_model_new(&cfg);
+    if (!m) return NULL;
+    if (beam_model_observe(m, seqs, w, N) != BEAM_OK
+        || beam_model_finalize(m) != BEAM_OK) {
+        beam_model_destroy(m);
+        return NULL;
+    }
+    return m;
+}
+
+/**
+ * The strengths do not depend on how a cell's term of the evidence is taken,
+ * and taking it once per distinct cell is less work.
+ *
+ * A cell's term depends on the cell only through its count and its parent's
+ * probability, and those repeat as the row totals do: where every sequence
+ * is counted ten times and most contexts back off to the same parent, a
+ * family's few hundred cells are a few dozen distinct pairs. So the term is
+ * computed once per pair and read back for each cell, added in the cells'
+ * own order -- the same doubles in the same order, and so the same bytes.
+ *
+ * Both halves are held. The bytes alone would pass on a switch that did
+ * nothing, so the terms the fit computed are counted too.
+ */
+static void test_the_strengths_do_not_depend_on_sharing_a_cells_term(void) {
+    typedef BeamModel *(*Builder)(void);
+    const Builder builders[3] = { build_one_family, build_many_rows,
+                                  build_many_rows_weighted };
+    const char *const names[3] = { "one family", "whole weights",
+                                   "fractional weights" };
+    uint32_t wrong = 0;
+    unsigned long long family_terms[2] = { 0, 0 };
+    for (int which = 0; which < 3; ++which) {
+        BeamModel *built[2] = { NULL, NULL };
+        for (int share = 0; share < 2; ++share) {
+            beam_finalize_share_cell_terms(share == 1);
+            beam_finalize_fit_terms_reset();
+            built[share] = builders[which]();
+            if (which == 0) family_terms[share] = beam_finalize_fit_terms();
+        }
+        beam_finalize_share_cell_terms(true);
+        ASSERT_MSG(built[0] && built[1], "build");
+        ASSERT_MSG(built[0]->cfg.alpha_auto, "the strengths were not fitted, "
+                                             "so this proves nothing");
+        if (!same_finalized_bytes(built[0], built[1])) {
+            printf("    %s: strengths per cell", names[which]);
+            for (uint32_t k = 0; k <= built[0]->order; ++k)
+                printf(" %.17g", built[0]->cfg.alpha[k]);
+            printf(", shared");
+            for (uint32_t k = 0; k <= built[1]->order; ++k)
+                printf(" %.17g", built[1]->cfg.alpha[k]);
+            printf("\n");
+            wrong++;
+        }
+        beam_model_destroy(built[0]);
+        beam_model_destroy(built[1]);
+    }
+    ASSERT_MSG(wrong == 0, "a strength or a finalized row changed with how a "
+                           "cell's term of the evidence was computed");
+    ASSERT_MSG(family_terms[0] > 0, "the fit counted no terms at all, so the "
+                                    "comparison below proves nothing");
+    if (!(family_terms[1] * 2u <= family_terms[0]))
+        printf("    one family: %llu terms per cell, %llu shared\n",
+               family_terms[0], family_terms[1]);
+    ASSERT_MSG(family_terms[1] * 2u <= family_terms[0],
+               "sharing a cell's term did not halve the terms a family's fit "
+               "computes");
+    PASS();
+}
+
+/**
+ * Finalizing a small model asks the allocator for a small model's worth.
+ *
+ * Every finalized table is offered the dictionary form, and the pass that
+ * learns its distinct values used to take scratch for the worst case the
+ * form allows -- 65,536 distinct values -- whatever the table held. A clonal
+ * family's table is a few hundred cells, and a finalize packs eight tables,
+ * so each build asked for four megabytes of dictionary to hold a few dozen
+ * values, and a clone-assignment method builds thousands of them.
+ *
+ * Held as what one re-finalize asks `malloc` for in all, against four
+ * worst-case dictionaries: it used to ask for eight of those on their own.
+ * What is left is the model's own -- the count tables it thaws, the homes of
+ * its rows, a layer of weights for each length it sums -- and comes to
+ * about half the bound, which is loose because how the lengths are summed
+ * is the thread plan's to say: 0.76 to 1.0 MB over the plans tried.
+ */
+static void test_a_small_finalize_asks_for_scratch_its_own_size(void) {
+    BeamModel *m = build_one_family();
+    ASSERT_MSG(m, "build");
+    const BeamModelConfig cfg = m->cfg;
+    g_alloc_asked = 0;
+    g_alloc_counting = true;
+    const BeamError e = beam_model_set_prior(m, cfg.alpha, cfg.order + 1u,
+                                             cfg.alpha_length);
+    g_alloc_counting = false;
+    const unsigned long long asked = g_alloc_asked;
+    const unsigned long long own = beam_model_memory_bytes(m);
+    beam_model_destroy(m);
+    ASSERT_MSG(e == BEAM_OK, "re-finalize");
+    const unsigned long long one_dictionary =
+        (unsigned long long)BEAM_PACK_MAX_DICT * sizeof(double);
+    printf("    asked for %llu bytes; the model is %llu, one worst-case "
+           "dictionary %llu\n", asked, own, one_dictionary);
+    ASSERT_MSG(asked < 4u * one_dictionary,
+               "a re-finalize of a small family asked for worst-case "
+               "dictionaries of scratch");
+    PASS();
+}
+
 /**
  * A finalized table does not depend on how many threads built it.
  *
@@ -3189,6 +3348,10 @@ static void test_accumulator_max_ignores_an_earlier_threads_error(void) {
     { beam_set_error(BEAM_ERR_INVALID_SEQUENCE, "stale, from an earlier call"); }
 #endif
 
+    /* The model remembers the first answer now, and a remembered answer
+     * sweeps nothing: without this the second call would never reach a
+     * worker, stale code or not, and the test would pass on the defect. */
+    beam_live_cache_forget_sweeps(m);
     const double after = beam_model_accumulator_max(m);
     beam_model_destroy(m);
     ASSERT_MSG(beam_last_error() == BEAM_OK,
@@ -4447,6 +4610,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_live_cache_is_dropped_by_every_mutation);
     RUN_TEST(test_a_thaw_allocates_each_partition_once_at_its_size);
     RUN_TEST(test_the_strengths_do_not_depend_on_sharing_a_rows_term);
+    RUN_TEST(test_the_strengths_do_not_depend_on_sharing_a_cells_term);
+    RUN_TEST(test_a_small_finalize_asks_for_scratch_its_own_size);
     RUN_TEST(test_finalized_tables_do_not_depend_on_the_thread_count);
     RUN_TEST(test_an_operand_is_left_frozen_and_no_larger);
     RUN_TEST(test_a_frozen_operand_gives_what_a_thawed_one_gives);

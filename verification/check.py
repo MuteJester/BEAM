@@ -213,6 +213,32 @@ def _api_snapshot():
                         out.append(f"  def {m}{inspect.signature(a)}")
                     except (ValueError, TypeError):
                         out.append(f"  def {m}(?)")
+        elif inspect.ismodule(o):
+            # A module exported whole -- `BEAM.advanced` is the first -- is
+            # recorded by what IT exports, each name with its signature or
+            # its value. Without this branch a module fell through to the
+            # function case below and was recorded as `def advanced(?)`:
+            # its existence pinned and nothing it offers.
+            #
+            # A class is recorded by the NAMES it is made from and not by
+            # its signature. A NamedTuple's field annotations render as
+            # `ForwardRef('float')` on 3.11 to 3.13 and as `float` on 3.14,
+            # so the signature would pin this file to whichever interpreter
+            # wrote it -- the fault the comment above describes, by another
+            # road. Checked on 3.11, 3.12, 3.13 and 3.14 before recording.
+            out.append(f"\nmodule {name}:")
+            for m in sorted(getattr(o, "__all__", ())):
+                a = getattr(o, m)
+                try:
+                    if inspect.isclass(a):
+                        names = ", ".join(inspect.signature(a).parameters)
+                        out.append(f"  class {m}({names})")
+                    elif callable(a):
+                        out.append(f"  def {m}{inspect.signature(a)}")
+                    else:
+                        out.append(f"  {m} = {a!r}")
+                except (ValueError, TypeError):
+                    out.append(f"  {m}(?)")
         else:
             try:
                 out.append(f"\ndef {name}{inspect.signature(o)}")

@@ -88,8 +88,13 @@ PyObject *py_is_finalized(PyObject *self, PyObject *arg) {
     if (!m) return NULL;
     return PyBool_FromLong(beam_model_is_finalized(m) ? 1 : 0);
 }
-PyObject *py_build(PyObject *self, PyObject *args) {
-    (void)self;
+/*
+ * A model built and finalized in one call. `fit` is how it searches for its
+ * strengths (`BeamFit`) and is set before the first fit, which is the reason
+ * it is an argument here: a model built standard and switched afterwards has
+ * already been fitted once by the standard search.
+ */
+static PyObject *build_fitted(PyObject *args, BeamFit fit) {
     PyObject *seqs, *abund, *lengths = Py_None;
     BeamModelConfig cfg;
     if (!edge_parse_config(args, &cfg, &seqs, &abund, &lengths)) return NULL;
@@ -113,7 +118,12 @@ PyObject *py_build(PyObject *self, PyObject *args) {
         return NULL;
     }
 
-    BeamError err;
+    BeamError err = beam_model_set_fit(m, fit);
+    if (err != BEAM_OK) {
+        PyMem_Free(v); PyMem_Free(w);
+        beam_model_destroy(m);
+        return set_beam_error(err);
+    }
     BEAM_PY_PLANNED_BEGIN
     err = beam_model_observe(m, v, w, (uint32_t)n);
     if (err == BEAM_OK) err = beam_model_finalize(m);
@@ -121,6 +131,26 @@ PyObject *py_build(PyObject *self, PyObject *args) {
     PyMem_Free(v); PyMem_Free(w);
     if (err != BEAM_OK) { beam_model_destroy(m); return set_beam_error(err); }
     return PyCapsule_New(m, BEAM_CAPSULE_NAME, capsule_destructor);
+}
+PyObject *py_build(PyObject *self, PyObject *args) {
+    (void)self;
+    return build_fitted(args, BEAM_FIT_STANDARD);
+}
+/* `build` with the search first: (fit, sequences, abundances, config...). */
+PyObject *py_build_fit(PyObject *self, PyObject *args) {
+    (void)self;
+    const Py_ssize_t n = PyTuple_GET_SIZE(args);
+    if (n < 1) {
+        PyErr_SetString(PyExc_TypeError, "build_fit() takes the fit first");
+        return NULL;
+    }
+    const long fit = PyLong_AsLong(PyTuple_GET_ITEM(args, 0));
+    if (fit == -1 && PyErr_Occurred()) return NULL;
+    PyObject *rest = PyTuple_GetSlice(args, 1, n);
+    if (!rest) return NULL;
+    PyObject *out = build_fitted(rest, (BeamFit)fit);
+    Py_DECREF(rest);
+    return out;
 }
 PyObject *py_load(PyObject *self, PyObject *arg) {
     (void)self;
@@ -604,6 +634,59 @@ PyObject *py_accumulator_max(PyObject *self, PyObject *arg) {
     BEAM_PY_PLANNED_END
     if (beam_last_error() != BEAM_OK) return set_beam_error(beam_last_error());
     return PyFloat_FromDouble(v);
+}
+/*
+ * How a model searches for its strengths (`BeamFit`): 0 the standard search,
+ * 1 the fast one. Set and read for `BEAM.advanced`; neither fits anything.
+ */
+PyObject *py_fit(PyObject *self, PyObject *arg) {
+    (void)self;
+    BeamModel *m = edge_from_capsule(arg);
+    if (!m) return NULL;
+    return PyLong_FromLong((long)beam_model_fit(m));
+}
+PyObject *py_set_fit(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule;
+    int fit;
+    if (!PyArg_ParseTuple(args, "Oi", &capsule, &fit)) return NULL;
+    BeamModel *m = edge_from_capsule(capsule);
+    if (!m) return NULL;
+    const BeamError err = beam_model_set_fit(m, (BeamFit)fit);
+    if (err != BEAM_OK) return set_beam_error(err);
+    Py_RETURN_NONE;
+}
+/*
+ * The three calls `BEAM.advanced` is made of. None of them sweeps, so none
+ * releases the GIL: each is a few loads under the cache's lock.
+ */
+PyObject *py_accumulator_max_held(PyObject *self, PyObject *arg) {
+    (void)self;
+    BeamModel *m = edge_from_capsule(arg);
+    if (!m) return NULL;
+    double hi = 0.0;
+    const BeamHeld held = beam_model_held_accumulator_max(m, &hi);
+    if (held == BEAM_HELD_NOTHING) Py_RETURN_NONE;
+    return Py_BuildValue("(dO)", hi,
+                         held == BEAM_HELD_SUPPLIED ? Py_True : Py_False);
+}
+PyObject *py_accumulator_max_supply(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule;
+    double hi;
+    if (!PyArg_ParseTuple(args, "Od", &capsule, &hi)) return NULL;
+    BeamModel *m = edge_from_capsule(capsule);
+    if (!m) return NULL;
+    const BeamError err = beam_model_supply_accumulator_max(m, hi);
+    if (err != BEAM_OK) return set_beam_error(err);
+    Py_RETURN_NONE;
+}
+PyObject *py_accumulator_max_forget(PyObject *self, PyObject *arg) {
+    (void)self;
+    BeamModel *m = edge_from_capsule(arg);
+    if (!m) return NULL;
+    beam_model_forget_accumulator_max(m);
+    Py_RETURN_NONE;
 }
 /*
  * Checks the error, which the plain PyFloat_FromDouble form did not. Both

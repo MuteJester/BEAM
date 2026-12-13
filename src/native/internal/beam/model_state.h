@@ -205,6 +205,13 @@ struct BeamModel_ {
      * `beam_model_set_lengths`), and the listed ones as a bit per length:
      * bit `L` of word `L / 64`. Zero, and so every length, unless set.
      */
+    /**
+     * How the strengths are searched for (`BeamFit`, `beam_model_set_fit`).
+     * Zero, the standard search, unless set. The model's own and not its
+     * configuration's: never saved, and never compared between models.
+     */
+    uint8_t  fit_mode;
+
     uint8_t  lengths_mode;
     uint64_t lengths_listed[BEAM_MAX_LENGTH_CEILING / 64u + 1u];
 

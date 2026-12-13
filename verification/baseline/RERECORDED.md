@@ -6283,3 +6283,577 @@ tests: 71 passed. The gate passes with nothing else re-recorded.
 
 Previous versions kept as `python_api.precap.txt`, `pytest_cases.precap.txt`,
 `c_cases.precap.txt` and `gil_regions.precap.txt`.
+
+# Why the pytest inventory was re-recorded for the spectrum budget guard
+
+Re-recorded 2026-12-12. The change and the account of it below were written
+2026-11-16 and set aside; they land here on top of everything above, so the
+inventory figures are today's and the rest is as it was written.
+
+`beam_model_spectrum` and `beam_model_spectrum_pair` now guard their scratch.
+One file moved, by one line, and it is an addition:
+
+### `pytest_cases.txt`: 1533 -> 1534
+
+- `tests/suites/analytics/test_spectrum.py::test_the_budget_refuses_at_every_spectrum_entry_point`
+
+Previous version kept as `pytest_cases.prespectrumguard.txt`.
+
+**No recorded NUMBER changed**, and the gate's own run says so in the same run
+that failed this one line: `numeric` (78 keys), `math values` (58 quantities,
+bit-identical), `saved-model bytes`, `thread independence` and all 416 `exact
+against enumeration` quantities were OK. The guard refuses earlier on some
+inputs; it computes nothing.
+
+### Why the test was needed
+
+`beam_model_spectra_by_length` computed `spectrum_bytes` and refused above the
+budget. Its two siblings onto the same DP went from argument checks straight
+into the allocation, so on the order-4 foundation at 16,384 bins the pair held
+about 19 GiB under the 4 GB default while fig 2 panel F was refused at the same
+budget -- one number meaning two things depending on which function was called.
+`test_a_budget_below_one_sweep_is_refused` covered `spectra_by_length` alone,
+which is how the three came to disagree.
+
+### What the test does that the obvious version does not
+
+Written first and watched to fail -- and the first version was WRONG in a way
+worth recording. With a budget of 1 byte it passed immediately against the
+unfixed code, because `spectrum` and `spectrum_pair` do carry a guard: it sizes
+the OUTPUT array ("1024 bins needs 8192 bytes"), not the scratch behind it.
+A 1-byte budget trips that and the real hole stays hidden.
+
+So the budget is a WINDOW -- 1 MB admits the output and refuses the sweep --
+and the assertion requires the refusal to name `scratch`, which the output
+guard's message does not. It then fails on the unfixed code for all four
+`spectrum`/`spectrum_pair` routes and passes on all five after.
+
+The output guard is worth noting on its own: at 16,384 bins it checks 128 kB
+against 19 GiB allocated, so it reads as a passed check while the real
+requirement is five orders of magnitude larger.
+
+### Where the guard went, and why not at the entry points
+
+At the two allocation sites -- `spectrum_one`'s own-scratch branch and
+`spectrum_pooled` before its shared pool -- because budget.h requires the
+guard's figure to come from the same expression as the allocation it guards,
+and `maxlive`, `nm` and `bins` are in hand there. At the public entry points it
+would have missed `spectrum_pooled`'s shared allocation.
+
+Known and deliberately not addressed here: `spectrum_bytes` accounts for 7 of
+`spec_work_new`'s 15 allocations, and the row pool it charges at `2 * maxlive`
+is about twice the measured peak (one layer). Both are recorded in
+`.private/memory_observability/DESIGN.md`; completing the figure moves it, and
+moving it changes what is refused, so it is its own piece of work.
+
+# Why the C test inventory was re-recorded for the shared cell terms
+
+Re-recorded 2026-12-12, for a fit of the prior's strengths that computes a
+cell's term of the evidence once per distinct cell and takes its working
+arrays once per level (`src/native/model/finalize.c`).
+
+### `c_cases.txt`: 561 -> 562
+
+One test added, replacing nothing:
+
+- `test_the_strengths_do_not_depend_on_sharing_a_cells_term`
+
+`diff c_cases.precellterms.txt c_cases.txt` shows that line and no other.
+
+**No recorded NUMBER changed.** In the run that failed on this one line,
+`numeric` (78 keys), `math values` (58 quantities, bit-identical),
+`saved-model bytes`, `thread independence` and all 416 `exact against
+enumeration` quantities were OK. That is the requirement the change was made
+under, not a by-product of it: the default build has to give the bytes it
+gave before, and be faster.
+
+### What changed, and why the bytes do not
+
+The fit evaluates the evidence about ninety times per level. Each evaluation
+used to allocate two arrays, enter two parallel regions and compute one
+log-gamma difference per cell. On a repertoire that overhead is nothing. On a
+clonal family of a few nucleotide sequences, which is what a clone-assignment
+method builds by the thousand, it was most of the build: 69% of it at one
+sequence.
+
+- A cell's term depends on the cell only through its count and its parent's
+  probability, and the pairs repeat, as the row totals already indexed do.
+  The term is computed once per distinct pair and read back for each cell,
+  **added in the cells' own order**. Multiplying a term by how often it
+  occurs would be the same work saved and a different rounding; that form
+  was measured to move the fitted strengths by up to 5e-5 relative, and is
+  not what this does.
+- The arrays an evaluation writes are the evidence's, taken once.
+- Where there are fewer than 4,096 terms no team is formed. A region is
+  entered through the runtime even at one thread, so the small case is a loop
+  with no pragma on it. A term is the same function of the same two numbers
+  on any thread, and the chunk sums are added in order either way.
+
+The index is given up, past the first 4,096 cells, as soon as more than half
+the cells seen were new, and dropped at the end unless it spares an eighth of
+the terms; then every cell's term is computed where it is needed, as before.
+Which of the two happened cannot show in the result.
+
+### What the test holds
+
+Three corpora are built with the index and without it (a switch for tests,
+as the row totals have): a clonal family, and the two corpora the row-total
+test uses. The strengths, the length prior, the partition functions and
+every finalized row must be the same bytes. Bytes alone would pass on a
+switch that did nothing, so the terms the fit computed are counted as well
+and the family's must at least halve: 107,415 without the index, 29,388 with.
+
+Written first and watched to fail on that count, against a stub of the
+switch. Mutated against the real build afterwards: with pairs matched on the
+count alone the strengths move (3.91 against 2.45 at one level of the family)
+and the byte comparison fails for all three corpora; with the switch ignored
+the bytes agree and the count fails. Restored, it passes.
+
+Beside the gate, 46 models were recorded as hex floats before the change and
+compared after it, at one thread and at eight: families of 1 to 250
+sequences with whole, repeated and fractional weights, amino-acid corpora at
+orders 2 to 4 in every length mode, dense tables, and a corpus large enough
+that the evidence is summed in several chunks. Strengths, partition
+functions, scores and entropy: all identical.
+
+### What it bought
+
+Nucleotides, order 3, one length of 48, one thread, strengths fitted:
+
+| sequences | before | after |
+|---|---|---|
+| 1 | 1.80 ms | 0.72 ms |
+| 5 | 2.55 ms | 1.14 ms |
+| 15 | 4.73 ms | 2.48 ms |
+| 100 | 11.61 ms | 7.43 ms |
+
+A build with the strengths given is unchanged. What is left of the fit at
+100 sequences is the evaluations themselves, about 31 ns a term; fewer
+evaluations would be a different search and a different strength, which is
+not something the default may do.
+
+`make test`: 562 tests, 562 passed.
+
+Previous version kept as `c_cases.precellterms.txt`.
+
+# Why the C test inventory was re-recorded for the dictionary's scratch
+
+Re-recorded 2026-12-12, for a dictionary pass that takes scratch for the
+table it is packing rather than for the largest table the form allows
+(`src/native/storage/packed_rows.c`).
+
+### `c_cases.txt`: 562 -> 563
+
+One test added, replacing nothing:
+
+- `test_a_small_finalize_asks_for_scratch_its_own_size`
+
+`diff c_cases.prepackscratch.txt c_cases.txt` shows that line and no other.
+
+**No recorded NUMBER changed**: `numeric`, `math values`, `saved-model
+bytes`, `thread independence` and `exact against enumeration` pass
+unre-recorded.
+
+### What changed, and why the bytes do not
+
+Every finalized table is offered the dictionary form. The pass that learns
+its distinct values sized its hash table and its dictionary for 65,536
+values whatever the table held: half a megabyte cleared and half a megabyte
+taken, eight times a finalize. A table cannot hold more distinct values than
+it has cells, so the scratch is now sized for `min(cells, 65,536)`.
+
+The dictionary is filled in order of first appearance and the indices are
+read back from it, so the size of the hash table decides where a value is
+looked for and nothing about what is found. The limit at which the form is
+abandoned is the same number, reached by the same tables. Saved models are
+the same bytes, which the gate checks.
+
+### What the test holds
+
+One re-finalize of a clonal family (24 nucleotide sequences, order 3, a model
+of 28 kB) asked `malloc` for 5.0 MB before and 0.76 to 1.0 MB after, over the
+thread plans tried. The bound is four worst-case dictionaries, half of what
+the dictionaries alone came to; what is left is the model's own scratch.
+Written first and watched to fail at 5,017,824 bytes.
+
+### What it bought
+
+Nucleotides, order 3, one length of 48, one thread, strengths given:
+
+| sequences | before | after |
+|---|---|---|
+| 1 | 0.56 ms | 0.45 ms |
+| 15 | 1.35 ms | 0.61 ms |
+| 100 | 2.08 ms | 0.95 ms |
+
+and the same saving in a build that fits its strengths: with the shared cell
+terms before it, 1.80 -> 0.61 ms at one sequence and 11.61 -> 6.04 ms at a
+hundred. The 46 models recorded as hex floats are identical, at one thread
+and at eight.
+
+`make test`: 563 tests, 563 passed.
+
+Previous version kept as `c_cases.prepackscratch.txt`.
+
+# Why the C test inventory was re-recorded for the walk's rows
+
+Re-recorded 2026-12-12, for a cross-model walk that reads both models
+through their rows' homes and exponentiates the source's weights once per
+source state (`src/native/math/cross_spectrum.c`).
+
+### `c_cases.txt`: 563 -> 564
+
+One test added, replacing nothing:
+
+- `test_the_walk_reads_both_models_through_their_homes`
+
+`diff c_cases.prewalkhomes.txt c_cases.txt` shows that line and no other.
+
+**No recorded NUMBER changed**: `numeric`, `math values`, `saved-model
+bytes`, `thread independence` and `exact against enumeration` pass
+unre-recorded.
+
+### What changed, and why the bytes do not
+
+Two things, both about work the walk repeated.
+
+Every layer asks each model for the rows of the states it has reached. On a
+sparse model a row nothing was observed at is found by walking to its nearest
+observed ancestor, and the walk did that at every layer of every call, for
+the source as well. It now reads both through `beam_rows_view`, as the
+whole-model analytics do: the homes are resolved once and kept by each
+model's cache, so a background that thousands of families are tested against
+is resolved once. A home names the row the walk returns (`dp/row_home.c`,
+and `test_row_home.c` holds that), so the weights are the same doubles.
+
+An edge used to take `exp` of the source's weight for itself. Every state of
+the scored model that agrees in the residues the source keeps has the same
+source state and so the same number to exponentiate: 216 states over 36, or
+over one, where a family is tested against a background of lower order. The
+source's layer is now turned into factors once, in place. A dead cell is
+marked -1, which no exponential is, so an edge is skipped exactly where it
+was -- by its weight being -inf, not by a factor having underflowed to zero.
+Above 4,096 cells the pass is shared by the team, since on a source of the
+scored model's own order it is as many exponentials as before.
+
+### What the test holds
+
+The walk is run under a budget that leaves neither model's cache room for
+the homes, where it reads the models as it always did, and again with room:
+a capped tail split, a capped tail rounded down and a whole grid must be the
+same bytes, and each run must have taken the path it stands for -- no homes
+held after the first, both models' held after the second. Written first and
+watched to fail on the second of those.
+
+The factors have no test of their own: they are a rearrangement under tests
+that already pin them. Mutated to check that they do -- an exponent off by
+one part in ten million fails five tests of `test_cross_spectrum`.
+
+Beside the gate, 28 cases were recorded as hex floats before the change and
+compared after it, at one thread and at eight: families of 1 to 60 sequences
+against backgrounds of order 0, 2 and 3 at three grid sizes, capped and
+uncapped, the uncapped null in both tails, and amino-acid models sparse and
+dense against a same-order and a lower-order source. All identical.
+
+### What it bought
+
+One thread, the walk alone, both models already read once:
+
+| | before | after |
+|---|---|---|
+| a family of 15, nt order 3, against an order-2 background | 0.54 ms | 0.46 ms |
+| nt order 6, length 45 | 371 ms | 271 ms |
+| aa order 4 against order 2, length 15 | 2.50 s | 2.27 s |
+| aa order 4 against order 4, length 15 | 2.86 s | 2.78 s |
+
+A first call on models nothing has read is unchanged within the noise of the
+measurement: it is dominated by what it already did.
+
+`make test`: 564 tests, 564 passed.
+
+Previous version kept as `c_cases.prewalkhomes.txt`.
+
+# Why the C test inventory was re-recorded for the remembered extremes
+
+Re-recorded 2026-12-12, for a model that remembers `accumulator_max` and
+`surprisal_range` once it has swept for them (`src/native/math/extrema.c`,
+`src/native/memory/live_cache.c`).
+
+### `c_cases.txt`: 564 -> 569
+
+Five tests added, all in the new `tests/native/test_extrema_memo.c`, none
+replacing anything:
+
+- `test_an_extreme_does_not_depend_on_the_threads`
+- `test_a_remembered_extreme_is_answered_without_a_sweep`
+- `test_a_refused_call_remembers_nothing`
+- `test_a_changed_model_forgets_its_extremes`
+- `test_forgetting_the_sweeps_forgets_the_extremes`
+
+`diff c_cases.preextrema.txt c_cases.txt` shows those five lines and no
+others.
+
+**No recorded NUMBER changed**: `numeric`, `math values`, `saved-model
+bytes`, `thread independence` and `exact against enumeration` pass
+unre-recorded. A remembered extreme is the double the sweep returned.
+
+### What changed
+
+Two numbers size every grid laid over a model's surprisal, and each is a
+max-plus sweep of every length. Every spectrum, histogram, calibration and
+cross-model tail spaced automatically swept for them again, on the same
+model, for the same number. They are now kept in the model's cache beside
+the least cell, on the terms the jets are kept on: published only by a sweep
+that succeeded, gone with the cache when the tables change, and forgotten by
+`beam_live_cache_forget_sweeps`.
+
+One thread, a cross-model tail asked a second time of the same pair:
+
+| | before | after |
+|---|---|---|
+| aa order 4 against order 4, length 15 | 9.4 s | 2.8 s |
+| aa order 3 against order 3, length 15 | 546 ms | 147 ms |
+| nt order 6, length 45 | 2.74 s | 0.27 s |
+| a family of 15, nt order 3 | 0.86 ms | 0.46 ms |
+
+The first call is what it was.
+
+### One existing test this would have emptied
+
+`test_accumulator_max_ignores_an_earlier_threads_error` calls
+`accumulator_max` twice on one model, planting a stale error code on every
+worker in between, and requires the second call to succeed. Answered from
+memory, the second call reaches no worker and the test passes whatever the
+sweep does. It now forgets the sweeps before the second call.
+
+Checked both ways against the defect it was written for, the per-sweep
+`beam_clear_error()` in `accumulator_max_at` removed: with the forget it
+fails ("a stale error on a worker was reported as this call's failure");
+without it, it passes on the defect. This is the same hazard the jets
+brought, and the reason every test here that means to compare two
+computations of one model has to make the second one a computation.
+
+The others were read and stand: the out-of-memory sweep test and
+`test_rows_view.c` drop the cache before each call; `test_rescale.c`,
+`test_check.c` and `test_mellin_many.c` ask each model once; the Python
+budget tests drop the caches in a fixture before every test. Every way a
+model's tables can change -- observing more, new strengths, add, subtract,
+posterior, tempering -- was checked from Python to give the extremes of the
+same model built without having been asked first.
+
+### Mutated
+
+A refusal's zero published: `test_a_refused_call_remembers_nothing` fails.
+The forget leaving the extremes: `test_forgetting_the_sweeps_forgets_the_
+extremes` fails. The range published with its ends swapped:
+`test_a_remembered_extreme_is_answered_without_a_sweep` fails. Restored, all
+five pass.
+
+`make test`: 569 tests, 569 passed. The Python suite: 1532 passed, 2
+skipped. The 46 models and 28 cross-model cases recorded as hex floats are
+identical, at one thread and at eight.
+
+Previous version kept as `c_cases.preextrema.txt`.
+
+# Why the inventories were re-recorded for `BEAM.advanced`
+
+Re-recorded 2026-12-12, for a module through which a caller hands a model a
+value it would otherwise sweep for (`src/BEAM/advanced.py`).
+
+Lists of names only. **No recorded NUMBER changed**: `numeric`, `math
+values`, `saved-model bytes`, `thread independence` and `exact against
+enumeration` pass unre-recorded, and nothing a model does changes for a
+caller who does not import the module.
+
+### `python_api.txt`: 401 -> 408
+
+`advanced` joins `__all__`, and seven lines describe it:
+
+    module advanced:
+      class Known(value, source)
+      class Mismatch(supplied, computed)
+      QUANTITIES = ('accumulator_max',)
+      def known(model: 'BeamModel') -> 'dict[str, Known]'
+      def provide(model: 'BeamModel', **values: 'float') -> 'None'
+      def verify(model: 'BeamModel') -> 'dict[str, Mismatch]'
+
+No line of any class changed: `BeamModel` gained nothing, which is the point
+of a module of its own.
+
+`check.py` had to learn what a module is to write those lines. A module in
+`__all__` fell through to the function case and was recorded as
+`def advanced(?)`, its existence pinned and nothing it offers. It is now
+recorded by what it exports. A class is recorded by the NAMES of what it is
+made from and not by its signature: a NamedTuple's fields render as
+`ForwardRef('float')` on 3.11 to 3.13 and as `float` on 3.14, which would
+have pinned this file to the interpreter that wrote it -- the fault the
+python-API section above was written about, by another road. The seven lines
+were produced on 3.11, 3.12, 3.13 and 3.14 before recording and are
+byte-identical on all four (sha256 3b398af4e40fc338 of the module's block as
+rendered by a stand-in with the same declarations).
+
+### `pytest_cases.txt`: 1534 -> 1561
+
+The 27 cases of `tests/suites/model/test_advanced.py`, none replacing
+anything.
+
+### `c_cases.txt`: 569 -> 570
+
+- `test_a_supplied_maximum_is_answered_and_marked`, in
+  `tests/native/test_extrema_memo.c`.
+
+### The three lists kept by hand
+
+Three names each, all additions: `accumulator_max_forget`,
+`accumulator_max_held` and `accumulator_max_supply` in `cbeam_methods.txt`;
+`beam_model_forget_accumulator_max`, `beam_model_held_accumulator_max` and
+`beam_model_supply_accumulator_max` in `c_public_symbols.txt` and
+`c_symbols.txt`. None of the three bindings releases the GIL -- each is a few
+loads under the cache's lock -- so `gil_regions.txt` did not move.
+
+## What it is for
+
+A pipeline that builds models by the thousand often knows a model's
+`accumulator_max` already: it built the same model in an earlier pass. The
+sweep that finds it costs about what the build does. `provide` hands the
+number over, `known` says what a model holds and whether BEAM computed it or
+it was supplied, and `verify` recomputes what was supplied and reports what
+differs, to the bit.
+
+A supplied value is used as given. It cannot be checked without the sweep it
+is there to spare, so the design keeps a wrong one findable instead: it is
+always marked as supplied; if the model has ALREADY computed the value,
+`provide` compares for nothing and refuses a different number, naming both;
+and it lives exactly as long as what the model remembers for itself, in the
+same cache, dropped by the same calls.
+
+## What it is held to
+
+The Python tests were written first and failed at import. They hold that a
+supplied value is answered under a budget no sweep fits in, while a model
+handed nothing is refused under it; that a cross-model tail laid out from a
+supplied value is the tail laid out from a computed one, to the bit; that
+every way a model can change, and `drop_caches`, and `copy`, leaves nothing
+supplied behind; that what cannot be a maximum, or is not a number, or is not
+a quantity the module takes, is refused with the model undisturbed; that
+`verify` finds nothing wrong with a right value, names a wrong one, and
+leaves the model holding BEAM's own; and that none of the three names is on
+`BeamModel`.
+
+Mutated: `provide` overriding what BEAM computed, `verify` comparing without
+recomputing, a non-number converted instead of refused, and the cache holding
+a supplied value as computed. Each fails the test written for it (one, two,
+two and one failures). Restored, all pass.
+
+`make test` and `make checked`: 570 tests, 570 passed.
+
+Previous versions kept as `python_api.preadvanced.txt`,
+`pytest_cases.preadvanced.txt` and `c_cases.preadvanced.txt`.
+
+# Why the inventories were re-recorded for the fast search for the strengths
+
+Re-recorded 2026-12-12, for a second search for the prior's strengths that a
+caller may choose model by model (`BEAM_FIT_FAST`; `BEAM.advanced.build`,
+`set_fit`, `fit`).
+
+Lists of names only. **No recorded NUMBER changed**: `numeric`, `math
+values`, `saved-model bytes`, `thread independence` and `exact against
+enumeration` pass unre-recorded. That is the requirement this was built
+under, and the first thing its tests hold: a model nobody asked this of is
+fitted by the standard search and is the bytes it always was.
+
+### `python_api.txt`: 408 -> 412
+
+Four lines in the `advanced` module's block, and none anywhere else:
+
+    FITS = ('standard', 'fast')
+    def build(sequences, *, fit: 'str', abundances=None, **config) -> 'BeamModel'
+    def fit(model: 'BeamModel') -> 'str'
+    def set_fit(model: 'BeamModel', fit: 'str') -> 'None'
+
+`BeamModel` gained nothing: its constructor has the signature it had.
+
+### `pytest_cases.txt`: 1561 -> 1573
+
+Twelve cases in `tests/suites/model/test_advanced.py`.
+
+### `c_cases.txt`: 570 -> 577
+
+The seven tests of the new `tests/native/test_fast_fit.c`.
+
+### `gil_regions.txt`: one line renamed
+
+`model_bindings.c::py_build planned` is now `model_bindings.c::build_fitted
+planned`. The constructor's build moved, whole, into a function that takes
+the search as an argument, so that `build_fit` can set it before the first
+fit; `py_build` calls it with the standard search. The region is the same
+region, planned as it was.
+
+### The three lists kept by hand
+
+`build_fit`, `fit` and `set_fit` in `cbeam_methods.txt`; `beam_model_fit` and
+`beam_model_set_fit` in `c_public_symbols.txt` and `c_symbols.txt`.
+
+## What it is
+
+After the changes above that left every value alone, what remained of a
+small model's fit was its evaluations of the evidence -- about 370 a build --
+and fewer of those is a different search and a slightly different strength.
+So it is not the default, and never becomes it by accident: the standard
+search, `evidence_argmax`, is not edited, and the fast one is a function
+beside it that a model reaches only through a mode set on that model. The
+mode is a runtime field, zero for standard, outside the configuration and
+outside the file.
+
+The fast search maximises the same quantity, evaluated by the same code: a
+grid a decade apart (sixteen of the standard grid's own sixty-one points),
+then Brent's method in the two cells around the best, to the standard
+search's tolerance. Where the coarse values do not rise once and fall once it
+hands the level to the standard search. It keeps nothing between fits.
+
+## What it is held to
+
+Written first, C and Python:
+
+- a model is standard unless asked: the fast search is counted, and the count
+  is zero over models built, grown and re-fitted the ordinary way;
+- a standard model built before, between and after fast ones is the same
+  bytes each time, and so is one switched to fast and back;
+- a fast fit is the standard one to the fourth digit of a strength (within
+  3e-4 in the log; 1.0e-4 is the worst seen) and within 1e-3 nats of a score
+  (2e-5 the worst seen in the suite, 8e-5 on sixty families of a real
+  repertoire);
+- it evaluates the evidence at most two fifths as often: 1,059 against 3,255
+  over the suite's families;
+- it is a function of the counts: a family built in one step, grown in three
+  and fitted by another team are the same bytes;
+- more than one peak is the standard search, to the bit;
+- the choice survives `copy`, is not in a saved file, and `build` takes
+  everything the constructor takes.
+
+On the strength bound. It was first written as 1e-4 and failed at 1.02e-4,
+and the bound was moved only after measuring why: near its maximum the
+evidence is so flat that moving a strength by 1e-4 in the log lowers the
+objective by 1e-9 to 5e-7 nats out of a value in the thousands, below the
+rounding of the sums being compared. Where either search stops inside that
+stretch is its own accident; a strength is not defined more finely than that
+by any search, and the model is as insensitive to it as the evidence is.
+
+Mutated, each failing the test written for it: every model taking the fast
+search (four failures); more than one peak not handed over; the search
+starting where the last one ended, which is the cheaper search this
+deliberately is not ("a family grown in steps is not the family built in
+one"); a copy not given its original's search; `build` not setting the
+search; `build` not telling the cost warning about its frame.
+
+One gap found by use and not by the tests as first written: `build` was
+first made on the streaming builder, which has no `lengths=`, and the first
+real caller passes `lengths="observed"`. It is the constructor itself now,
+told for one construction how its model searches, and
+`test_build_takes_everything_the_constructor_takes` holds that.
+
+`make test`: 577 tests, 577 passed.
+
+Previous versions kept as `python_api.prefastfit.txt`,
+`pytest_cases.prefastfit.txt`, `c_cases.prefastfit.txt` and
+`gil_regions.prefastfit.txt`.

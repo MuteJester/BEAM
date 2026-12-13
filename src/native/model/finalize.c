@@ -495,11 +495,26 @@ typedef struct {
     double   *total;          /* [n_totals] in order of first appearance */
     uint32_t *row_total;      /* [n_rows]  index into `total`            */
     uint32_t  n_totals;
+    /* The distinct (count, parent's probability) pairs, and which of them
+     * each cell is. See `evidence_index_pairs`. NULL on the same terms. */
+    double   *pair_n;         /* [n_pairs] in order of first appearance  */
+    double   *pair_m;         /* [n_pairs]                               */
+    uint32_t *cell_pair;      /* [n_cells] index into the pairs          */
+    uint32_t  n_pairs;
+    /* What one evaluation writes, held for all of them (`evidence_prepare`):
+     * each distinct total's term, each distinct pair's, and the chunk sums.
+     * `term` exists exactly when the totals are indexed and `pair_term` when
+     * the pairs are; without `part` an evaluation allocates its own. */
+    double   *term;           /* [n_totals] */
+    double   *pair_term;      /* [n_pairs]  */
+    double   *part;           /* [chunks]   */
 } Evidence;
 
 static void evidence_free(Evidence *e) {
     free(e->row_n); free(e->cell_n); free(e->cell_m);
     free(e->total); free(e->row_total);
+    free(e->pair_n); free(e->pair_m); free(e->cell_pair);
+    free(e->term); free(e->pair_term); free(e->part);
     memset(e, 0, sizeof *e);
 }
 
@@ -524,9 +539,40 @@ static void evidence_free(Evidence *e) {
 static bool g_share_row_terms = true;
 void beam_finalize_share_row_terms(bool share) { g_share_row_terms = share; }
 
+/* How many terms of the evidence the fit has computed: one `ln_gamma_diff`
+ * each. Added to once per evaluation, so the count costs the fit nothing. */
+static unsigned long long g_fit_terms = 0;
+unsigned long long beam_finalize_fit_terms(void) { return g_fit_terms; }
+static unsigned long long g_fit_evaluations, g_fast_searches, g_fast_fallbacks;
+void beam_finalize_fit_terms_reset(void) {
+    g_fit_terms = 0;
+    g_fit_evaluations = 0;
+    g_fast_searches = 0;
+    g_fast_fallbacks = 0;
+}
+static void fit_terms_note(uint64_t n) {
+#ifdef _OPENMP
+    #pragma omp atomic
+#endif
+    g_fit_terms += n;
+}
+
+/* And how often it has evaluated the evidence, how many levels the fast
+ * search has fitted, and how many of those it handed back to the standard
+ * one. For the tests that hold the fast search to what it promises. */
+unsigned long long beam_finalize_fit_evaluations(void) { return g_fit_evaluations; }
+unsigned long long beam_finalize_fast_searches(void) { return g_fast_searches; }
+unsigned long long beam_finalize_fast_fallbacks(void) { return g_fast_fallbacks; }
+static void fit_count(unsigned long long *counter) {
+#ifdef _OPENMP
+    #pragma omp atomic
+#endif
+    *counter += 1ull;
+}
+
 static void evidence_index_totals(Evidence *e) {
-    free(e->total); free(e->row_total);
-    e->total = NULL; e->row_total = NULL; e->n_totals = 0;
+    free(e->total); free(e->row_total); free(e->term);
+    e->total = NULL; e->row_total = NULL; e->term = NULL; e->n_totals = 0;
     if (!g_share_row_terms) return;
     if (e->n_rows < 2u || e->n_rows > UINT32_MAX / 4u) return;
 
@@ -560,10 +606,125 @@ static void evidence_index_totals(Evidence *e) {
         }
     }
     free(ht);
+    /* Where an evaluation writes each total's term. Taken here, once, and
+     * not by the evaluation: there are about ninety of those per level. */
+    double *term = (double *)malloc((size_t)n * sizeof *term);
+    if (!term) { free(of); free(total); return; }
     double *fit = (double *)realloc(total, (size_t)n * sizeof *total);
     e->total = fit ? fit : total;
     e->row_total = of;
+    e->term = term;
     e->n_totals = n;
+}
+
+/**
+ * Find the distinct cells, once the rows are all in.
+ *
+ * A cell's term of the evidence, `lnG(n + a m) - lnG(a m)`, depends on the
+ * cell only through its count `n` and its parent's probability `m`, and the
+ * pairs repeat for the reason the totals do and one more: every context that
+ * backs off to the same parent has that parent's `m`. A clonal family whose
+ * sequences are each counted ten times is a few hundred cells over a few
+ * dozen pairs, and the fit of such a family is where this is all of the
+ * work -- a method that assigns clones builds thousands of them.
+ *
+ * As with the totals: an evaluation computes the term once per distinct pair
+ * and reads it back for each cell. What a cell adds is the same double it
+ * added before, and the cells are still summed in their own order, so
+ * nothing after it can tell.
+ *
+ * Pairs are matched by their sixteen bytes. The table grows with the pairs
+ * found and not with the cells, and past the first few thousand cells the
+ * index is given up as soon as more than half the cells seen were new -- the
+ * top level of a large corpus, where it would be a copy of the cells that
+ * saves little. An optimisation only: given up, or out of memory, every
+ * cell's term is computed where it is needed, as it was.
+ */
+static bool g_share_cell_terms = true;
+void beam_finalize_share_cell_terms(bool share) { g_share_cell_terms = share; }
+
+static inline size_t pair_slot(double n, double m, size_t mask) {
+    uint64_t a, b;
+    memcpy(&a, &n, sizeof a);
+    memcpy(&b, &m, sizeof b);
+    a ^= a >> 33; a *= 0xff51afd7ed558ccdULL; a ^= a >> 33;
+    b ^= a;
+    b ^= b >> 33; b *= 0xc4ceb9fe1a85ec53ULL; b ^= b >> 33;
+    return (size_t)b & mask;
+}
+
+#define EVIDENCE_PAIR_SLOTS 256u     /* the table's first size */
+#define EVIDENCE_PAIR_SAMPLE 4096u   /* cells seen before the index can be given up */
+
+static void evidence_index_pairs(Evidence *e) {
+    free(e->pair_n); free(e->pair_m); free(e->cell_pair); free(e->pair_term);
+    e->pair_n = NULL; e->pair_m = NULL; e->cell_pair = NULL;
+    e->pair_term = NULL; e->n_pairs = 0;
+    if (!g_share_cell_terms) return;
+    if (e->n_cells < 2u || e->n_cells > UINT32_MAX / 4u) return;
+
+    size_t slots = EVIDENCE_PAIR_SLOTS, cap = EVIDENCE_PAIR_SLOTS / 2u;
+    uint32_t *ht = (uint32_t *)malloc(slots * sizeof *ht);
+    uint32_t *of = (uint32_t *)malloc((size_t)e->n_cells * sizeof *of);
+    double *pn = (double *)malloc(cap * sizeof *pn);
+    double *pm = (double *)malloc(cap * sizeof *pm);
+    bool ok = ht && of && pn && pm;
+    if (ok) memset(ht, 0xFF, slots * sizeof *ht);
+
+    uint32_t n = 0;
+    for (uint64_t i = 0; ok && i < e->n_cells; ++i) {
+        const double cn = e->cell_n[i], cm = e->cell_m[i];
+        size_t j = pair_slot(cn, cm, slots - 1u);
+        for (;;) {
+            const uint32_t held = ht[j];
+            if (held == UINT32_MAX) break;
+            if (memcmp(&pn[held], &cn, sizeof(double)) == 0
+                && memcmp(&pm[held], &cm, sizeof(double)) == 0) break;
+            j = (j + 1u) & (slots - 1u);
+        }
+        if (ht[j] != UINT32_MAX) { of[i] = ht[j]; continue; }
+        if (n == cap) {
+            /* Half full. Past the first few thousand cells, not worth going
+             * on if most so far were new; otherwise twice the table, every
+             * pair put back in its slot. */
+            if (i >= EVIDENCE_PAIR_SAMPLE && (uint64_t)n * 2u > i) {
+                ok = false;
+                break;
+            }
+            const size_t wider = slots * 2u;
+            uint32_t *ht2 = (uint32_t *)malloc(wider * sizeof *ht2);
+            double *pn2 = (double *)realloc(pn, cap * 2u * sizeof *pn);
+            if (pn2) pn = pn2;
+            double *pm2 = (double *)realloc(pm, cap * 2u * sizeof *pm);
+            if (pm2) pm = pm2;
+            if (!ht2 || !pn2 || !pm2) { free(ht2); ok = false; break; }
+            memset(ht2, 0xFF, wider * sizeof *ht2);
+            for (uint32_t u = 0; u < n; ++u) {
+                size_t q = pair_slot(pn[u], pm[u], wider - 1u);
+                while (ht2[q] != UINT32_MAX) q = (q + 1u) & (wider - 1u);
+                ht2[q] = u;
+            }
+            free(ht);
+            ht = ht2; slots = wider; cap *= 2u;
+            j = pair_slot(cn, cm, slots - 1u);
+            while (ht[j] != UINT32_MAX) j = (j + 1u) & (slots - 1u);
+        }
+        pn[n] = cn; pm[n] = cm;
+        ht[j] = n;
+        of[i] = n++;
+    }
+    free(ht);
+    /* Kept only if it spares an evaluation an eighth of its terms or more:
+     * below that it is a second copy of the cells. */
+    if (ok && (uint64_t)n * 8u > e->n_cells * 7u) ok = false;
+    double *pair_term = ok ? (double *)malloc((size_t)n * sizeof *pair_term)
+                           : NULL;
+    if (!pair_term) { free(of); free(pn); free(pm); return; }
+    e->pair_n = pn;
+    e->pair_m = pm;
+    e->cell_pair = of;
+    e->pair_term = pair_term;
+    e->n_pairs = n;
 }
 
 /* One observed row: its counts and, as logs, its parent's prediction. */
@@ -598,53 +759,116 @@ static bool evidence_add(Evidence *e, const double *counts, double tot,
  * The log evidence at strength `a`. Summed in fixed chunks, each chunk in
  * order and the chunk totals in order, so the value -- and with it the fitted
  * strength and every table after it -- does not depend on the thread count.
+ *
+ * Nor on whether a team was formed at all, which it is only where there is
+ * work to share. An evaluation over a family of a few sequences is some
+ * dozens of terms, and entering three parallel regions for them cost more
+ * than the terms: a region is entered through the runtime even when its team
+ * is one thread, so the small case is a loop with no pragma on it, not a
+ * clause on the pragma. A term is the same function of the same two numbers
+ * whichever thread computes it, and the chunks are added in order either way.
  */
 #define EVIDENCE_CHUNK 65536u
+#define EVIDENCE_TEAM_TERMS 4096u    /* fewer terms than this: no team */
+
+/* Build what an evaluation needs and every evaluation can share: the indexes
+ * of what repeats, and the arrays an evaluation writes. `many` says the
+ * evidence will be evaluated many times, which is what the pairs' index is
+ * worth building for; a single evaluation is not. */
+static void evidence_prepare(Evidence *e, bool many) {
+    evidence_index_totals(e);
+    if (many) evidence_index_pairs(e);
+    const uint64_t n_chunks = (e->n_rows + EVIDENCE_CHUNK - 1) / EVIDENCE_CHUNK
+                            + (e->n_cells + EVIDENCE_CHUNK - 1) / EVIDENCE_CHUNK;
+    free(e->part);
+    e->part = (double *)malloc((size_t)(n_chunks ? n_chunks : 1u)
+                               * sizeof(double));
+}
+
+/* One chunk's sum: of the rows' terms, or of the cells'. */
+static inline double evidence_chunk(const Evidence *e, double a, uint64_t c,
+                                    uint64_t n_rc) {
+    const double *const term = e->term, *const pair_term = e->pair_term;
+    double s = 0.0;
+    if (c < n_rc) {
+        const uint64_t lo = c * EVIDENCE_CHUNK;
+        const uint64_t hi = lo + EVIDENCE_CHUNK < e->n_rows ? lo + EVIDENCE_CHUNK
+                                                            : e->n_rows;
+        if (term)
+            for (uint64_t i = lo; i < hi; ++i) s -= term[e->row_total[i]];
+        else
+            for (uint64_t i = lo; i < hi; ++i)
+                s -= ln_gamma_diff(a, e->row_n[i]);
+    } else {
+        const uint64_t lo = (c - n_rc) * EVIDENCE_CHUNK;
+        const uint64_t hi = lo + EVIDENCE_CHUNK < e->n_cells ? lo + EVIDENCE_CHUNK
+                                                             : e->n_cells;
+        if (pair_term)
+            for (uint64_t i = lo; i < hi; ++i) s += pair_term[e->cell_pair[i]];
+        else
+            for (uint64_t i = lo; i < hi; ++i)
+                s += ln_gamma_diff(a * e->cell_m[i], e->cell_n[i]);
+    }
+    return s;
+}
+
 static double evidence_at(const Evidence *e, double a) {
     const uint64_t n_rc = (e->n_rows + EVIDENCE_CHUNK - 1) / EVIDENCE_CHUNK;
     const uint64_t n_cc = (e->n_cells + EVIDENCE_CHUNK - 1) / EVIDENCE_CHUNK;
     const uint64_t n_chunks = n_rc + n_cc;
-    double *part = (double *)calloc(n_chunks ? n_chunks : 1u, sizeof(double));
-    if (!part) return NAN;
+    double *own = NULL, *part = e->part;
+    if (!part) {
+        own = part = (double *)malloc((size_t)(n_chunks ? n_chunks : 1u)
+                                      * sizeof(double));
+        if (!part) return NAN;
+    }
+#ifdef _OPENMP
+    const bool wide = beam_threads() > 1;
+#else
+    const bool wide = false;
+#endif
 
-    /* Each distinct total's term, once. Without the index, or without the
-     * memory for this, a row's term is computed in the loop as it was. */
-    double *term = e->row_total
-        ? (double *)malloc((size_t)e->n_totals * sizeof *term) : NULL;
-    if (term) {
+    /* Each distinct total's term and each distinct pair's, once. Without an
+     * index a term is computed in the chunk loop, as it was. */
+    double *const term = e->term, *const pair_term = e->pair_term;
+    if (term && wide && e->n_totals >= EVIDENCE_TEAM_TERMS) {
 #ifdef _OPENMP
         #pragma omp parallel for schedule(static) num_threads(beam_threads())
 #endif
         for (int64_t u = 0; u < (int64_t)e->n_totals; ++u)
             term[u] = ln_gamma_diff(a, e->total[u]);
+    } else if (term) {
+        for (uint32_t u = 0; u < e->n_totals; ++u)
+            term[u] = ln_gamma_diff(a, e->total[u]);
     }
+    if (pair_term && wide && e->n_pairs >= EVIDENCE_TEAM_TERMS) {
 #ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic, 1) num_threads(beam_threads())
+        #pragma omp parallel for schedule(static) num_threads(beam_threads())
 #endif
-    for (int64_t c = 0; c < (int64_t)n_chunks; ++c) {
-        double s = 0.0;
-        if ((uint64_t)c < n_rc) {
-            const uint64_t lo = (uint64_t)c * EVIDENCE_CHUNK;
-            const uint64_t hi = lo + EVIDENCE_CHUNK < e->n_rows ? lo + EVIDENCE_CHUNK
-                                                                : e->n_rows;
-            if (term)
-                for (uint64_t i = lo; i < hi; ++i) s -= term[e->row_total[i]];
-            else
-                for (uint64_t i = lo; i < hi; ++i)
-                    s -= ln_gamma_diff(a, e->row_n[i]);
-        } else {
-            const uint64_t lo = ((uint64_t)c - n_rc) * EVIDENCE_CHUNK;
-            const uint64_t hi = lo + EVIDENCE_CHUNK < e->n_cells ? lo + EVIDENCE_CHUNK
-                                                                 : e->n_cells;
-            for (uint64_t i = lo; i < hi; ++i)
-                s += ln_gamma_diff(a * e->cell_m[i], e->cell_n[i]);
-        }
-        part[c] = s;
+        for (int64_t u = 0; u < (int64_t)e->n_pairs; ++u)
+            pair_term[u] = ln_gamma_diff(a * e->pair_m[u], e->pair_n[u]);
+    } else if (pair_term) {
+        for (uint32_t u = 0; u < e->n_pairs; ++u)
+            pair_term[u] = ln_gamma_diff(a * e->pair_m[u], e->pair_n[u]);
     }
+
+    /* Two chunks are the rows' one and the cells' one, which no team can
+     * split; more than two is where a team has chunks to hand out. */
+    if (wide && n_chunks > 2u) {
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(beam_threads())
+#endif
+        for (int64_t c = 0; c < (int64_t)n_chunks; ++c)
+            part[c] = evidence_chunk(e, a, (uint64_t)c, n_rc);
+    } else {
+        for (uint64_t c = 0; c < n_chunks; ++c)
+            part[c] = evidence_chunk(e, a, c, n_rc);
+    }
+    fit_terms_note((term ? e->n_totals : e->n_rows)
+                   + (pair_term ? e->n_pairs : e->n_cells));
     double total = 0.0;
     for (uint64_t c = 0; c < n_chunks; ++c) total += part[c];
-    free(part);
-    free(term);
+    free(own);
     return total;
 }
 
@@ -678,6 +902,7 @@ static double evidence_at(const Evidence *e, double a) {
 #define ALPHA_HYPER_SD   4.605170185988092   /* ln 100   */
 
 static double evidence_posterior(const Evidence *e, double log_a) {
+    fit_count(&g_fit_evaluations);
     const double z = (log_a - ALPHA_HYPER_MU) / ALPHA_HYPER_SD;
     return evidence_at(e, exp(log_a)) - 0.5 * z * z;
 }
@@ -700,6 +925,142 @@ static double evidence_argmax(const Evidence *e) {
         else         { lo = c; c = d; fc = fd; d = lo + g * (hi - lo); fd = evidence_posterior(e, d); }
     }
     return exp(0.5 * (lo + hi));
+}
+
+/* ── The fast search ─────────────────────────────────────────── */
+
+/*
+ * The same quantity, maximised with about a third of the evaluations, for a
+ * model that was asked to (`BEAM_FIT_FAST`; see beam/model.h for what it is
+ * for and what it gives up). `evidence_argmax` above is the standard search
+ * and is not a party to this: nothing here is read by it, and a level this
+ * search does not trust is simply handed to it.
+ *
+ * Three steps.
+ *
+ * A grid a decade apart: every fourth point of the standard grid, so its
+ * sixteen points are sixteen of the standard search's own.
+ *
+ * One peak, or the standard search. The best cell of a grid this coarse is
+ * the place to look only if the values rise once and fall once. They did on
+ * every level of every clonal family measured (240 of 240); the standard grid
+ * is as fine as it is for the top level of a donor-scale model, where the
+ * evidence has two. So the peaks are counted, and anything but exactly one --
+ * two, or none because the top is flat or a value is not a number -- goes to
+ * `evidence_argmax`, whose answer the level's strength then is, to the bit.
+ *
+ * Brent's method inside the two cells around the best point, to the standard
+ * search's own tolerance. Golden section shrinks its bracket by a fixed
+ * ratio and takes about thirty steps to get there; Brent fits a parabola
+ * through its last three points and takes about ten on a function this
+ * smooth, falling back to a golden step whenever the parabola would leave
+ * the bracket or fail to shrink it. Written out below as in Brent's
+ * `localmin` (1973), on the negated function.
+ *
+ * It keeps nothing between calls: the same evidence gives the same strength,
+ * whatever was fitted before and however the model came to hold its counts.
+ */
+#define ALPHA_FAST_STRIDE 4          /* points of the standard grid per step */
+#define ALPHA_FAST_MOST   32         /* more than the coarse grid can hold   */
+#define ALPHA_FAST_STEPS  200        /* far beyond what Brent takes          */
+
+uint32_t beam_fit_peaks(const double *values, uint32_t n) {
+    uint32_t peaks = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        const bool above_left  = i == 0u      || values[i] > values[i - 1u];
+        const bool above_right = i + 1u == n  || values[i] > values[i + 1u];
+        if (above_left && above_right) ++peaks;
+    }
+    return peaks;
+}
+
+static bool g_fast_always_falls_back = false;
+void beam_finalize_fast_always_falls_back(bool always) {
+    g_fast_always_falls_back = always;
+}
+
+static double evidence_argmax_fast(const Evidence *e) {
+    fit_count(&g_fast_searches);
+    const int n_grid = (int)((ALPHA_FIT_HI - ALPHA_FIT_LO) / ALPHA_FIT_STEP + 0.5) + 1;
+    double f[ALPHA_FAST_MOST];
+    int n = 0, best = 0;
+    for (int i = 0; i < n_grid && n < ALPHA_FAST_MOST; i += ALPHA_FAST_STRIDE) {
+        f[n] = evidence_posterior(e, ALPHA_FIT_LO + i * ALPHA_FIT_STEP);
+        if (f[n] > f[best]) best = n;
+        ++n;
+    }
+    if (g_fast_always_falls_back || beam_fit_peaks(f, (uint32_t)n) != 1u) {
+        fit_count(&g_fast_fallbacks);
+        return evidence_argmax(e);
+    }
+    const double cell = ALPHA_FAST_STRIDE * ALPHA_FIT_STEP;
+    double a = ALPHA_FIT_LO + (best > 0 ? best - 1 : 0) * cell;
+    double b = ALPHA_FIT_LO + (best < n - 1 ? best + 1 : n - 1) * cell;
+
+    /* Brent's bounded minimisation of -f on [a, b]. `xf` is the best point
+     * so far, `nfc` the next best and `fulc` the one before; `rat` is the
+     * step being taken and `step` the one before the last. */
+    const double sqrt_eps = 1.4901161193847656e-08;     /* sqrt(2^-52) */
+    const double golden = 0.3819660112501051;           /* (3 - sqrt 5) / 2 */
+    double xf = a + golden * (b - a), nfc = xf, fulc = xf;
+    double rat = 0.0, step = 0.0;
+    double fx = -evidence_posterior(e, xf), fnfc = fx, ffulc = fx;
+    double xm = 0.5 * (a + b);
+    double tol1 = sqrt_eps * fabs(xf) + ALPHA_FIT_TOL / 3.0, tol2 = 2.0 * tol1;
+    for (int it = 0; it < ALPHA_FAST_STEPS
+                     && fabs(xf - xm) > tol2 - 0.5 * (b - a); ++it) {
+        bool take_golden = true;
+        if (fabs(step) > tol1) {
+            /* The parabola through the three points, if it is to be trusted. */
+            double r = (xf - nfc) * (fx - ffulc);
+            double q = (xf - fulc) * (fx - fnfc);
+            double p = (xf - fulc) * q - (xf - nfc) * r;
+            q = 2.0 * (q - r);
+            if (q > 0.0) p = -p;
+            q = fabs(q);
+            r = step;
+            step = rat;
+            if (fabs(p) < fabs(0.5 * q * r) && p > q * (a - xf)
+                && p < q * (b - xf)) {
+                rat = p / q;
+                const double x = xf + rat;
+                if (x - a < tol2 || b - x < tol2)
+                    rat = xm >= xf ? tol1 : -tol1;
+                take_golden = false;
+            }
+        }
+        if (take_golden) {
+            step = xf >= xm ? a - xf : b - xf;
+            rat = golden * step;
+        }
+        const double move = fabs(rat) >= tol1 ? rat : (rat >= 0.0 ? tol1 : -tol1);
+        const double x = xf + move;
+        const double fu = -evidence_posterior(e, x);
+        if (fu <= fx) {
+            if (x >= xf) a = xf; else b = xf;
+            fulc = nfc; ffulc = fnfc;
+            nfc = xf;   fnfc = fx;
+            xf = x;     fx = fu;
+        } else {
+            if (x < xf) a = x; else b = x;
+            if (fu <= fnfc || nfc == xf) {
+                fulc = nfc; ffulc = fnfc;
+                nfc = x;    fnfc = fu;
+            } else if (fu <= ffulc || fulc == xf || fulc == nfc) {
+                fulc = x;   ffulc = fu;
+            }
+        }
+        xm = 0.5 * (a + b);
+        tol1 = sqrt_eps * fabs(xf) + ALPHA_FIT_TOL / 3.0;
+        tol2 = 2.0 * tol1;
+    }
+    return exp(xf);
+}
+
+/* The strength the evidence prefers, by the search this model uses. */
+static double fit_argmax(const BeamModel *st, const Evidence *e) {
+    return st->fit_mode == BEAM_FIT_FAST ? evidence_argmax_fast(e)
+                                         : evidence_argmax(e);
 }
 
 /* Level k's observed rows of one direction, against parents built with the
@@ -785,8 +1146,8 @@ static BeamError estimate_prior(BeamModel *st) {
                                 "prior has no observed row to fit a strength "
                                 "to", (unsigned)k);
             if (err == BEAM_OK) {
-                evidence_index_totals(&e);
-                st->cfg.alpha[k] = evidence_argmax(&e);
+                evidence_prepare(&e, true);
+                st->cfg.alpha[k] = fit_argmax(st, &e);
             }
             evidence_free(&e);
             if (err != BEAM_OK) return err;
@@ -815,7 +1176,8 @@ static BeamError estimate_prior(BeamModel *st) {
         const bool ok = evidence_add(&e, cn, tot, lm, k);
         free(lm); free(cn);
         if (!ok) { evidence_free(&e); return BEAM_EALLOC("the length prior's evidence"); }
-        st->cfg.alpha_length = evidence_argmax(&e);
+        evidence_prepare(&e, true);
+        st->cfg.alpha_length = fit_argmax(st, &e);
         evidence_free(&e);
     } else if (st->cfg.alpha_length_auto) {
         /* One row: the length histogram against the even distribution. */
@@ -829,7 +1191,8 @@ static BeamError estimate_prior(BeamModel *st) {
         const bool ok = evidence_add(&e, st->cnt_length + 1, tot, lm, st->max_len);
         free(lm);
         if (!ok) { evidence_free(&e); return BEAM_EALLOC("the length prior's evidence"); }
-        st->cfg.alpha_length = evidence_argmax(&e);
+        evidence_prepare(&e, true);
+        st->cfg.alpha_length = fit_argmax(st, &e);
         evidence_free(&e);
     }
     return BEAM_OK;
@@ -1177,7 +1540,7 @@ BeamError beam_model_log_evidence(const BeamModel *m, const double *alpha,
         for (uint32_t d = 0; d < BEAM_DIRS && err == BEAM_OK; ++d)
             err = evidence_collect(&st, d, k, &e);
         if (err == BEAM_OK) {
-            evidence_index_totals(&e);
+            evidence_prepare(&e, false);
             out_levels[k] = evidence_at(&e, st.cfg.alpha[k]);
             if (isnan(out_levels[k]))
                 err = BEAM_EALLOC("the evidence of a prior level");
