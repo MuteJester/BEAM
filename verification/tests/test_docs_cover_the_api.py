@@ -21,8 +21,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PAGES = ROOT / "docs" / "src" / "content" / "docs" / "reference"
 
 #: Public modules a user imports by name, beside the package itself.
-MODULES = ("BEAM.advanced", "BEAM.analytics.distance", "BEAM.insights",
-           "BEAM.likelihood", "BEAM.pretrained")
+MODULES = ("BEAM.advanced", "BEAM.analytics.distance",
+           "BEAM.analytics.exact_occupancy", "BEAM.insights", "BEAM.likelihood",
+           "BEAM.pretrained")
 
 
 def _code_on_the_pages():

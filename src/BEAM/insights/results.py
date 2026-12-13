@@ -54,10 +54,12 @@ class Logo:
 
     @property
     def length(self) -> int:
+        """The sequence length: the number of positions."""
         return int(self.probability.shape[0])
 
     @property
     def n_residues(self) -> int:
+        """The number of residues in the alphabet: the columns of ``probability``."""
         return int(self.probability.shape[1])
 
     @property
