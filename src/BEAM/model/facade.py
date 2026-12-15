@@ -360,7 +360,7 @@ class BeamModel:
 
     @classmethod
     def builder(cls, **config: Any) -> Builder:
-        """An :class:`Builder` that accumulates counts batch by batch.
+        """A :class:`Builder` that accumulates counts batch by batch.
 
         Use this when the corpus does not fit in memory, or when the model has
         to be measured while it is still being fed. Takes the same keyword

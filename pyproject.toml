@@ -44,6 +44,7 @@ classifiers = [
 [project.urls]
 Homepage = "https://github.com/MuteJester/BEAM"
 Documentation = "https://mutejester.github.io/BEAM/"
+"Documentation for AI assistants" = "https://mutejester.github.io/BEAM/llms.txt"
 Source = "https://github.com/MuteJester/BEAM"
 Issues = "https://github.com/MuteJester/BEAM/issues"
 Changelog = "https://github.com/MuteJester/BEAM/blob/main/CHANGELOG.md"
@@ -70,7 +71,7 @@ where = ["src"]
 include = ["BEAM", "BEAM.*"]
 
 [tool.setuptools.package-data]
-BEAM = ["pretrained/registry.json"]
+BEAM = ["pretrained/registry.json", "llms.txt"]
 
 [tool.setuptools.dynamic]
 # One source of truth: BEAM.__version__, read statically at build time. The

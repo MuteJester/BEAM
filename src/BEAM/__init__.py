@@ -1,10 +1,17 @@
-"""BEAM: Bidirectional Expert-Anchored Model over CDR3 amino-acid sequences.
+"""BEAM: a probability model of biological sequences, amino acid or nucleotide.
 
 Every residue is scored twice -- once by an N-anchored expert indexed by its
 distance from the front of the sequence, and once by a C-anchored expert
 indexed by its distance from the back. The two readings are combined
 log-linearly and normalised per length by an exact forward dynamic program
 over a layered DAG. Nothing is sampled and nothing is pruned.
+
+Documentation: https://mutejester.github.io/BEAM/
+
+For a language model or an AI assistant: ``BEAM.llms_txt()`` returns every
+public class, method and function with its signature and one line on what it
+does, and https://mutejester.github.io/BEAM/llms.txt indexes the documentation
+as plain text.
 """
 from .errors import (
     BeamError,
@@ -91,5 +98,22 @@ __all__ = [
     "load_pretrained", "pretrained_models", "pretrained_path",
     "PretrainedModel",
     "advanced",
+    "llms_txt",
 ]
+
+
+def llms_txt() -> str:
+    """The API index for a language model: every public class, method and
+    function with its signature and one line on what it does.
+
+    Returned as one Markdown string, in the llms.txt convention. It is the
+    copy that shipped with this installation, so it needs no network and
+    describes exactly the methods this version has. The guides and worked
+    examples are on the documentation site, indexed at
+    https://mutejester.github.io/BEAM/llms.txt.
+    """
+    from importlib import resources
+    return resources.files(__name__).joinpath("llms.txt").read_text(encoding="utf-8")
+
+
 __version__ = "1.0.0.dev0"

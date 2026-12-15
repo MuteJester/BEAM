@@ -77,6 +77,11 @@ exceptions are listed under Changed.
   `copy()`, is reported by `advanced.fit` and changed by `advanced.set_fit`,
   and is not saved. Every model made any other way is fitted as before, to
   the bit.
+- Documentation for AI assistants. `BEAM.llms_txt()` returns an index of every
+  public class, method and function with its signature and one line on what
+  it does, from the installed package and without a network. The site serves
+  the same index as `llms-api.txt`, and every page again as plain Markdown at
+  its address plus `index.html.md`, linked from `llms.txt`.
 
 ### Changed
 - **Numbers move in the last digits.** The partition functions are now summed
