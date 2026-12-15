@@ -50,6 +50,9 @@ Before a large computation, BEAM checks what it needs against the budget and ref
 the budget only changes how much runs at once, never the answer. Lengths computed in parallel
 share the budget, so more threads do not multiply memory use.
 
+The amount checked is a worst case, so a probability grid (`spectrum`, `atoms`, a publicness
+spectrum, `repertoire_likelihood`) can be refused at about twice the memory it would use.
+
 After its first analysis a model keeps a cache of up to a quarter of the budget
 (`model.live_cache_bytes`); `model.drop_caches()` releases it without changing any result.
 

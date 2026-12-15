@@ -140,7 +140,14 @@ exceptions are listed under Changed.
   exceeds the memory budget**, as `spectra_by_length` already did, instead of
   allocating it: on the reference model at 16,384 bins that was 19 GiB under
   a 4 GB budget. Raise the budget with `BEAM.set_memory_budget` to run such
-  a call.
+  a call. Calls built on these grids are checked the same way: `atoms`, the
+  publicness spectrum, and `repertoire_likelihood`, whose default `bins=8192`
+  is refused under the default budget on an amino-acid model of order 4.
+- **Development only:** the test that needs the reference model reads its
+  path from `BEAM_FOUNDATION_MODEL` and skips without it; the profiling
+  scripts in `tools/runtime_profile` read their data folder from
+  `BEAM_PROFILE_DATA`; and `verification/distance_manuscript.py` requires
+  `--studies`.
 - **Development only:** the C core's invariants can be checked. A statement
   the code makes about itself -- a row is addressed inside its table, a
   frontier's states ascend -- is written as `BEAM_INVARIANT` and, in a build

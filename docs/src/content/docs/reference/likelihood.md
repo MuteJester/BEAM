@@ -47,6 +47,11 @@ repertoire_likelihood(model, sequences, counts, *, bins=8192, profile_edges="aut
                       atoms=None, atoms_coarse=None)
 ```
 
+On a model of order 4 over amino acids the default `bins=8192` needs more than the default
+memory budget and raises `BudgetExceeded`, which names the amount: raise the budget with
+`BEAM.set_memory_budget`, or pass a smaller `bins`. See
+[Threads and memory](/BEAM/reference/runtime/).
+
 When scoring many repertoires against one model, compute the model's probability spectrum once
 and pass it: `atoms=model.pseq_analysis().atoms(8192)` and
 `atoms_coarse=model.pseq_analysis().atoms(4096)`.
