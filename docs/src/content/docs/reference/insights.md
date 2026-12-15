@@ -47,3 +47,22 @@ the states, edges and memory a logo needs, checked against the
 | `fraction` | Share of the probability at this length the logo describes. |
 | `n_support` | Per position, how many residues carry any probability. |
 | `as_dict(unit="bits")` | `{residue: heights}`. |
+| `probability` | The residue distribution itself: one row per position, one column per residue, each row summing to 1. |
+| `entropy_bits`, `entropy_nats` | The entropy of each position's distribution. |
+| `max_entropy_bits`, `max_entropy_nats` | The ceiling information is measured against: the log of the number of reference residues. |
+| `residues`, `n_residues`, `length` | The alphabet as a string, its size, and the sequence length. |
+| `consensus` | The consensus as residue indices; `consensus_sequence` is the same as letters. |
+| `lo_nats`, `hi_nats` | The band of surprisal the logo covers. |
+| `mass`, `log_mass` | How much the band holds, in the measure chosen, and its log. |
+| `resolution_error`, `position_mass` | How far the grid was from separating the band, and the per-position measurements it is computed from; `None` for a logo that needed no grid. |
+
+`logo` returns a `Logo`. `logos` returns a `LogoSet`:
+
+| Member | Meaning |
+|---|---|
+| `logos` | One `Logo` per band, commonest first. |
+| `length`, `residues`, `reference_residues` | The sequence length, the alphabet, and the number of residues information is measured against. |
+| `max_entropy_bits`, `max_entropy_nats` | The log of `reference_residues`. |
+| `spacing`, `exact` | The grid spacing (`None` when no grid was used), and whether the answer is free of grid error. |
+| `counting` | Whether every sequence counts once instead of by its probability. |
+| `length_total`, `on_grid_total`, `grid_shortfall` | The length's whole mass, the mass the grid held, and the share it missed: zero when the grid was long enough. |

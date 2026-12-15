@@ -1,7 +1,7 @@
 # Verification
 
 Evidence for the reorganization, tracked in the repository rather than left in
-an ignored directory. It was in `.private/` until a reviewer pointed out that
+an ignored directory. It was in one until a reviewer pointed out that
 `git clean -fdx` would have destroyed the only copies.
 
 ## Which interpreter
@@ -187,7 +187,7 @@ from `baseline/corpus.json` and compares the sha256 recorded in
 ## What else is here
 
 - `FOUNDATION_EQUIVALENCE.md` -- the BEAM foundation model against the one
-  LZGraphs produced as EDGE: identical across all 701,713,108 payload bytes.
+  built before it: identical across all 701,713,108 payload bytes.
 - `REORGANIZATION.md` -- phase-by-phase record, including everything
   deliberately left undone and why.
 - `baseline/RERECORDED.md` -- why two baseline files were re-recorded, with

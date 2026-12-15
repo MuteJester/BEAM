@@ -1,0 +1,8 @@
+one residue shorter:
+  CASSLGGNTEAFF    37% of the deletions,  log odds +0.72
+  CASSLGQNTEAFF    25% of the deletions,  log odds +0.33
+  CASSLQGNTEAFF    22% of the deletions,  log odds +0.23
+one residue longer:
+  CASSLGQGLNTEAFF  7% of the insertions, log odds -1.53
+  CASSLGQGMNTEAFF  7% of the insertions, log odds -1.59
+  CASSLGQGGNTEAFF  6% of the insertions, log odds -1.79

@@ -12,12 +12,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
+sys.path.insert(0, HERE)
+
 import psutil
 from BEAM import Builder, BeamModel
-
-PARQUET = os.path.join(
-    ROOT, ".research/data_hub/release_20260812_censored/"
-    "tcrb_human_cdr3_abundance_productive_maxlen27_censored.parquet")
+import data
 
 
 def main():
@@ -36,7 +35,7 @@ def main():
     # reader's default holds each row group's coalesced column chunks for the
     # life of the file, which on this corpus is about 5 GB of the peak below
     # and is never read twice. See _open_parquet_for_streaming.
-    f = pq.ParquetFile(PARQUET, pre_buffer=False)
+    f = pq.ParquetFile(data.path(data.CORPUS), pre_buffer=False)
     b = Builder(order=a.order)
 
     t0 = time.perf_counter()

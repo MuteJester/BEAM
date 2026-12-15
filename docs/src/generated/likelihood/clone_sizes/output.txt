@@ -1,0 +1,9 @@
+clone size   observed   expected       z
+         1     19,509   19,635.1   -10.6
+         2        126      148.5    -1.9
+         3         38       15.8     5.8
+         4         23        4.1     nan
+         5         14        1.8     nan
+         6         11        1.1     nan
+5 or more:        113        5.4
+cells: 22,962 observed, 20,038 expected from these sequences

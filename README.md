@@ -286,6 +286,13 @@ The documentation website, **[mutejester.github.io/BEAM](https://mutejester.gith
 has guides for each question above, explanations of how BEAM works with interactive figures,
 and the [API reference](https://mutejester.github.io/BEAM/reference/beammodel/).
 
+**Using an AI assistant?** Give it
+[`llms.txt`](https://mutejester.github.io/BEAM/llms.txt), the documentation as plain text, or
+[`llms-api.txt`](https://mutejester.github.io/BEAM/llms-api.txt), every class, method and
+function with its signature. In an installed package, `BEAM.llms_txt()` returns the same API
+index without a network. See
+[Documentation for AI assistants](https://mutejester.github.io/BEAM/reference/ai-assistants/).
+
 Questions and ideas are welcome in
 [Discussions](https://github.com/MuteJester/BEAM/discussions); bugs in
 [Issues](https://github.com/MuteJester/BEAM/issues).

@@ -53,6 +53,7 @@ class LengthContribution:
 
     @property
     def squared_distance(self) -> float:
+        """The whole squared distance at this length: the length term plus the pattern term."""
         return self.contribution + self.pattern_contribution
 
 
@@ -88,14 +89,17 @@ class PatternContribution:
 
     @property
     def width(self) -> int:
+        """The number of residues in the word."""
         return len(self.word)
 
     @property
     def end(self) -> int:
+        """Exclusive end, following Python slice notation."""
         return self.start + self.width
 
     @property
     def delta(self) -> float:
+        """``conditional_p - conditional_q``: positive when the word is commoner in the first model."""
         return self.conditional_p - self.conditional_q
 
     @property
@@ -131,6 +135,7 @@ class DistanceComparison:
 
     @property
     def distance(self) -> float:
+        """The distance: the square root of ``squared_distance``."""
         return math.sqrt(self.squared_distance)
 
     @property
@@ -195,10 +200,12 @@ class PatternGroup:
 
     @property
     def width(self) -> int:
+        """The number of residues in the consensus."""
         return len(self.consensus)
 
     @property
     def end(self) -> int:
+        """Exclusive end, following Python slice notation."""
         return self.start + self.width
 
     @property
@@ -246,34 +253,42 @@ class GroupedDistanceComparison:
 
     @property
     def distance(self) -> float:
+        """The distance of the comparison the groups were made from."""
         return self.comparison.distance
 
     @property
     def squared_distance(self) -> float:
+        """The squared distance of the comparison the groups were made from."""
         return self.comparison.squared_distance
 
     @property
     def length_squared_distance(self) -> float:
+        """The part of the squared distance due to different length distributions."""
         return self.comparison.length_squared_distance
 
     @property
     def pattern_squared_distance(self) -> float:
+        """The part of the squared distance due to different local patterns."""
         return self.comparison.pattern_squared_distance
 
     @property
     def reported_pattern_squared_distance(self) -> float:
+        """The sum of the groups' contributions."""
         return math.fsum(group.contribution for group in self.groups)
 
     @property
     def remainder(self) -> float:
+        """The pattern part not covered by the returned patterns."""
         return self.comparison.remainder
 
     @property
     def coverage(self) -> float | None:
+        """Fraction of the pattern component returned; None if it is zero."""
         return self.comparison.coverage
 
     @property
     def total_coverage(self) -> float | None:
+        """Fraction explained by length plus returned patterns; None at zero."""
         return self.comparison.total_coverage
 
 

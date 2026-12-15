@@ -1,0 +1,644 @@
+# BEAM API
+
+> BEAM is a probability model of biological sequences (amino acid or nucleotide), learned from the sequences alone, with their abundances if available. This file lists every public class, method and function of the Python package with its signature and one line on what it does. Install with `pip install beam-model`; the import name is `BEAM`.
+
+- Guides, explanations and worked examples with their output: https://mutejester.github.io/BEAM/llms-full.txt
+- Index of the documentation pages: https://mutejester.github.io/BEAM/llms.txt
+- This file is also returned by `BEAM.llms_txt()`.
+
+Conventions: signatures are Python, and `*` separates the parameters that must be passed by keyword. Probabilities are natural logs wherever a name starts with `log_`. The surprisal of a sequence is `-ln P(s)`, in nats. A model is built once and then only read, so every method below is a query unless its line says it changes the model.
+
+## Start here
+
+```python
+from BEAM import BeamModel
+
+model = BeamModel(sequences, abundances=counts)     # build from strings and their counts
+model.log_pseq("CASSLGQGNTEAFF")                    # ln P of one sequence
+model.log_pseq_batch(sequences)                     # ln P of many, as an array
+model.sample(5, seed=1)                             # draw sequences
+model.entropy()                                     # Shannon entropy, in nats
+model.hill_number(2)                                # effective number of sequences
+model.save("repertoire.beam")                       # reload with BeamModel.from_file
+```
+
+`sequences` is a list of strings over the 20 amino acids (`alphabet="aa"`, the default) or over `ACGTN` (`alphabet="nt"`); `counts` is one positive number per sequence.
+
+## BEAM
+
+`import BEAM`
+
+### Functions
+
+- `effective_threads()`: The thread cap in force. The value a run can be REPRODUCED with.
+- `parallel_plan()`: How many threads the next call will use, and every input behind it.
+- `available_cores()`: Free cores right now, as the thread policy estimates them.
+- `file_provenance_span()`: Where a saved model keeps its build timestamps: `(offset, bytes)`.
+- `log_pseq_matrix(models, sequences)`: `BeamModel.log_pseq` of every sequence under every model.
+- `log_pseq_by_position_matrix(models, sequences)`: `BeamModel.log_pseq_by_position` of every sequence under every model.
+- `memory_budget()`: The scratch budget in force, in bytes.
+- `threads()`: The cap in force, or 0 if none is. The CONFIGURED value.
+- `set_memory_budget(nbytes)`: The most scratch BEAM will hold at once for one operation.
+- `set_threads(n)`: Cap the threads BeamModel uses, **process-wide**.
+- `attribute(model, sequence)`: Localise the anomaly in one sequence.
+- `depth_matched_hill_profiles(repertoires, abundances=None, *, n_bootstraps=20, orders=None, seed=None, weighting='abundance', n_workers=None, **config)`: Hill profiles of `k` repertoires, resampled to one template depth.
+- `repertoire_likelihood(model, sequences, counts, *, bins=8192, profile_edges='auto', atoms=None, atoms_coarse=None)`: `log P(repertoire | model)`, exact, and the chain it factors into.
+- `pair_likelihood(model, sequences_1, counts_1, sequences_2, counts_2, *, bins=2048, profile_edges=(1, 2, 3, 4, 5, 6, 11, 101), atoms=None)`: `log P(R1, R2 | model)` for two repertoires under ONE model, with the chain threaded through the sequences they share.
+- `abundance_spectrum(model, sequences, counts, *, counts_wanted=None, max_count=None)`: The clone-size spectrum: how many sequences the model expects at each count, exactly, against how many the repertoire has.
+- `auto_profile_edges(lam, max_count, min_expected=5.0)`: Abundance bins the model expects at least `min_expected` sequences in.
+- `fit_alpha(sequences, abundances=None, *, held_out=None, fraction=0.5, seed=0, bounds=(0.001, 1000000000000.0), sweeps=2, tol=0.05, **config)`: Fit `alpha` and `alpha_length` to a corpus by held-out likelihood.
+- `load_pretrained(name, *, progress=True)`: Download (once) and load a published model as a `BeamModel`.
+- `pretrained_models()`: Every published model this version of BEAM knows about.
+- `pretrained_path(name, *, progress=True)`: The local path of a published model, downloading it if needed.
+- `llms_txt()`: The API index for a language model: every public class, method and function with its signature and one line on what it does.
+
+### BeamModel
+
+`BeamModel(sequences, *, abundances=None, alphabet='aa', order=None, weights=(0.5, 0.5), max_length=None, alpha=None, alpha_length=None, sparse=None, lengths=None)`: Bidirectional anchored DAG over CDR3 sequences.
+
+- `BeamModel.builder(**config)` (class method): A `Builder` that accumulates counts batch by batch.
+- `BeamModel.from_sequence_file(path, *, sep='\t', sequence_column=0, abundance_column=1, has_header=False, chunk_size=1000000, **config)` (class method): Train from a delimited text file without materialising it.
+- `BeamModel.from_parquet(path, *, sequence_column=None, abundance_column=None, batch_size=1000000, **config)` (class method): Train straight from a parquet file, one record batch at a time.
+- `BeamModel.from_dataframe(data, *, sequence_column=None, abundance_column=None, **config)` (class method): Train from anything column-shaped: a DataFrame, an Arrow table, or a plain `dict` of lists.
+- `BeamModel.from_file(path)` (class method): Load a model written by `save`.
+- `save(path)`: Write the model's counts and configuration to `path`.
+- `config` (property): The configuration this model was built with.
+- `alphabet` (property): The alphabet this model reads: `"aa"` or `"nt"`.
+- `n_residues` (property): Residues this model's alphabet emits: 20 for `aa`, 5 for `nt`.
+- `n_observed` (property): Sequences accepted during training.
+- `n_skipped` (property): Sequences rejected as too long or outside the alphabet.
+- `total_weight` (property): Total abundance observed during training.
+- `n_states` (property): Nodes per layer of the DAG: `(n_residues + 1) ** order`, which is `21 ** order` for amino acids and `6 ** order` for nucleotides.
+- `n_cells` (property): Total table cells across both directions.
+- `n_nonzero_cells` (property): Cells carrying a non-zero count. Unavailable after `compact`.
+- `variant` (property): `"beam"`. The tag a summary table reports for this model.
+- `n_sequences` (property): Total abundance ingested. Alias of `total_weight`.
+- `observed_lengths` (property): Lengths the model can produce, ascending.
+- `length_distribution` (property): `{length: pi(L)}` over the lengths the model produces.
+- `metadata(*, lengths=True, support=False)`: Everything the model knows about itself.
+- `pgen_diagnostics()`: Measure, rather than assert, that this is a proper distribution.
+- `threads` (property): The thread cap in force, or 0 for the runtime's own default.
+- `effective_threads` (property): The thread cap in force. The value a run can be REPRODUCED with.
+- `memory_bytes` (property): Approximate resident bytes of the model's TABLES.
+- `live_cache_bytes` (property): Bytes held by the per-length live cache, excluded from `memory_bytes`.
+- `drop_caches()`: Release everything the model can rebuild.
+- `compact()`: Drop the raw counts, keeping only the finalized tables.
+- `log_pseq(sequence)`: Natural log of the sequence probability.
+- `log_pseq_batch(sequences)`: Vectorised `log_pseq`. Parallel where OpenMP is available.
+- `log_pseq_substitutions(sequence)`: `log_pseq` of every single-residue change of `sequence`.
+- `consensus(length)`: The most probable residue at each position of a length-`length` sequence, as a string.
+- `log_pseq_arrow(array)`: `log_pseq_batch` for a pyarrow string column, read straight from its buffers.
+- `pseq(sequence, *, log=False)`: Sequence probability, for one sequence or many.
+- `log_pseq_chunks(sequences, *, chunk_size=1000000)`: Score an arbitrary iterable of sequences, yielding one array per chunk and never holding more than `chunk_size` of them.
+- `log_pseq_file(path, *, sep='\t', column=0, has_header=False, chunk_size=1000000, out=None, dtype=...)`: Score every sequence in a delimited text file.
+- `log_pseq_parquet(path, *, column=None, batch_size=1000000, out=None, dtype=...)`: Score every sequence in a parquet column, one record batch at a time.
+- `explain(sequence)`: Per-residue decomposition of a score.
+- `log_partition(length)`: `ln Z(L)`, the total weight of every length-`L` path.
+- `log_pseq_by_position(sequence)`: `ln Pseq(s)` broken down per position. **The sum IS the score.**
+- `log_pseq_by_position_batch(sequences)`: `log_pseq_by_position` for many sequences in one call.
+- `log_pseq_ratio_by_position(other, sequence)`: Per-position log ratio between this model and `other`: `log_pseq_by_position` under this model minus under `other`.
+- `log_pseq_region(sequence, start, stop, *, given=None)`: Log-probability of one stretch of a sequence, at the sequence's length.
+- `log_partition_by_layer(length)`: `ln Z(L)` split across the positions it is a product over.
+- `log_length_prior(length)`: `ln pi(L)`, from the observed length distribution.
+- `length_pmf()`: The length prior as a probability vector indexed by length.
+- `path_count(length=None)`: Distinct sequences the model can produce, by exact path counting.
+- `entropy(*, base=2.718281828459045)`: Shannon entropy of the sequence distribution. Exact.
+- `hill_number(q)`: Effective number of sequences at order `q`.
+- `accumulator_max()`: Largest value the spectrum DP's accumulator reaches, in nats.
+- `spectrum(*, measure='generated', length=None, bins=1024, spacing=None)`: Exact surprisal spectrum by forward grid transport. No sampling.
+- `spectrum_pair(*, length=None, bins=1024, spacing=None)`: Both spectrum measures on ONE grid, split by the SAME fractions.
+- `spectra_by_length(*, measure='generated', max_length=None, bins=1024, spacing=None)`: Every length's spectrum in one call, on ONE shared grid.
+- `length_moments(*, q=1.0, order=4)`: The `q`-tilted surprisal moments of every length, unmixed.
+- `log_mellin(q)`: `ln sum_s P(s)**q`, exactly.
+- `log_mellin_many(orders)`: `log_mellin` at every order in `orders`, in one pass.
+- `log_mellin_complex(orders)`: `ln sum_s P(s)**q` at COMPLEX orders, exactly.
+- `log_mellin_line(re, im_start, im_step, n)`: `log_mellin_complex` along one vertical line.
+- `power_sum(q)`: `sum_s P(s)**q` on the linear scale.
+- `hill_numbers(orders)`: Hill numbers at several orders at once.
+- `hill_profile(orders)`: Hill numbers at every order in `orders`, from one pass per length.
+- `hill_curve(orders=None)`: The diversity profile as a curve, for plotting.
+- `diversity_profile()`: The three Hill numbers usually quoted together.
+- `effective_diversity()`: `D1`, the effective number of sequences. Alias for readability.
+- `surprisal_moments(*, q=1.0, order=4)`: Raw moments of the surprisal `-ln P` under the `q`-tilted law.
+- `surprisal_cumulants(*, q=1.0, order=4)`: Cumulants 1..`order` of the surprisal: mean, variance, and on up.
+- `surprisal_stats(*, q=1.0)`: Mean, variance, standard deviation, skewness and excess kurtosis of the surprisal, exactly.
+- `cgf(t)`: Cumulant generating function of `ln P`, `ln E[exp(t ln P)]`.
+- `surprisal_range()`: Smallest and largest surprisal any producible sequence attains.
+- `dynamic_range(*, base=10.0)`: Orders of magnitude of probability the grammar spans.
+- `length_marginals()`: Both spectra decomposed by sequence length.
+- `top_k_sequences(k=20, *, length=None)`: The `k` most probable sequences, with their log probabilities.
+- `cgf_jet(t)`: `K(t)`, `K'(t)` and `K''(t)` for the surprisal, from one sweep.
+- `saddlepoint(x, *, tol=1e-09, max_iter=80)`: Lugannani-Rice saddlepoint approximation to the surprisal density.
+- `surprisal_distribution()`: The surprisal as a mixture over lengths, with exact components.
+- `surprisal_pdf(x)`: Density of the surprisal from the length mixture.
+- `surprisal_cdf(x)`: Distribution function of the surprisal from the length mixture.
+- `surprisal_by_depth(*, q=1.0)`: Where in the sequence the surprisal is actually incurred.
+- `is_dag` (property): Always true, and true by construction rather than by inspection.
+- `topology(length)`: Live nodes and edges of the trellis at one length.
+- `positional_marginals(length, *, clamp=None)`: `P(x_i = a | length)` for every position, exactly.
+- `transition_rows(length, position, *, log=False)`: All normalized next-residue conditionals at a fixed position.
+- `positional_banded(length, edges, *, counting=False, bins=512, spacing=0.0)`: Per-position residue distributions, one set per band of surprisal.
+- `log_clamp_probability(length, clamp)`: `ln P(clamp | length)`, the exact mass the clamp keeps.
+- `expected_counts(*, length=None)`: Exact expected usage of every table cell under the model itself.
+- `sample(n, *, length=None, seed=None)`: Draw `n` sequences exactly in proportion to their probability.
+- `simulate(n, *, length=None, seed=None)`: `sample`, packaged with each draw's log probability.
+- `insights` (property): Derived, plottable views of this model -- see `BEAM.insights`.
+- `pseq_analysis()`: An `PseqAnalysis` over this model.
+- `scale_score(sequence, calibration, *, method='pvalue', tail='upper', bounds=False)`: Length-normalised anomaly score; higher means more surprising.
+- `calibrate(*, bins=512)`: Build the EXACT length-conditioned null for the surprisal.
+- `calibrate_against(source, *, bins=None, max_surprisal=None, bound=None)`: The cross-model null: this model's surprisal under ANOTHER model's draws.
+- `lower_tail_against(source, length, scores, *, bins=None, max_surprisal=None)`: An upper bound on `P(U <= score)` for each score, where `U` is this model's surprisal of a sequence of `length` drawn from `source`: how often a draw of `source` scores at least that well, at most.
+- `log_evidence(*, alpha=None, alpha_length=None, parts=False)`: The log evidence of this model's counts under its prior: what the prior strengths are fitted to, at any strengths.
+- `add(other, *, finalize=True)`: Add another model's counts into this one, in place.
+- `subtract(other, *, finalize=True)`: Subtract another model's counts from this one, in place.
+- `add_sequences(sequences, *, abundances=None, finalize=True)`: Add sequences to this model, in place.
+- `remove_sequences(sequences, *, abundances=None, finalize=True)`: Remove sequences from this model, in place.
+- `finalize()`: Finalize now, if a change left the model owing it.
+- `posterior(prior, kappa=100.0)`: Fold a prior model's belief into this model's counts, in place.
+- `set_alpha(alpha=None, alpha_length=None)`: Change the hierarchical prior's strengths in place, and re-finalize.
+- `with_prior(prior, kappa=100.0)`: A NEW model equal to this one updated toward `prior`.
+- `copy()`: An independent model with the same counts and configuration.
+- `tempered(t)`: A NEW model holding `P_t(s) proportional to P(s)**t`.
+- `merged(other)`: A NEW model holding this model's counts plus `other`'s.
+- `without(other, *, abundances=None)`: A NEW model with `other`'s contribution removed. Leaves this one intact.
+- `log_pseq_leave_one_out(sequences, *, abundances=None)`: `log_pseq` of each sequence under the model WITHOUT that sequence's own contribution. One call for all of them.
+- `coarsened(order)`: A NEW model of a lower order, from this model's counts. Leaves this one intact.
+
+### Atoms
+
+`Atoms(*, probabilities, multiplicities, surprisal, grid_spacing, length=None)`: A discrete `(probability, multiplicity)` description of the model.
+
+Fields: `probabilities`, `multiplicities`, `surprisal`, `grid_spacing`, `length`.
+
+- `support_size` (property): Total multiplicity: the counting measure's integral.
+- `mass` (property): `sum multiplicity * probability`. 1 for an unrestricted spectrum.
+- `as_arrays()`: `(probabilities, multiplicities)`, the pair every R(n)-style calculation and `PublicnessModel.expected_counts` consumes.
+- `expected_richness(n)`: `R(n) = sum_s [1 - (1 - P(s))**n]`, distinct sequences after `n` independent draws.
+- `novelty(n)`: `U(n) = sum_s P(s) (1 - P(s))**(n-1)`, the chance draw `n` is one never drawn before.
+- `coverage(n)`: Probability mass carried by the sequences seen in `n` draws.
+- `expected_frequency(n, r)`: Expected number of distinct sequences drawn exactly `r` times in `n` draws. `r=1` and `r=2` are Chao's `f1` and `f2`.
+- `discovery_curve(draw_counts)`: `R(n)`, `U(n)` and coverage over many sampling depths at once.
+
+### Builder
+
+`Builder(*, alphabet='aa', order=None, weights=(0.5, 0.5), max_length=None, alpha=None, alpha_length=None, sparse=None)`: Accumulate BeamModel counts across batches, then finalize once.
+
+- `observe(sequences, abundances=None)`: Accumulate one batch. Returns `self` so calls chain.
+- `n_observed` (property): Sequences accepted so far.
+- `n_skipped` (property): Sequences rejected so far as too long or outside the alphabet.
+- `total_weight` (property): Total abundance accumulated so far.
+- `n_nonzero_cells` (property): Cells carrying a non-zero count so far.
+- `memory_bytes` (property): Approximate resident bytes of the tables accumulated so far.
+- `build()`: Finalize and hand the counts over. The builder is spent afterwards.
+- `snapshot()`: A finalized COPY of the counts so far, without consuming them.
+
+### Calibration
+
+`Calibration(*, surprisal, spacing, survival, prior=None, lower=None, max_length=None)`: An exact length-conditioned null for the surprisal.
+
+Fields: `surprisal`, `spacing`, `survival`, `lower`, `prior`, `max_length`.
+
+- `lengths` (property): Lengths this calibration covers.
+- `bins` (property): Number of bins in the surprisal grid; each is `spacing` nats wide.
+- `bins_per_residue` (property): `bins / max_length`: how fine the grid is for the model's longest sequence.
+- `is_fine_grained` (property): Whether the grid has at least 16 bins for every residue of `max_length` (`BINS_PER_RESIDUE`).
+- `resolution(length)`: How far, in nats of surprisal, a sequence's mass can sit from its own surprisal at this length: `(length + 1) * spacing`.
+- `resolution_floor` (property): Smallest tail probability the grid can resolve.
+- `pooled_survival` (property): The length mixture's survival function, weighted by `pi(L)`.
+- `quantile(length, probability)`: Surprisal `u` with `P(U <= u) = probability` at this length.
+- `median(length=None)`: Median surprisal at this length; `None` pools over lengths.
+- `iqr(length=None)`: Interquartile range of the surprisal at this length.
+- `scale(length, surprisal, *, method='pvalue', tail='upper', bounds=False)`: The SCALE anomaly score: higher means more surprising.
+- `pvalue(length, surprisal, *, tail='upper', bounds=False)`: `P(U >= surprisal)` for a sequence of this length, or with `tail="lower"` `P(U <= surprisal)`.
+
+### Histogram
+
+`Histogram(*, surprisal, weights, measure, q, grid_spacing, max_rounding_error, true_max_surprisal, length=None)`: One reconstructed surprisal spectrum on a deterministic grid.
+
+Fields: `surprisal`, `weights`, `measure`, `q`, `grid_spacing`, `max_rounding_error`, `true_max_surprisal`, `length`.
+
+- `total_mass` (property): The sum of `weights`: 1 for the generated measure over all lengths, the support size for the counting measure.
+- `normalized_weights` (property): `weights` divided by their sum, or zeros when the sum is zero.
+- `mean` (property): Mean surprisal on this grid.
+- `variance` (property): Variance of surprisal on this grid.
+- `std` (property): Square root of `variance`, with the same grid inflation.
+- `cdf(x)`: Normalised CDF in surprisal space.
+- `pdf(x)`: Piecewise-linear normalised density of the reconstruction.
+- `quantile(probability)`: Approximate surprisal quantile of the reconstructed measure.
+
+### PseqAnalysis
+
+`PseqAnalysis(model)`: Spectrum and diversity analytics of one model.
+
+Fields: `model`.
+
+- `true_max_surprisal` (property): Exact largest surprisal any producible sequence attains.
+- `true_min_surprisal` (property): Exact smallest surprisal any producible sequence attains.
+- `grid_spacing(bins)`: Bin width the model would choose for this many bins.
+- `histogram(bins=2048, *, measure='generated', length=None)`: Reconstruct one spectrum on the deterministic grid.
+- `histogram_pair(bins=2048)`: Both global spectra on one grid, split by the same fractions.
+- `histograms_by_length(bins=2048, *, measure='generated', max_length=None)`: Every length-conditioned spectrum, all on the same global grid.
+- `atoms(bins=2048, *, length=None)`: `(probability, multiplicity)` for every occupied grid bin.
+- `expected_richness(n, *, bins=2048)`: `R(n)`: expected distinct sequences after `n` draws.
+- `novelty(n, *, bins=2048)`: `U(n)`: the chance draw `n` is one never drawn before.
+- `discovery_curve(draw_counts, *, bins=2048)`: `R(n)`, `U(n)` and coverage over many depths, one spectrum.
+- `log_mellin(q)`: `ln sum_s P(s)**q`, exactly.
+- `mellin(q)`: `sum_s P(s)**q`. Overflows to `inf` well below `q=1`.
+- `cgf(t)`: `log M(1 - t)`, the generated-surprisal CGF.
+- `derivatives(q, order=4)`: `out[r] = sum_s P(s)**q * ln(P(s))**r`, through `order`.
+- `moments(order=4)`: Generated-surprisal mass, mean, variance, skewness and kurtosis.
+- `length_marginals()`: `{length: {counting, generated, mean_surprisal, variance}}`.
+- `length_derivatives(q, order=0)`: Mellin derivatives grouped by sequence length, at any `q`.
+- `length_profile()`: Per-length mass, mean surprisal and variance, as a summary dict.
+- `diversity_under_edge_thresholds(thresholds)`: Not applicable: BeamModel has no prunable edges.
+
+### PublicnessModel
+
+`PublicnessModel(depths, *, depth_bins=64, k_fft=None, tail_sigma=40.0, tail_floor=256.0, mass_tol=1e-09)`: Poisson-binomial occupancy model for one fixed cohort of depths.
+
+- `n_repertoires` (property): Number of repertoires in the cohort.
+- `n_depth_groups` (property): Number of factors in the generating-function product.
+- `depth_spread` (property): Widest within-group ratio of depths. `1.0` means exact grouping.
+- `k_fft` (property): Number of roots of unity used to invert the generating function.
+- `depth_groups()`: Representative depths and their multiplicities.
+- `moments(p)`: Closed-form mean and variance of the occupancy count.
+- `pmf(p)`: Occupancy PMF of one sequence probability, over levels 0..R.
+- `bin_mass(p, edges)`: Probability the occupancy count falls in each half-open bin.
+- `expected_counts(probabilities, multiplicities, *, levels=None)`: Predicted sequences per publicness bin, over a whole spectrum.
+- `expected_counts_by_group(probabilities, multiplicities, groups, *, n_groups=None, levels=None)`: Predict publicness counts for several atom groups together.
+
+### Attribution
+
+`Attribution(*, sequence, residue, gap, site, gap_site, bracket, spellable)`: Where in a sequence the anomaly sits.
+
+Fields: `sequence`, `residue`, `gap`, `site`, `gap_site`, `bracket`, `spellable`.
+
+### ScaleIndex
+
+`ScaleIndex(*, calibration, n_sim, seed, x, lam, t)`: The three-channel SCALE index, calibrated entirely off the model.
+
+Fields: `calibration`, `n_sim`, `seed`.
+
+- `lengths` (property): Lengths this index covers.
+- `ScaleIndex.build(model, *, calibration=None, n_sim=20000, seed=0, lengths=None)` (class method): Construct the nulls by drawing from the model.
+- `channels(model, sequences)`: The three per-channel p-values, before fusing.
+- `score(model, sequences)`: The index: `-log10 p` of the fused statistic. Higher is worse.
+
+### BeamQuery
+
+`BeamQuery(model)`: Exact probabilistic questions about one fitted model.
+
+- `model` (property): The model this engine asks its questions of.
+- `condition(length)`: A fresh, unnarrowed condition over this model's alphabet.
+- `log_probability(cond)`: `ln P(C | length)`, the exact mass the condition selects.
+- `probability(cond)`: `P(C | length)`. Exactly zero where the model cannot produce it.
+- `marginals(cond)`: `P(x_i = a | length, C)` as a `(length, n_residues)` array.
+- `log_partition(cond)`: `ln Z` of the conditioned trellis.
+- `pair_joint(cond, i, j)`: `P(x_i = a, x_j = b | C)` as an `(n_residues, n_residues)` array.
+- `entropy(cond)`: `H(X | length, C)` in nats: of the whole sequence, not one position.
+- `surprisal_variance(cond)`: `Var[-ln P]` under the condition: the spread of the surprisal.
+- `position_entropy(cond)`: `H(X_i | C)` for each position, in nats.
+- `mutual_information(cond)`: Mutual information between every pair of positions, in nats, computed WITHIN the event `cond`.
+- `position_information(cond)`: `I(X_i ; 1_C)` for each position, in nats.
+- `position_divergence(cond)`: `D(P(X_i | C) || P(X_i))` for each position, in nats.
+- `conditional_entropy(cond, i, j)`: `H(X_i | X_j, C)`: what is left to learn about `i` knowing `j`.
+- `total_correlation(cond)`: `sum_i H(X_i) - H(X)`: everything the positions share, at any order.
+- `expect(table, cond)`: `E[f]` and `Var[f]` for `f(s) = sum_i table[i, x_i]`.
+- `expect_count(residues, cond)`: `E[#positions holding one of `residues`]` and its variance.
+- `insertions(sequence)`: Every sequence one insertion away from `sequence`, scored.
+- `deletions(sequence)`: Every sequence one deletion away from `sequence`, scored.
+- `cost(cond, *, whole_matrix=False)`: What a query will cost, without running it.
+
+### Condition
+
+`Condition(length, alphabet='aa')`: A set of sequences of one length, built by narrowing.
+
+- `length` (property): The sequence length this condition is expressed over.
+- `alphabet` (property): `"aa"` or `"nt"`: the alphabet the residues are named in.
+- `is_free` (property): True when nothing has been narrowed, so this selects everything.
+- `needs_product` (property): True when answering this costs a product graph rather than a sweep.
+- `pattern()`: The mask tier as a string: a letter where pinned, else `.` or `_`.
+- `at(position, residue)`: Require `residue` at `position`.
+- `oneof(position, residues)`: Require one of `residues` at `position`.
+- `exclude(position, residues)`: Forbid `residues` at `position`.
+- `run(start, residues)`: Require the residues starting at `start` to be exactly `residues`.
+- `contains(motif)`: Require `motif` to occur somewhere, at any position.
+- `count(residues, lo, hi)`: Require between `lo` and `hi` positions to hold one of `residues`.
+
+### Mixture
+
+`Mixture(models, weights=None)`: `pbar(s) = sum_i w_i P_i(s)`: pick a member by `w`, then a sequence.
+
+- `n_members` (property): Number of members, counting a repeated model once per appearance.
+- `members` (property): The member models, in the order given.
+- `weights` (property): The mixing weights. A copy, so the mixture cannot be re-weighted.
+- `config` (property): The configuration all members share.
+- `max_length` (property): The longest sequence any member represents.
+- `observed_lengths` (property): Lengths the mixture can produce, ascending.
+- `length_distribution` (property): `{length: pibar(L)}` where `pibar(L) = sum_i w_i pi_i(L)`.
+- `member_weights(length)`: The effective member weights WITHIN one length.
+- `log_pseq(sequence)`: `ln pbar(s)`, exactly.
+- `log_pseq_batch(sequences)`: Vectorised `log_pseq`.
+- `pseq(sequence, *, log=False)`: Sequence probability, for one sequence or many. See `log_pseq`.
+- `sample(n, *, seed=None)`: Draw `n` sequences from the mixture, exactly in proportion to it.
+- `log_inner_product(*members)`: `ln sum_s prod_f P_f(s)` over the members named, exactly.
+- `inner_product(*members)`: `log_inner_product` on the linear scale. Exactly 0.0 when disjoint.
+- `log_power_product(*members, exponents=None)`: `ln sum_s prod_f P_f(s)^a_f` over the members named, exactly.
+- `log_power_product_by_length(*members, exponents=None)`: `log_power_product` split by sequence length.
+- `log_power_product_by_position(*members, length, exponents=None)`: `log_power_product` at one length, split BY POSITION.
+- `log_bhattacharyya(i, j)`: `ln sum_s sqrt(P_i(s) P_j(s))`, exactly.
+- `bhattacharyya_coefficient(i, j)`: `log_bhattacharyya` on the linear scale, in `[0, 1]`.
+- `hellinger_distance(i, j)`: `sqrt(1 - BC(P_i, P_j))`: a true metric between two members.
+- `log_bhattacharyya_matrix()`: `ln BC(P_i, P_j)` for every pair, ONE PAIR PER THREAD.
+- `bhattacharyya_matrix()`: `log_bhattacharyya_matrix` on the linear scale, in `[0, 1]`.
+- `log_bhattacharyya_pairs(pairs)`: `ln BC` for a NAMED LIST of pairs, one pair per thread.
+- `log_gram_matrix()`: `ln <P_i, P_j>` for every pair, computed ONE PAIR PER THREAD.
+- `gram_matrix()`: `G[i, j] = <P_i, P_j>`, the members' pairwise overlap.
+- `log_power_sum(q)`: `ln sum_s pbar(s)^q`, exactly. Integer `q >= 2` only.
+- `hill_number(q)`: Effective number of sequences at order `q`. Exact, or it raises.
+- `hill_numbers(orders)`: `hill_number` at several orders at once.
+- `support_size(*, exact=True, cap=0)`: `D0`: how many distinct sequences the mixture can produce.
+- `entropy_bounds()`: Exact bounds on `H(pbar)`, in nats. Free.
+- `entropy_estimate(n=10000, seed=None)`: A sampled `H(pbar)` with its standard error. NOT exact.
+- `alpha_diversity(q)`: The members' own `D_q`, averaged as the POWER MEAN OF ORDER 1-q.
+- `beta_diversity(q, *, samples=0, seed=None)`: `D_beta = D_gamma / D_alpha` at order `q`.
+
+### BetaDiversity
+
+`D_beta = D_gamma / D_alpha` at one order, and its two parts.
+
+Fields: `order`, `gamma`, `alpha`, `beta`, `lower`, `upper`, `exact`, `estimate`, `stderr`.
+
+### EntropyBounds
+
+Exact bounds on `H(pbar)`, in nats. Both sides are free.
+
+Fields: `lower`, `upper`, `weight_entropy`, `exact`.
+
+- `width` (property): `upper - lower`, which is exactly `H(w)`.
+- `brackets(value)`: Whether `value` lies inside the bracket.
+
+### EntropyEstimate
+
+A sampled `H(pbar)` with its standard error. NOT exact.
+
+Fields: `value`, `stderr`, `n_samples`, `seed`, `bounds`, `exact`.
+
+- `diversity` (property): `exp(value)`, the estimated `D1` of the mixture. Also not exact.
+
+### SupportSize
+
+`|union of the members' supports|`, exactly or as a bracket.
+
+Fields: `value`, `lower`, `upper`, `exact`, `peak_states`.
+
+### DepthMatchedProfiles
+
+Hill profiles of `k` repertoires, each resampled to a common depth.
+
+Fields: `orders`, `depth`, `weighting`, `n_bootstraps`, `seed`, `profiles`, `n_distinct_drawn`, `n_templates`, `n_distinct`, `config`.
+
+- `n_repertoires` (property): How many repertoires were compared: the rows of `profiles`.
+- `n_orders` (property): How many Hill orders each profile was evaluated at.
+- `resampling_band(lo=5.0, hi=95.0)`: The `lo`-th to `hi`-th percentile of each profile over resamples.
+
+### ResamplingBand
+
+Percentiles of each repertoire's Hill profile over its resamples.
+
+Fields: `orders`, `lo`, `hi`, `lower`, `median`, `upper`, `n_bootstraps`, `depth`.
+
+### RepertoireLikelihood
+
+`log P(repertoire | model)`, whole and in pieces.
+
+Fields: `log_likelihood`, `poissonized_log_likelihood`, `log_prob_total_reads`, `pieces`, `n_reads`, `n_unique`, `n_unspellable`, `model_mass`, `bins`, `profile_edges`.
+
+- `piece(name)`: The piece of the chain called `name`; `KeyError` if there is none.
+
+### AbundanceSpectrum
+
+`AbundanceSpectrum(*, counts, observed, expected, sd, z, n_sequences, n_reads, expected_reads)`: How many sequences the model expects at each clone size, and how many the repertoire has.
+
+Fields: `counts`, `observed`, `expected`, `sd`, `z`, `n_sequences`, `n_reads`, `expected_reads`.
+
+### PairLikelihood
+
+`log P(R1, R2 | model)` for two repertoires under ONE model.
+
+Fields: `log_likelihood`, `poissonized_log_likelihood`, `log_prob_total_reads`, `pieces`, `n_reads`, `n_unique`, `n_unspellable`, `n_shared`, `shared_counts_log_prob`, `private_counts_log_prob`, `model_mass`, `bins`, `profile_edges`.
+
+- `piece(name)`: The piece of the chain called `name`; `KeyError` if there is none.
+
+### Piece
+
+One factor of the chain, conditioned on every factor before it.
+
+Fields: `name`, `question`, `log_prob`, `exact`, `method`, `error`, `observed`, `expected`.
+
+### AlphaFit
+
+Strengths fitted by held-out likelihood. NOT exact: an estimate.
+
+Fields: `alpha`, `alpha_length`, `held_out_log_lik`, `default_log_lik`, `split`, `fraction`, `seed`, `n_evaluations`.
+
+### PretrainedModel
+
+One published model, as the registry describes it.
+
+Fields: `name`, `release`, `file`, `bytes`, `sha256`, `format`, `description`, `urls`, `doi`, `citation`, `license`, `built_with`.
+
+### Errors
+
+- `BeamError`: Base of every exception BEAM raises deliberately.
+- `BeamTypeError`: An argument of the wrong type, as opposed to the wrong value.
+- `BeamValueError`: An argument BEAM cannot use: out of range, unusable, or inconsistent.
+- `BudgetExceeded`: Refused by `BEAM.set_memory_budget`, not by the allocator.
+- `InternalError`: An invariant inside BEAM was violated. This is a bug in BEAM.
+- `InvalidSequence`: A sequence the model cannot read: bad characters, empty, or too long.
+- `ModelFileError`: A model file could not be read or written.
+- `ModelMismatch`: Two models cannot be combined: different alphabets, orders, or shapes.
+- `NoLivePaths`: The question has no answer because nothing satisfies it.
+- `NotFinalized`: The model has not been finalized, or has been compacted past this use.
+- `OutOfMemory`: A genuine allocation failure: the machine could not supply the memory.
+- `LikelihoodPieceError`: One piece of a repertoire likelihood could not be computed.
+- `SaddlepointDidNotConverge`: A conditional piece needs a saddlepoint whose tilt runs to infinity: an abundance bin holds sequences the model gives almost no chance of reaching, so the observed count there cannot be met.
+- `QueryError`: Base for every refusal from the query engine.
+- `ImpossibleCondition`: The condition selects no sequence, so the conditional does not exist.
+- `UnsupportedQuery`: The question has no exact answer, or is malformed.
+- `QueryTooLarge`: Exactly answerable, and too large to answer within the memory budget.
+- `MixtureError`: Base for every refusal from the mixture layer.
+- `IncompatibleMembers`: The members cannot share a trellis, so there is no mixture to form.
+- `UnsupportedOrder`: That Hill order has no exact answer for a mixture.
+- `MixtureTooLarge`: Exactly answerable, and too large to answer within the memory budget.
+- `BeamPerformanceWarning`: A build that will succeed and will cost far more than the caller is likely to expect.
+
+## BEAM.analytics.exact_occupancy
+
+`from BEAM.analytics.exact_occupancy import ExactOccupancy`
+
+### BoundedValue
+
+A value and a rigorous bound on its RELATIVE error.
+
+Fields: `value`, `bound`, `method`.
+
+### ExactOccupancy
+
+`ExactOccupancy(model, *, rel_tol=1e-10)`: Occupancy quantities of a model, exactly, with rigorous bounds.
+
+- `lines` (property): The contour lines computed so far: (Re q, step h, number of orders).
+- `save_lines(path)`: Write the computed lines to `path` (npz), with the model's fingerprint and the real power sums swept so far, for `load_lines` in a later process.
+- `load_lines(path)`: Add the lines in `path` to this object's cache; of two lines with the same q and step, the longer is kept. Refuses a file written for a different model: a line is M on this model's support.
+- `richness(n)`: E[distinct sequences in n draws] = sum_s 1 - (1 - P(s))^n.
+- `richness_difference(n1, n2)`: R(n1) - R(n2) as one integral, keeping the digits R(n1) and R(n2) share: sum_s (1-P)^{n2} - (1-P)^{n1}.
+- `frequency(n, j)`: E[sequences drawn exactly j times in n draws], sum_s C(n,j) P^j (1-P)^{n-j}, for j >= 1.
+- `richness_variance(n)`: Var[distinct sequences in n draws], for a whole number of draws n.
+- `richness_sd(n)`: Standard deviation of the distinct sequences in n draws: the square root of `richness_variance(n)`, its bound carried through the root.
+- `sharing(d1, d2)`: E[sequences in both of two independent repertoires of depths d1, d2] = R(d1) + R(d2) - R(d1 + d2) = R(d2) - [R(d1 + d2) - R(d1)].
+- `private(depths)`: E[sequences seen in exactly one repertoire of a cohort], sum_i R(T) - R(T - d_i), T = sum of the depths.
+- `richness_many(ns)`: `richness` at every depth in `ns`, the contour depths as one batch per line, and lines shared between them.
+- `novelty_many(ns)`: U(n) = sum_s P (1 - P)^(n-1), the chance that draw n is a sequence not drawn before, at every n >= 1 in `ns`.
+- `poisson_richness_many(ns)`: sum_s 1 - exp(-N P(s)): the richness of a POISSON sample of depth N (each sequence's count Poisson(N P)), at every N in `ns`.
+- `sampling_deficit_many(ns)`: S(N) = sum_s P(s) D(N P(s)), D(lam) = E[ln(1+Y)] - ln lam with Y ~ Poisson(lam), at every N > 0 in `ns`.
+- `private_at_depth(depths, *, total_depth)`: Per repertoire of a cohort of total depth T: "distinct", R(d_i), and "private", R(T) - R(T - d_i), the expected number of its sequences no other member carries -- as lists of BoundedValues, in input order.
+- `equal_depth_cohort(depth, n_repertoires)`: N repertoires of one depth: {"seen", "private"}, where seen = R(N d) and private = N [R(N d) - R((N-1) d)].
+
+## BEAM.analytics.distance
+
+`from BEAM.analytics.distance import compare`
+
+### Functions
+
+- `compare(a, b, *, width=None, top_k=100)`: Compute the exact local-window distance and its strongest coordinates.
+- `group_overlaps(comparison, *, min_overlap=None)`: Conservatively group compatible returned windows, strongest first.
+
+### DistanceComparison
+
+Exact distance, complete length/window totals, and bounded top terms.
+
+Fields: `alphabet`, `order`, `width`, `top_k`, `squared_distance`, `length_squared_distance`, `pattern_squared_distance`, `reported_pattern_squared_distance`, `remainder`, `scratch_bytes`, `lengths`, `windows`, `patterns`, `model_p`, `model_q`.
+
+- `distance` (property): The distance: the square root of `squared_distance`.
+- `coverage` (property): Fraction of the pattern component returned; None if it is zero.
+- `total_coverage` (property): Fraction explained by length plus returned patterns; None at zero.
+- `group_overlaps(*, min_overlap=None)`: Group the returned coordinates without changing the distance.
+
+### LengthContribution
+
+Length probabilities and both contributions at this length.
+
+Fields: `length`, `p`, `q`, `contribution`, `pattern_contribution`.
+
+- `squared_distance` (property): The whole squared distance at this length: the length term plus the pattern term.
+
+### WindowContribution
+
+Contribution of all words at one zero-based window start.
+
+Fields: `length`, `start`, `width`, `contribution`.
+
+- `end` (property): Exclusive end, following Python slice notation.
+
+### PatternContribution
+
+One word's contribution, with probabilities conditional on length.
+
+Fields: `length`, `start`, `word`, `conditional_p`, `conditional_q`, `contribution`.
+
+- `width` (property): The number of residues in the word.
+- `end` (property): Exclusive end, following Python slice notation.
+- `delta` (property): `conditional_p - conditional_q`: positive when the word is commoner in the first model.
+- `direction` (property): `'p'`, `'q'` or `'equal'`, according to conditional probability.
+
+### ModelSnapshot
+
+Immutable configuration/count summary, not a model-content fingerprint.
+
+Fields: `alphabet`, `order`, `max_length`, `n_observed`, `total_weight`, `config`.
+
+### PatternGroup
+
+Compatible overlapping coordinates, not an inferred biological family.
+
+Fields: `length`, `start`, `consensus`, `direction`, `members`, `alphabet`, `order`.
+
+- `width` (property): The number of residues in the consensus.
+- `end` (property): Exclusive end, following Python slice notation.
+- `contribution` (property): Sum of original window-word terms, not a complete-event score.
+- `probabilities(a, b)`: Query the complete consensus in the two explicitly supplied models.
+
+### GroupedDistanceComparison
+
+A partition of returned attribution coordinates, not of sequences.
+
+Fields: `comparison`, `groups`, `min_overlap`.
+
+- `distance` (property): The distance of the comparison the groups were made from.
+- `squared_distance` (property): The squared distance of the comparison the groups were made from.
+- `length_squared_distance` (property): The part of the squared distance due to different length distributions.
+- `pattern_squared_distance` (property): The part of the squared distance due to different local patterns.
+- `reported_pattern_squared_distance` (property): The sum of the groups' contributions.
+- `remainder` (property): The pattern part not covered by the returned patterns.
+- `coverage` (property): Fraction of the pattern component returned; None if it is zero.
+- `total_coverage` (property): Fraction explained by length plus returned patterns; None at zero.
+
+### PatternProbabilities
+
+Complete-consensus event probabilities in explicitly supplied models.
+
+Fields: `conditional_p`, `conditional_q`, `p`, `q`, `length_p`, `length_q`.
+
+## BEAM.insights
+
+`model.insights`
+
+### Functions
+
+- `cost(model, length, *, pseq_above=None, pseq_below=None, surprisal_above=None, surprisal_below=None, edges=None, counting=False, bins=0, spacing=0.0, reference_residues=0, max_resolution_error=0.0)`: What `logos` will cost, without running it.
+- `logo(model, length, **kw)`: One logo, for a condition that defines exactly one band.
+- `logos(model, length, *, pseq_above=None, pseq_below=None, surprisal_above=None, surprisal_below=None, edges=None, counting=False, bins=0, spacing=0.0, reference_residues=0, max_resolution_error=0.0)`: Sequence logos for one length, optionally split by Pseq.
+
+### Logo
+
+`Logo(**kw)`: One band's sequence logo.
+
+Fields: `probability`, `height_bits`, `height_nats`, `entropy_bits`, `entropy_nats`, `information_bits`, `information_nats`, `n_support`, `consensus`, `consensus_probability`, `position_mass`, `residues`, `lo_nats`, `hi_nats`, `log_mass`, `mass`, `fraction`, `resolution_error`, `max_entropy_bits`, `max_entropy_nats`.
+
+- `length` (property): The sequence length: the number of positions.
+- `n_residues` (property): The number of residues in the alphabet: the columns of `probability`.
+- `consensus_sequence` (property): The argmax residue at each position, as a string.
+- `as_dict(unit='bits')`: The arrays a plotting package wants, keyed by residue.
+
+### LogoSet
+
+`LogoSet(**kw)`: The logos of one length, and what they were built from.
+
+Fields: `logos`, `length`, `residues`, `reference_residues`, `max_entropy_bits`, `max_entropy_nats`, `on_grid_total`, `length_total`, `spacing`, `exact`, `counting`.
+
+- `grid_shortfall` (property): Fraction of the length's mass the grid failed to hold.
+
+## BEAM.advanced
+
+`from BEAM import advanced`
+
+### Functions
+
+- `provide(model, **values)`: Hand `model` values it would otherwise sweep for.
+- `known(model)`: What `model` holds of `QUANTITIES`, and where each came from.
+- `verify(model)`: Recompute every value `model` was supplied, and report the wrong ones.
+- `build(sequences, *, fit, abundances=None, **config)`: A model whose strengths are searched for the way `fit` says.
+- `set_fit(model, fit)`: Choose how `model` searches for its strengths from its next fit on.
+- `fit(model)`: The way `model` searches for its strengths: `"standard"` or `"fast"`.
+
+### Known
+
+One value a model holds: the number, and `"computed"` if BEAM swept for it or `"supplied"` if `provide` handed it over.
+
+Fields: `value`, `source`.
+
+### Mismatch
+
+A supplied value that is not the one BEAM computes.
+
+Fields: `supplied`, `computed`.

@@ -1,0 +1,4 @@
+ln P of both repertoires: -419,231
+sequences in both:  269 observed, 269.4 expected
+distinct in repertoire 1: 19,809 observed, 19,807.4 expected
+distinct in repertoire 2: 19,792 observed, 19,807.4 expected

@@ -2,7 +2,7 @@ import numpy as np
 import BEAM
 from _docs import figure  # hide
 
-BEAM.set_memory_budget(32 << 30)          # the fine probability grid below needs about 20 GB
+BEAM.set_memory_budget(48 << 30)          # the fine grid below is checked at 42 GB and uses about 20
 model = BEAM.load_pretrained("human_tcrb_cdr3_aa_foundation")
 
 # 1. By length: the model's probability against the share of all possible strings

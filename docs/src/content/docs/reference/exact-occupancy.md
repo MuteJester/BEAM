@@ -62,4 +62,5 @@ See [Computed, not simulated](/BEAM/explanations/computed-not-simulated/).
 `save_lines(path)` writes the prepared integrals to a file, and `load_lines(path)` adds them to a
 new `ExactOccupancy` of the same model, which skips the slow first query. `save_lines` merges
 into an existing file under a lock, so several processes can share one file; `load_lines`
-refuses a file made for a different model.
+refuses a file made for a different model. `lines` lists the integrals prepared so far, each as
+(real part of the order, step, number of orders).

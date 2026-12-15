@@ -1,0 +1,77 @@
+---
+title: How often does a pattern occur?
+description: The probability that a sequence of a given length carries a motif or a residue at a position, what the rest of such sequences looks like, and the sequences one insertion or deletion away.
+sidebar:
+  order: 13
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Example from '../../../components/Example.astro';
+import Figure from '../../../components/Figure.astro';
+
+**The question:** among all sequences of one length, how many have a given feature, and what do
+those sequences look like?
+
+Counting a motif in a sample tells you how often it was seen. `BeamQuery` tells you how often
+the population produces it: the answer is computed over every sequence of that length the model
+can produce, without drawing any. The examples on this page use the reference model.
+
+## The probability of a feature
+
+A **condition** describes a set of sequences of one length. `q.condition(14)` starts with all
+sequences of 14 residues, and each builder narrows it: a residue at a position, a run of
+residues, a motif anywhere, a count of residues from a set. Conditions combine with `&`, `|`
+and `~`.
+
+<Example src="query/probability" />
+
+Among sequences of 14 residues, 3.9% carry `GQG` somewhere, 19.6% have a leucine at position 4,
+and 58.6% start with `CASS` and hold two to four aromatic residues. Position restrictions cost
+nothing extra; a motif or a count costs memory in proportion to the pattern, and `q.cost` gives
+the amount before the question is asked: 201 MB for the last one here.
+
+## What sequences with the feature look like
+
+Given a condition, `marginals` returns the distribution of residues at every position, and
+`position_divergence` how far the condition moves each position's distribution from the one
+among all sequences of that length.
+
+<Example src="query/given" />
+
+<Figure
+	src="query/given"
+	name="shift"
+	alt="Bar chart over the 14 positions: the shift in residue distribution is near zero at both ends and largest at positions 5 to 7."
+	caption="How far requiring the motif GQG moves the residue distribution at each position of a 14-residue sequence, in the reference population."
+/>
+
+Requiring `GQG` changes the middle of the sequence and leaves its ends as they were: the
+positions moved most are 6, 7 and 5, in the middle of the sequence, and the most likely
+residues there become `GQG` (`CASSGGQGGYEQYF` against `CASSLGGGNYEQYF`). Sequences with the motif are also less varied, with an
+entropy of 12.07 nats against 16.40 for all sequences of that length.
+
+The same condition can be passed to `pair_joint`, `mutual_information`, `position_entropy` and
+the other methods of [`BeamQuery`](/BEAM/reference/query/).
+
+## One insertion or deletion away
+
+`insertions` and `deletions` list every sequence that differs from a given one by a single
+inserted or deleted residue, most probable first. `log_odds` is the neighbour's log probability
+minus the original's, and `posterior` is its share among the neighbours of that kind.
+
+<Example src="query/neighbours" />
+
+The three most probable deletions all remove a residue from the middle of the sequence, and
+each leaves a sequence more probable than the original (positive log odds). The most probable
+insertions are less probable than the original, and no single one stands out: the first three
+take 7%, 7% and 6% of the probability among insertions.
+
+<Aside type="caution" title="Pitfalls">
+- **A condition has one length.** Its probability is among sequences of that length. For a
+  feature across lengths, weight each length's answer by `model.length_distribution`.
+- **Positions count from 0**, from the start of the sequence.
+- **`exclude` takes one residue as a string.** To exclude several, pass a list:
+  `exclude(i, ["C", "W"])`.
+- **An impossible condition raises** `ImpossibleCondition` when you ask what its sequences look
+  like; its probability is simply 0.
+</Aside>

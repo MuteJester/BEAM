@@ -70,7 +70,7 @@ class _OnlyABuffer:
            "which is PEP 688 and 3.12+. On 3.11 memoryview() cannot see "
            "it, so the object is neither a buffer nor iterable and the "
            "test cannot be constructed. The behaviour it guards is "
-           "unaffected: verified on ig05 at 3.11.13 with numpy 2.4.6, a "
+           "unaffected: verified on Python 3.11.13 with numpy 2.4.6, a "
            "contiguous float64 ndarray and an array('d') both take the "
            "fast path, and a list and a strided slice both materialise.",
 )

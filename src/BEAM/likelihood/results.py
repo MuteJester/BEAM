@@ -105,6 +105,7 @@ class RepertoireLikelihood:
     profile_edges: tuple
 
     def piece(self, name: str) -> Piece:
+        """The piece of the chain called ``name``; ``KeyError`` if there is none."""
         for p in self.pieces:
             if p.name == name:
                 return p
@@ -153,6 +154,7 @@ class PairLikelihood:
     profile_edges: tuple
 
     def piece(self, name: str) -> Piece:
+        """The piece of the chain called ``name``; ``KeyError`` if there is none."""
         for p in self.pieces:
             if p.name == name:
                 return p

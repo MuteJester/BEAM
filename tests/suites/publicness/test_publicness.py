@@ -401,16 +401,11 @@ def test_pickle_path_survives_the_module_split():
 
 # ── Integration with the p-sequence spectrum ──────────────────
 #
-# In LZGraphs this section drove PublicnessModel through
-# `FlashBackGraph.pseq_analysis().publicness_distribution(...)`, a convenience
-# wrapper on the graph. BEAM has no such wrapper and does not want one: the
-# supported path is the atom pair off a BeamModel spectrum, handed to the model
-# directly, which is exactly what the figure pipeline does. The properties
-# checked below are the ones that section checked -- conservation, monotonicity
-# in depth, level aggregation, agreement between the batched transform and an
-# atom-by-atom sum -- re-expressed over that path. The two tests that only
-# validated the wrapper's own argument checking are not reproduced, because the
-# surface they validate does not exist here.
+# PublicnessModel has no convenience wrapper that takes a model: the supported
+# path is the atom pair off a BeamModel spectrum, handed to the model directly,
+# which is exactly what the figure pipeline does. The properties checked below
+# are conservation, monotonicity in depth, level aggregation, and agreement
+# between the batched transform and an atom-by-atom sum, over that path.
 
 @pytest.fixture(scope="module")
 def atoms():

@@ -30,9 +30,9 @@
 static void test_the_runnable_count_is_read_from_the_fourth_field(void) {
     /*
      * Captured text, not synthesised. The first is this development box when
-     * idle; the second is ig05 while 99.9% busy on 48 cores, where the
-     * runnable count of 64 is what correctly says "oversubscribed" and the
-     * 1-minute average of 71.26 only says so by accident.
+     * idle; the second is a cluster node while 99.9% busy on 48 cores, where
+     * the runnable count of 64 is what correctly says "oversubscribed" and
+     * the 1-minute average of 71.26 only says so by accident.
      */
     ASSERT_MSG(beam_parse_nr_running("0.56 0.75 6.85 2/3361 882022") == 2,
                "an idle box reads 2 runnable");

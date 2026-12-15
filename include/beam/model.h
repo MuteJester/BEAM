@@ -36,9 +36,7 @@
  *   - a **node** is a position `i` plus the last `K` residues emitted,
  *     sentinel-padded at the start, so there are `radix^K` nodes
  *     per layer, with `K = order`: a state holds exactly the residues one
- *     context needs. It was `max(order, 3)` while a second expert of fixed
- *     order 3 existed, because a narrower state could not supply its
- *     context;
+ *     context needs;
  *   - an **edge** emits the next residue and carries a weight fixed at build
  *     time, depending only on `(node, residue, i, L)`;
  *   - a **path** from the start node through all `L` layers is in bijection
@@ -58,22 +56,8 @@
  *
  * ## Naming
  *
- * The C symbols are `BeamModel` / `beam_model_*` rather than
- * `beam_*`, because `beam_v_prob`, `beam_has_v` and friends in
- * gene_data.h already refer to *graph* edges. The user-facing Python class is
- * `BEAM`.
- *
- * ## Relationship to FlashBack
- *
- * BEAM is a separate model, not a FlashBack variant. It keeps the geometric
- * insight the FlashBack peel exposed on amino acids (distance from each
- * terminus is the informative coordinate) and drops the token fusion, which
- * measurement showed costs ~900x the parameters for ~1% of the information.
- * Nothing in the FlashBack implementation is changed or shared.
- *
- * Reference implementation and the measurements behind every default:
- * `.private/edge/METHOD.md`, a working-tree document that is not shipped
- * with the package. Every number quoted in these comments comes from it.
+ * The C symbols are `BeamModel` / `beam_model_*`. The user-facing Python
+ * class is `BeamModel`.
  */
 #ifndef BEAM_MODEL_H
 #define BEAM_MODEL_H
@@ -229,8 +213,7 @@ typedef enum {
 
 /**
  * Build-time configuration. `beam_model_config_default()` fills this with
- * the values measured in `.private/edge/METHOD.md` (working tree, not
- * shipped); change a field only with a
+ * the defaults named on each field below; change a field only with a
  * measurement to justify it.
  */
 typedef struct {
@@ -301,12 +284,12 @@ typedef struct {
      * keeps, summed over the residues level k drops. A row nothing was ever
      * observed at is therefore exactly its parent, so an unseen context
      * predicts what its shorter context predicts rather than being
-     * impossible (the old closed world) or uniform (the old open world).
+     * impossible or uniform.
      *
      * `alpha[k]` for k = 0..order is how many pseudo-observations the parent
      * is worth at level k; entries past `order` are ignored. Every one must be
      * finite and positive: a zero would let an unobserved residue reach
-     * probability zero and bring the closed world back through one level.
+     * probability zero.
      *
      * Read only when `alpha_auto` is false. When it is true -- the default --
      * finalize estimates each level's strength from the counts by maximising
@@ -476,8 +459,7 @@ BeamError beam_model_add(BeamModel *m, const BeamModel *other);
  *
  *     p_post = (c_individual + kappa * p_prior) / (n_individual + kappa)
  *
- * before BEAM's own smoothing, which is the same convention
- * `beam_flashback_graph_posterior` uses for graph edges.
+ * before BEAM's own smoothing.
  *
  * `kappa = 0` is a no-op on the counts. A row the prior never observed is
  * left alone: an empty row carries no belief, and spreading `kappa` uniformly

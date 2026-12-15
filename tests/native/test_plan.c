@@ -17,8 +17,7 @@
  * alone ran 186x worse than serial on a saturated node -- and BEAM's own
  * scaling bounds it from above, eight capturing 93-100% of each call's peak.
  * An earlier draft of this file described an `available / 2` rule, which the
- * cross-core-count sweep refuted at 301x and 2275x worse than serial. The
- * numbers are in .private/parallelism/phase0/.
+ * cross-core-count sweep refuted at 301x and 2275x worse than serial.
  */
 #define _GNU_SOURCE          /* setenv/unsetenv under -std=c11 */
 
@@ -113,7 +112,7 @@ static void test_beyond_the_ceiling_more_free_cores_buy_nothing(void) {
 
 static void test_a_saturated_machine_plans_one_thread(void) {
     /*
-     * The case that refuted every constant rule: ig05, 48 cores, zero free,
+     * The case that refuted every constant rule: a 48-core node with zero free,
      * where one thread was 3814x faster than the core count. Note that the
      * ceiling alone cannot produce this -- min(cores, 8) was measured at 186x
      * worse than serial on that node. It is the availability term that does,

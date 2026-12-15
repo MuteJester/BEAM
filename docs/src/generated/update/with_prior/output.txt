@@ -1,0 +1,4 @@
+1,973 of the later cells carry a sequence the model was not built on
+  the repertoire alone                          mean ln P = -20.93
+  the reference alone                           mean ln P = -19.80
+  the repertoire, with the reference as prior   mean ln P = -19.78

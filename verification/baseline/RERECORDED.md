@@ -1541,7 +1541,7 @@ model and never merged, so two live figure scripts --
 `donor_hill_separability/_remote/pair_separability.py` and
 `structure_profiles.py` -- called `BEAM.depth_matched_hill_profiles` and
 `BeamModel.hill_profile`, neither of which existed on this branch. They would
-have failed on ig05 after the foundation rebuild.
+have failed on the cluster node after the foundation rebuild.
 
     python_api.txt    53 signatures added, __all__ modified
     c_cases.txt       1 added        pytest_cases.txt   2 added
@@ -1555,7 +1555,7 @@ an API and changed no answer.
 The branch had three strands. The API came across whole -- `BEAM.diversity`,
 `DepthMatchedProfiles`, `ResamplingBand`, `hill_profile`, `log_mellin_many` --
 and so did `jet.c` and `mellin.c`, which carry the `log_mellin_many` fusion
-measured at 11.7x on ig05. All 47 of the branch's own tests pass unmodified
+measured at 11.7x on the cluster node. All 47 of the branch's own tests pass unmodified
 against the single-expert model.
 
 Two conflicts were real. In `table_access.h` the branch side was the
@@ -1618,8 +1618,8 @@ it fails if the addressing in `indexing.h` moves.
 
 ### Where the check came from
 
-`.private/manuscript/figures/.../parameter_discovery` already had this
-reasoning and its own brute-force verifier, written when the figure was built.
+The manuscript's figure work already had this reasoning and its own
+brute-force verifier, written when the figure was built.
 It was the only place that knew, and it ran only when the figure ran. The
 check now lives in the test suite; the figure asserts agreement with
 `metadata()` instead of keeping a second, separately-verified opinion.
@@ -1823,9 +1823,9 @@ sweep) matches whole-model scores to ~1e-13.
                       log conversion, dead with it)
 
 `beam_model_is_legacy_file` is removed on purpose: only the current file
-format (8) is read, and a file from an earlier development build -- EDGE's
-included -- is refused with its format number and "Rebuild the model from its
-sequences". There are no readers for formats 1-7 left to test.
+format (8) is read, and a file from an earlier development build is refused
+with its format number and "Rebuild the model from its sequences". There are
+no readers for formats 1-7 left to test.
 
 ## What this re-record absorbs that the previous one declined
 
@@ -2084,7 +2084,7 @@ and to a separate rescaling pass per layer. The line now keeps every thread
 busy, runs sixteen independent rotation chains fused into the multiply-add
 (eight lanes a register, with an AVX-512 copy), takes each target's sines and
 cosines four at a time from `beam_sincos_many`, and scales each layer by an
-exact power of two as it is written. 207 -> 62 ms per order on ig05.
+exact power of two as it is written. 207 -> 62 ms per order on the cluster node.
 
 Line values move at the rounding level only: against the direct form on the
 foundation, 1e-24 of M(Re q) for t >= 0.1 (as before) and 7e-15 at t = 0,
@@ -2123,7 +2123,7 @@ is taken once per layer and a block's seeds are its anchor times that
 pattern; the chains are held in named registers (as an indexed array they
 lived on the stack); rows are padded by a cache line (a 2,048-order row was
 32 KB, and that width ran 30% slower than 1,536); the next layer's rows are
-written with non-temporal stores. On ig05: 62 -> 33 ms per order at 2,048
+written with non-temporal stores. On the cluster node: 62 -> 33 ms per order at 2,048
 orders, 126 -> 65 at 128. The sweep is now bound by memory bandwidth.
 
 Line values move at the rounding level only (seeds taken as anchor times
@@ -2149,7 +2149,7 @@ at 411 quantities. The full suite: 931 passed, 2 skipped; C 345 passed.
 # Why the pytest inventory moved for power sums taken only when needed
 
 Re-recorded 2026-10-01, tag `prelazysums`. Profiling the figure steps on
-ig05 found the exact-occupancy engine spending a minute of every process on
+the cluster node found the exact-occupancy engine spending a minute of every process on
 ninety real power sums M(1..90) at construction -- the series route's, which
 the pairwise, depth-sweep and partition workloads never reach -- and four
 more full sweeps on every save and load of its lines to recompute the
@@ -2180,7 +2180,7 @@ targets; an edge's factors exp(q w - shift) are taken eight orders at a time
 by a vectorised exp (`vm_exp8`, beam/vmath.h, within two ulp, exactly 1 at
 0); each order keeps the old fan's own shift -- its largest weight over the
 states still carrying its mass -- and an exact power-of-two scale. The ninety
-integer orders: 58 s -> 16 s on ig05.
+integer orders: 58 s -> 16 s on the cluster node.
 
 `log_mellin` and `log_mellin_many` still agree to the bit (test_mellin_many,
 560 values). Against the old sweep ln M moves by at most 3.2e-13 in absolute
@@ -2331,7 +2331,7 @@ summed in the order the per-target, per-bin form summed it, so nothing moves:
 a new C test keeps that form as a sequential reference and holds every public
 route to it bit for bit, and on the foundation the pipeline's 16,384-bin
 `histogram_pair` and 8,192-bin per-length spectra reproduce the cached
-outputs bit for bit (915 -> 191 s and 282 -> 49 s on ig05).
+outputs bit for bit (915 -> 191 s and 282 -> 49 s on the cluster node).
 
     c_cases.txt            2 added: test_every_route_matches_the_reference_bit_for_bit,
                            test_the_fine_grid_loses_mass_off_its_top
@@ -2478,8 +2478,8 @@ regression tests and all 28 native mixture tests passed.
 No numerical baselines were rewritten. The 78 numerical keys, saved-model
 bytes, thread independence and 411 independent enumeration checks passed
 before reconciling the inventories; the surface checks then passed separately.
-The fingerprint pilot's validation logs and exact additions are recorded under
-`.private/likelihood_studies/56_gapped_fingerprint/`.
+The fingerprint pilot's validation logs and exact additions are kept with the
+pilot's working files, outside the repository.
 
 # Why the pytest inventory moved for the swept power sums
 
@@ -3312,7 +3312,7 @@ which is one thread per core: the default `plan.h` exists to stop asking for.
 Measured on this 16-core box with 15 cores free, `BEAM.parallel_plan()`
 reports `plan: 8` while `effective_threads()` is 16, so an analytics call runs
 8 and `py_observe` runs 16. On the saturated 48-core node it asks for 48,
-which `.private/parallelism` measures at 301x worse than serial at half that.
+which was measured at 301x worse than serial at half that.
 
 `model_bindings.c`'s 14 are the expensive half of the library: `py_observe`,
 `py_finalize`, `py_build`, `py_load`, `py_save`, `py_temper`, `py_posterior`,
@@ -3425,7 +3425,7 @@ binary is the point of the numeric baselines, not a contradiction of them.
 > only**, for now; fitting keeps today's behaviour until it is profiled. |
 
 Matched-sample sweep, 5 processes per thread count, median of medians, on the
-16-core desktop at load 2.8-6.5 (`.private/parallelism/fitting/`):
+16-core desktop at load 2.8-6.5:
 
 | threads | order 2 | order 3 |
 |---|---|---|
@@ -3479,7 +3479,7 @@ small bodies are the candidates. That is an optimisation, possibly a larger
 one than choosing a thread count. And this is one idle-ish desktop: on the
 saturated 48-core node auto mode asked for 48, further past the degradation
 point than 16 is here, so the direction is robust and only the magnitude
-needs ig05.
+needs the cluster node.
 
 ## 2026-11-14: `pytest_cases` 1242 -> 1243, and the check that should have existed first
 
@@ -4775,7 +4775,7 @@ state order; the answer not charged; the pointer table not charged.
 
 Digests of both blocks, the pooled answer unless a length is given, are
 unchanged on every model tried, here and on a 24-core AVX-512 machine with
-an older compiler and libm (ig05; gcc 11.5, glibc 2.34). Wall seconds and
+an older compiler and libm (the cluster node; gcc 11.5, glibc 2.34). Wall seconds and
 peak resident memory added by the call, eight threads here:
 
                                        seconds          peak added      held by the C call
@@ -4783,7 +4783,7 @@ peak resident memory added by the call, eight threads here:
     aa order 4, 5,000 seqs          117.3 -> 12.2    2,012 -> 1,800 MB   2,017 -> 1,229 MB
     aa order 4, one length (15)       5.5 ->  1.0      993 ->   863 MB     997 ->   611 MB
     nt order 6, 2,000 seqs           13.9 ->  3.9      153 ->   122 MB     156 ->    96 MB
-    foundation, ig05, 24 threads     75.8 ->  5.6    2,006 -> 1,793 MB
+    foundation, cluster, 24 threads  75.8 ->  5.6    2,006 -> 1,793 MB
 
 What is left of the peak is the Python side's copy of the answer while the C
 blocks are handed over.
@@ -4792,7 +4792,7 @@ Both suites report nothing under AddressSanitizer, UndefinedBehaviorSanitizer
 and LeakSanitizer with the invariants on, and the race detector reports
 nothing over the 39 suites it runs.
 
-`make test` and `make checked`: 507 tests, 507 passed, here and on ig05. The
+`make test` and `make checked`: 507 tests, 507 passed, here and on the cluster node. The
 Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
 skipped. The gate passes with nothing else re-recorded.
 
@@ -4863,9 +4863,9 @@ first, since a refusal needs a model that has not swept the tilt; its name
 and the other six of its cases are unchanged.
 
 Digests of every result of fourteen Python calls made in sequence in one
-process are unchanged on both models, here and on ig05 (24 threads, gcc
+process are unchanged on both models, here and on the cluster node (24 threads, gcc
 11.5, glibc 2.34). Wall seconds, eight threads here, 5,000-sequence
-amino-acid model; the nucleotide model and ig05 move in the same proportion:
+amino-acid model; the nucleotide model and the cluster node move in the same proportion:
 
     surprisal_stats                14.0 -> 14.2     (first call at the tilt)
     surprisal_cumulants            14.5 ->  8.7
@@ -4887,7 +4887,7 @@ The suite reports nothing under AddressSanitizer, UndefinedBehaviorSanitizer
 and LeakSanitizer with the invariants on, and the race detector reports
 nothing over the 40 suites it runs.
 
-`make test` and `make checked`: 514 tests, 514 passed, here and on ig05. The
+`make test` and `make checked`: 514 tests, 514 passed, here and on the cluster node. The
 Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
 skipped. The gate passes with nothing else re-recorded.
 
@@ -4972,7 +4972,7 @@ place; weights remembered under another order of the batch; forgetting that
 leaves the weights.
 
 Digests of fourteen Python calls made in sequence in one process are
-unchanged on both models, here and on ig05. Wall seconds, eight threads here,
+unchanged on both models, here and on the cluster node. Wall seconds, eight threads here,
 5,000-sequence amino-acid model, before either change, with the jets
 remembered, and with both:
 
@@ -4982,13 +4982,13 @@ remembered, and with both:
     length_moments                 14.2    8.7    0.00
     surprisal_moments(q=2, to 6)   16.2   15.9    7.1    (after stats at q=2)
     all fourteen                  205.9  153.6  118.3
-    all fourteen, ig05, 24 thr    125.7   87.8   79.1
+    all fourteen, cluster, 24 thr 125.7   87.8   79.1
 
 Both suites report nothing under AddressSanitizer, UndefinedBehaviorSanitizer
 and LeakSanitizer with the invariants on, and the race detector reports
 nothing over the 40 suites it runs.
 
-`make test` and `make checked`: 515 tests, 515 passed, here and on ig05. The
+`make test` and `make checked`: 515 tests, 515 passed, here and on the cluster node. The
 Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
 skipped. The gate passes with nothing else re-recorded.
 
@@ -5053,7 +5053,7 @@ depends on another.
 A digest of every row of both finalized tables, read back through
 `beam_lp_row`, with every `log_z` and `log_pi`, is unchanged on the
 foundation model and on the two small ones, at three, eight and twenty-four
-threads, here and on ig05 -- and is the same number on both machines.
+threads, here and on the cluster node -- and is the same number on both machines.
 
 The new test builds one model at one, four and seven threads and requires
 every row of every depth in both directions, the strengths and the partition
@@ -5065,7 +5065,7 @@ blending each row from its neighbour's counts fails 21 of the existing tests
 that hold finalized cells to their definition.
 
 Loading the foundation model, seconds, with the thaw change of the previous
-section: 5.6 -> 5.0 here at eight threads; on ig05 5.6 -> 4.1 at eight
+section: 5.6 -> 5.0 here at eight threads; on the cluster node 5.6 -> 4.1 at eight
 threads and 5.3 -> 3.7 at twenty-four for the two changes together.
 
 `test_model`, `test_lazy_thaw` and `test_interning` report nothing under
@@ -5073,7 +5073,7 @@ AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer, and the race
 detector reports nothing over the suites it runs, every one of which
 finalizes a model.
 
-`make test` and `make checked`: 517 tests, 517 passed, here and on ig05. The
+`make test` and `make checked`: 517 tests, 517 passed, here and on the cluster node. The
 Python suite: 1245 passed, 2 skipped. `verification/tests`: 131 passed, 5
 skipped. The gate passes with nothing else re-recorded.
 
@@ -5166,7 +5166,7 @@ the runner and on the recording machine the sums were the same bits at all
 first kind and one of the second, in each model. Nothing before a `hypot`
 differed. The same values came back on an AMD and on an Intel runner, with
 the AVX-512 copies of the line kernel compiled out, and with either store
-and either body of the kernel: none of those is the cause. ig05, on glibc
+and either body of the kernel: none of those is the cause. The cluster node, on glibc
 2.34, has an older `hypot` again and failed for the same reason.
 
 ## What changed
@@ -5269,7 +5269,7 @@ same masks, the same bits. Every result is the same bits.
 
 ## What it saves
 
-Measured on ig05, idle, the old and new builds run alternately, best of two
+Measured on the cluster node, idle, the old and new builds run alternately, best of two
 or three. The first call that needs every length's frontier (`path_count`
 over all lengths), seconds, and the cache once an analytic has swept every
 length, MB:
@@ -5291,10 +5291,10 @@ every length, two Hill numbers, the entropy, a Mellin transform, the
 surprisal summary, the length marginals, 2,000 sampled sequences, a
 spectrum, the twenty most probable sequences -- return the same digests
 before and after on the amino-acid model, ten of them on the nucleotide one
-and seven on the foundation, here and on ig05.
+and seven on the foundation, here and on the cluster node.
 
 The first call on a fresh model, for one length, milliseconds on one thread
-on ig05 (amino acids, then nucleotides):
+on the cluster node (amino acids, then nucleotides):
 
     length         2      3      4      5      12      20
     before      23.4   32.9   46.7   53.8    98.3   150.0
@@ -5306,7 +5306,7 @@ on ig05 (amino acids, then nucleotides):
 ## A timing that is not the change's
 
 With everything cached, three calls came out slower in the new build on
-ig05 on one thread: topology at every length 1.10 -> 1.21 s, path counts
+the cluster node on one thread: topology at every length 1.10 -> 1.21 s, path counts
 1.67 -> 1.74 s, `hill_number(0)` 1.37 -> 1.44 s, repeatably. None of their
 code changed; they are the objects linked after `liveness.o`, which grew.
 The new sources with forty bytes of padding appended to that file gave 1.10,
@@ -5511,7 +5511,7 @@ at `q = 3000` that showed it, and is why the span guard exists.
 
 ## What it saves
 
-Measured on ig05, idle, the old and new builds run alternately, each call
+Measured on the cluster node, idle, the old and new builds run alternately, each call
 on a dropped cache, seconds. A 5,000-sequence amino-acid model at order 4,
 eight threads and one:
 
@@ -6342,9 +6342,9 @@ would have missed `spectrum_pooled`'s shared allocation.
 
 Known and deliberately not addressed here: `spectrum_bytes` accounts for 7 of
 `spec_work_new`'s 15 allocations, and the row pool it charges at `2 * maxlive`
-is about twice the measured peak (one layer). Both are recorded in
-`.private/memory_observability/DESIGN.md`; completing the figure moves it, and
-moving it changes what is refused, so it is its own piece of work.
+is about twice the measured peak (one layer). Both are known; completing the
+figure moves it, and moving it changes what is refused, so it is its own piece
+of work.
 
 # Why the C test inventory was re-recorded for the shared cell terms
 
@@ -6857,3 +6857,87 @@ told for one construction how its model searches, and
 Previous versions kept as `python_api.prefastfit.txt`,
 `pytest_cases.prefastfit.txt`, `c_cases.prefastfit.txt` and
 `gil_regions.prefastfit.txt`.
+
+# Re-recorded 2026-12-13: a test that every public name has a docstring
+
+The Python test inventory, 1573 -> 1574 lines. One line added, none removed:
+
+    tests/suites/test_public_docstrings.py::test_every_public_name_has_a_docstring
+
+## What it is
+
+`help(model.pseq)` is the documentation most users read first. Eleven public
+members answered it with a signature and nothing else: `BeamQuery.model`,
+`Condition.length`, `Condition.alphabet`, `DepthMatchedProfiles.n_repertoires`
+and `.n_orders`, `Histogram.total_mass`, `.normalized_weights`, `.variance` and
+`.std`, and `piece` on `RepertoireLikelihood` and `PairLikelihood`. Each has
+one now, and the test holds every name in `BEAM.__all__`, and every public
+method and property of the classes among them, to having one. It failed on
+exactly those eleven before they were written.
+
+## What else changed, and why no number did
+
+Comments and docstrings only. No function body, no signature and no recorded
+value moved: the gate's other checks pass unchanged.
+
+`header_file_refs_historical.txt` loses one entry of `grid.h`, and the
+paragraph that explained the
+category it was the only member of (a pointer into a different source tree).
+The comment in `grid.h` that named the file is gone, so the exception is no
+longer needed, and the gate fails on a recorded exception nobody uses.
+
+Previous version kept as `pytest_cases.predocstrings.txt`.
+
+# Re-recorded 2026-12-15: `BEAM.llms_txt()`, the API index for a language model
+
+The public API, 412 -> 413 lines: `__all__` gains one name, and one line is
+added,
+
+    def llms_txt() -> str
+
+The Python test inventory, 1574 -> 1577 lines. Three added, none removed:
+
+    tests/suites/test_llms_txt.py::test_it_returns_the_index_that_shipped_with_the_package
+    tests/suites/test_llms_txt.py::test_it_names_everything_the_package_exports
+    tests/suites/test_llms_txt.py::test_the_opening_example_runs_as_written
+
+## What it is
+
+A language model asked to use BEAM has to learn what exists and how to call
+it, and the documentation site is long. `src/BEAM/llms.txt` lists every public
+class, method and function with its signature and the first paragraph of its
+docstring, in the llms.txt convention. It ships in the wheel, where
+`BEAM.llms_txt()` returns it without a network, and the site serves the same
+file as `/llms-api.txt`.
+
+It is generated by `docs/tools/build_llms_api.py` and committed, because the
+site is built without a Python that could generate it. So it can fall behind
+the code, and what holds it is `verification/tests/test_llms_api_is_current.py`,
+which regenerates it and compares. That check runs on a different interpreter
+from the one that wrote the file, so the generator renders signatures from
+parameter names, kinds and plain defaults rather than from an interpreter's
+own spelling: the file written on Python 3.14 was confirmed identical on 3.11.
+
+## What it is held to
+
+- it returns the packaged text, the same on every call;
+- every name `import BEAM` exports is in it;
+- the opening example in it runs as written, on a small model.
+
+No existing function, signature or recorded number changed.
+
+Previous versions kept as `python_api.prellmstxt.txt` and
+`pytest_cases.prellmstxt.txt`.
+
+## The public headers say what is true today (2026-12-15)
+
+No recorded number changed. `header_file_refs_historical.txt` loses
+`errors.h:model/prism.c`: the comment in `include/beam/errors.h` no longer
+tells the story of a file that was removed, so the header names no file that
+is absent from the tree. Three notes in `include/beam/model.h` that explained
+the current design by two earlier ones were shortened the same way.
+
+The dated records in this folder, this one included, now say "the earlier
+build" and "the cluster node" where they named the code base BEAM came from
+and the machines measurements were made on. Every number, checksum and date
+is as it was.

@@ -86,3 +86,30 @@ $$
 
 Order 0 and order 1 can also be built directly: `BeamModel(sequences, alphabet="nt", order=0)`.
 Amino-acid models start at order 2.
+
+## Borrow strength from a larger model
+
+A small repertoire leaves most contexts unobserved. `with_prior(prior, kappa)` returns a new
+model in which every context also holds the prior model's distribution, counted as `kappa`
+observations: where the repertoire has many observations its own counts dominate, and where it
+has few the prior speaks. Both models must share the alphabet, order and maximum length.
+
+<Example src="update/with_prior" />
+
+On sequences the small repertoire never showed, the model with the reference as its prior does
+better than the repertoire alone (a mean log probability of −19.78 against −20.93) and slightly
+better than the reference alone (−19.80), because it keeps what is particular to this
+repertoire. `posterior(prior, kappa)` makes the same change in place.
+
+## Sharper or flatter
+
+`tempered(t)` returns a model with every probability raised to the power `t` and normalised
+again, $P_t(s) \propto P(s)^t$. Above 1 it concentrates on the most probable sequences; below 1
+it spreads towards all sequences.
+
+<Example src="update/tempered" />
+
+At `t = 2` the entropy falls from 20.7 to 7.6 nats and the most probable sequence takes 3.6% of
+the probability instead of 0.022%; at `t = 0.5` the model is spread over about $6 \times 10^{32}$
+effective sequences. A tempered model scores, samples and computes like any model, but it cannot
+be saved, copied or combined.

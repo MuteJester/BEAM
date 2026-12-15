@@ -360,7 +360,7 @@ class BeamModel:
 
     @classmethod
     def builder(cls, **config: Any) -> Builder:
-        """An :class:`Builder` that accumulates counts batch by batch.
+        """A :class:`Builder` that accumulates counts batch by batch.
 
         Use this when the corpus does not fit in memory, or when the model has
         to be measured while it is still being fed. Takes the same keyword
@@ -395,8 +395,7 @@ class BeamModel:
     ) -> BeamModel:
         """Train from a delimited text file without materialising it.
 
-        The file the graph builders in this library take: one record per line,
-        ``sequence<TAB>abundance``. A line with only one field is read as an
+        One record per line, ``sequence<TAB>abundance``. A line with only one field is read as an
         abundance of 1, so a plain list of sequences works too.
 
         Args:
@@ -575,11 +574,11 @@ class BeamModel:
 
     @property
     def n_states(self) -> int:
-        """Nodes per layer of the DAG, ``21 ** order``.
+        """Nodes per layer of the DAG: ``(n_residues + 1) ** order``, which is
+        ``21 ** order`` for amino acids and ``6 ** order`` for nucleotides.
 
-        A state holds exactly the residues one context needs. It was
-        ``max(order, 3)`` while a second expert of fixed order 3 existed,
-        because a narrower state could not have supplied its context.
+        A state holds exactly the residues one context needs, and the extra
+        symbol is the sentinel that pads contexts at the start.
         """
         return int(_c.n_states(self._g))
 
@@ -818,8 +817,8 @@ class BeamModel:
         length prior. A model that normalised only per length, or whose length
         prior had leaked, would fail one of them.
 
-        The name is the one :class:`FlashBackGraph` uses; the quantity here is
-        Pseq, and BeamModel has no generation model, so nothing in it is a Pgen.
+        The name is historical: the quantity here is Pseq, and BeamModel has
+        no generation model, so nothing in it is a Pgen.
         """
         mass = math.exp(self.log_mellin(1.0))
         prior = float(sum(self.length_distribution.values()))
@@ -1127,19 +1126,15 @@ class BeamModel:
 
         Args:
             sequence: A single string, or any sequence of strings.
-            log: Return ``ln P`` instead of ``P``. ``log=True`` with a list is
-                the spelling :class:`FlashBackGraph` uses, so pipeline code
-                written against that reads across unchanged.
+            log: Return ``ln P`` instead of ``P``.
 
         Returns:
             ``float`` for a single string, ``np.ndarray`` for anything else.
 
         Note:
-            The default is ``log=False`` — the LINEAR probability — which is
-            the opposite of :class:`FlashBackGraph`'s default. BeamModel named the
-            log form :meth:`log_pseq` from the start and that name is what its
-            own callers use, so flipping this default would silently rescale
-            every existing script rather than break it.
+            The default is ``log=False``, the LINEAR probability. The log
+            form has its own name, :meth:`log_pseq`, and that name is what
+            most callers use.
         """
         if isinstance(sequence, str):
             v = self.log_pseq(sequence)
@@ -2679,7 +2674,7 @@ class BeamModel:
 
     # ── Length-conditioned anomaly scoring ──────────────────────
 
-    # ── Spectrum analytics under the graph models' names ────────
+    # ── Insights and spectrum analytics ─────────────────────────
 
     @property
     def insights(self):
@@ -2700,9 +2695,7 @@ class BeamModel:
     def pseq_analysis(self) -> PseqAnalysis:
         """An :class:`PseqAnalysis` over this model.
 
-        The accessor the graph models in this library expose, so spectrum,
-        discovery and length-marginal code written against
-        ``graph.pseq_analysis()`` reads across to BeamModel unchanged. The object
+        Spectra, discovery curves and per-length summaries. The object
         caches its reconstructions, so asking for the same spectrum twice
         costs one transport.
 
@@ -3303,15 +3296,14 @@ class BeamModel:
         """Fold a prior model's belief into this model's counts, in place.
 
         A Dirichlet-multinomial update. Every row of every count table is one
-        categorical distribution — over the alphabet's residues for the three
-        expert tables, over lengths for the length histogram — and this adds
+        categorical distribution — over the alphabet's residues for the two
+        anchored tables, over lengths for the length histogram — and this adds
         ``kappa * p_prior[row]`` to each of this model's rows, where
         ``p_prior`` is that row of ``prior`` NORMALISED. A row then reads::
 
             p_post = (c_own + kappa * p_prior) / (n_own + kappa)
 
-        before BeamModel's own smoothing, which is the convention
-        :meth:`FlashBackGraph.posterior` uses for graph edges.
+        before BeamModel's own smoothing.
 
         This is the personalisation primitive: a foundation model as the
         prior, one donor's own sequences as the counts, and ``kappa`` as how

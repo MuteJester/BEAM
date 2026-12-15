@@ -1,0 +1,4 @@
+strengths chosen from the counts:  mean ln P per held-out cell = -20.480
+strengths fitted to held-out cells: mean ln P per held-out cell = -20.302
+fitted strengths: 1.87e+03, 207, 36.8, 54.2 ; lengths 3.27
+model built with them: 19650 sequences

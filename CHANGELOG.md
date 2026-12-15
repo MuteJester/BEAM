@@ -77,6 +77,11 @@ exceptions are listed under Changed.
   `copy()`, is reported by `advanced.fit` and changed by `advanced.set_fit`,
   and is not saved. Every model made any other way is fitted as before, to
   the bit.
+- Documentation for AI assistants. `BEAM.llms_txt()` returns an index of every
+  public class, method and function with its signature and one line on what
+  it does, from the installed package and without a network. The site serves
+  the same index as `llms-api.txt`, and every page again as plain Markdown at
+  its address plus `index.html.md`, linked from `llms.txt`.
 
 ### Changed
 - **Numbers move in the last digits.** The partition functions are now summed
@@ -135,7 +140,14 @@ exceptions are listed under Changed.
   exceeds the memory budget**, as `spectra_by_length` already did, instead of
   allocating it: on the reference model at 16,384 bins that was 19 GiB under
   a 4 GB budget. Raise the budget with `BEAM.set_memory_budget` to run such
-  a call.
+  a call. Calls built on these grids are checked the same way: `atoms`, the
+  publicness spectrum, and `repertoire_likelihood`, whose default `bins=8192`
+  is refused under the default budget on an amino-acid model of order 4.
+- **Development only:** the test that needs the reference model reads its
+  path from `BEAM_FOUNDATION_MODEL` and skips without it; the profiling
+  scripts in `tools/runtime_profile` read their data folder from
+  `BEAM_PROFILE_DATA`; and `verification/distance_manuscript.py` requires
+  `--studies`.
 - **Development only:** the C core's invariants can be checked. A statement
   the code makes about itself -- a row is addressed inside its table, a
   frontier's states ascend -- is written as `BEAM_INVARIANT` and, in a build
@@ -183,6 +195,22 @@ exceptions are listed under Changed.
   32-bit row index. Both configuration errors now name the alphabet whose
   limit they quote, for `order` as well as `max_length`; the order limits are
   further apart (4 for amino acids, 9 for nucleotides) than the length limits.
+- **Documentation describes BEAM in its own terms.** Docstrings and header
+  comments no longer explain a name or a default by another project, and none
+  points at a file outside the repository. Every public method and property
+  now has a docstring; eleven had none.
+- **The reference pages cover the whole public API.** A new page,
+  "BeamModel: advanced methods", documents the surprisal distribution, power
+  sums at any order, the probability spectrum, calibration objects,
+  `attribute`, `ScaleIndex`, `fit_alpha` and the model's layout; the Mixture,
+  likelihood, distance, diversity, insights, query, publicness, runtime and
+  published-models pages gained the methods and result types they lacked.
+- **Three new guides, with recorded examples:** "How often does a pattern
+  occur?" (`BeamQuery`), "Which residue makes a sequence unusual?"
+  (`attribute`, `ScaleIndex`) and "How likely is a whole repertoire?"
+  (`repertoire_likelihood`, `pair_likelihood`, `abundance_spectrum`). The
+  guides on changing and checking a model gain `with_prior`, `tempered` and
+  `fit_alpha`.
 
 ### Fixed
 - A model tempered very hard could lose lengths: `tempered(1000)` of a

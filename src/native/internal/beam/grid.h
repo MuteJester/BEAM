@@ -36,9 +36,7 @@
  *
  * Carrying this is what makes a grid DP affordable. Early layers occupy a
  * handful of bins out of a thousand, and without bounds every edge would
- * sweep the whole grid: the production FlashBack transport
- * (`lib/flashback/graph_analytics.c:pseq_grid_transport`) keeps the same
- * bookkeeping for the same reason.
+ * sweep the whole grid.
  */
 typedef struct { uint32_t lo, hi; } BeamBinRange;
 

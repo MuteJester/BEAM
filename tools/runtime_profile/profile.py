@@ -32,10 +32,10 @@ import psutil
 import BEAM
 from BEAM import BeamModel, Builder
 from cases import CASES
+import data
 
 RUNS = os.path.join(HERE, "runs")
 CACHE = os.path.join(HERE, "cache")
-DONORS = os.path.join(ROOT, ".research/data_hub/10x_vdj")
 AA = set("ACDEFGHIKLMNPQRSTVWY")
 
 
@@ -59,7 +59,8 @@ def load_donor(donor_dirs):
 
 
 def tier_data(tier):
-    ds = sorted(os.path.join(DONORS, d) for d in os.listdir(DONORS))
+    donors = data.path(data.DONORS)
+    ds = sorted(os.path.join(donors, d) for d in os.listdir(donors))
     if tier == "tiny":
         return load_donor(ds[:1])
     if tier == "small":
@@ -243,8 +244,7 @@ def _depths():
     if _DEPTHS is not None:
         return _DEPTHS
     import csv as _csv
-    p = os.path.join(ROOT, ".research/data_hub/release_20260812_censored/"
-                           "tcrb_human_repertoires_20260812.tsv")
+    p = data.path(data.REPERTOIRES)
     vals = []
     with open(p) as fh:
         for r in _csv.DictReader(fh, delimiter="\t"):
@@ -334,9 +334,7 @@ def main():
             seqs, ab = [], []
             # a probe set drawn from the corpus the model was built on
             import pyarrow.parquet as pq
-            pf = pq.ParquetFile(os.path.join(
-                ROOT, ".research/data_hub/release_20260812_censored/"
-                "tcrb_human_cdr3_abundance_productive_maxlen27_censored.parquet"))
+            pf = pq.ParquetFile(data.path(data.CORPUS))
             b0 = next(pf.iter_batches(batch_size=200_000, columns=["cdr3_aa"]))
             seqs = b0.column("cdr3_aa").to_pylist()
             ob = Builder(order=a.order)

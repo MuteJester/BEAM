@@ -66,3 +66,77 @@ def test_every_path_under_tests_that_a_source_names_exists():
                     stale.append(
                         f"{path.relative_to(ROOT).as_posix()}:{number}: {pointer}")
     assert stale == [], "\n".join(stale)
+
+
+#: Working folders that `.gitignore` keeps out of the repository. A reader
+#: cannot open a path under one, so a comment that sends them there sends them
+#: nowhere, and code that reads one runs on the author's machine only. What is
+#: worth pointing at is worth writing where the pointer is, or publishing; data
+#: a script needs is named by whoever runs it.
+IGNORED_POINTER = re.compile(r"(?<![\w)\]])\.(?:private|dev|research)\b")
+
+#: Everything in the repository that is text, wherever it is.
+EVERYWHERE = ("src", "include", "tests", "docs/src", "docs/tools", "docs/examples",
+              "benchmarks", "tools", "verification", ".github")
+
+
+def _published_files(folders=EVERYWHERE):
+    """Sources, documentation and the dated records alike. The one file left
+    out is this one, which has to spell the folders to look for them."""
+    here = Path(__file__).resolve()
+    for where in folders:
+        base = ROOT / where
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            rel = path.relative_to(ROOT).as_posix()
+            if (path.is_file() and path.resolve() != here
+                    and (path.suffix in SUFFIXES or path.suffix in ("", ".sh", ".mdx", ".mjs", ".json"))
+                    and "__pycache__" not in rel and "node_modules" not in rel
+                    and "/runs/" not in rel and "/cache/" not in rel
+                    and "/dist/" not in rel and "/.astro/" not in rel):
+                yield path
+    for path in sorted(ROOT.glob("*.md")) + sorted(ROOT.glob("*.toml")) + [ROOT / "Makefile", ROOT / "setup.py"]:
+        if path.is_file():
+            yield path
+
+
+def test_nothing_in_the_repository_points_into_an_ignored_working_folder():
+    found = []
+    for path in _published_files():
+        rel = path.relative_to(ROOT).as_posix()
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except UnicodeDecodeError:
+            continue                      # a binary without a suffix
+        for number, line in enumerate(lines, 1):
+            if IGNORED_POINTER.search(line):
+                found.append(f"{rel}:{number}: {line.strip()[:90]}")
+    assert found == [], "\n".join(found)
+
+
+#: BEAM is described in its own terms. Some of its text used to explain a
+#: name, a default or a convention by what an earlier project did, or to say
+#: which machine a measurement was made on by that machine's name. Neither
+#: tells a reader of this repository anything they can look up.
+#:
+#: The dated records under `verification/` are covered too: they say "the
+#: earlier build" and "the cluster node", and keep every number.
+#: `EDGE` and a host name are matched as written, so that the word "edge" in
+#: a sentence about graphs is not one of them.
+OTHER_PROJECT_EXACT = re.compile(r"\bEDGE\b|\big0\d\b")
+OTHER_PROJECT_ANY_CASE = re.compile(r"flashback|lzgraph", re.IGNORECASE)
+
+
+def test_no_published_source_explains_itself_by_another_project():
+    found = []
+    for path in _published_files():
+        rel = path.relative_to(ROOT).as_posix()
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except UnicodeDecodeError:
+            continue
+        for number, line in enumerate(lines, 1):
+            if OTHER_PROJECT_ANY_CASE.search(line) or OTHER_PROJECT_EXACT.search(line):
+                found.append(f"{rel}:{number}: {line.strip()[:90]}")
+    assert found == [], "\n".join(found)

@@ -60,8 +60,8 @@
  *     INVALID_VARIANT  LENGTH_MISMATCH  HAS_CYCLES     NO_GENE_DATA
  *     GENE_NOT_FOUND   MISSING_EDGE     CONVERGENCE    OVERFLOW
  *
- * Three of them (NO_GENE_DATA, GENE_NOT_FOUND, MISSING_EDGE) are vestigial
- * from the LZGraphs extraction and describe a graph this model does not have.
+ * Three of them (NO_GENE_DATA, GENE_NOT_FOUND, MISSING_EDGE) are vestigial:
+ * they describe gene data and graph edges, which this model does not have.
  * They are kept because removing a member of a public enum breaks anyone who
  * names it, and listed here so nobody writes a handler for a failure that
  * cannot happen.
@@ -71,12 +71,9 @@
  * places -- every BEAM_ENULL expands to it, and there are dozens -- but it is
  * unreachable FROM PYTHON, because every binding resolves its capsule and
  * returns before C is ever handed a NULL. Instrumenting `beam_set_error` and
- * running the full suite shows it firing zero times across 475 tests. The
- * The two BEAM_ERR_INVALID_ARG alias sites that were the only producers
- * Python could reach were in `model/prism.c` and went with it, so today the
- * count is zero from either direction. The guards are worth keeping for C
- * callers and are dead weight for the bindings, which is a different
- * statement from the code being unused.
+ * running the full suite shows it firing zero times. The guards are worth
+ * keeping for C callers and are dead weight for the bindings, which is a
+ * different statement from the code being unused.
  */
 #ifndef BEAM_ERRORS_H
 #define BEAM_ERRORS_H

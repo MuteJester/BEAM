@@ -44,8 +44,8 @@ changed.
 ## Tests
 
 ```bash
-python -m pytest tests            # Python suite (1,224 tests)
-make test                         # C suites, every one of them (390 tests)
+python -m pytest tests            # Python suite
+make test                         # C suites, every one of them
 python -m pytest verification/tests   # the tooling: the gate, the runner, the harness
 python tools/release/check_readme.py README.md   # the README's examples
 python verification/check.py      # the verification gate
@@ -62,6 +62,17 @@ see a deleted test, that the recorder refuses to write a short inventory, that
 the C harness reports the outcome a body actually reached. It is deliberately
 outside `testpaths`, because everything under `tests/` must be able to run
 from a copy of that directory alone, so it needs naming here to be run at all.
+
+One test in the Python suite needs a full-scale model and is skipped unless
+`BEAM_FOUNDATION_MODEL` names a foundation model file:
+
+```bash
+BEAM_FOUNDATION_MODEL=/path/to/foundation.beam python -m pytest tests/suites/mixture/test_kernel.py
+```
+
+Timing a change is a separate tool: `./benchmarks/run` measures the C
+functions directly and compares two builds; see
+[`benchmarks/DESIGN.md`](benchmarks/DESIGN.md).
 
 The verification gate compares the public API, the C symbols, both test
 inventories, and every recorded number (as exact hex floats) against

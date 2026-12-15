@@ -1,8 +1,10 @@
 /**
  * The documentation as plain text for language models and AI assistants
- * (https://llmstxt.org): /llms.txt is an index of every page, /llms-full.txt
- * every page in full, with each example's code and its recorded output in place
- * of the components that show them on the website.
+ * (https://llmstxt.org): /llms.txt is an index of every page, each page is
+ * served again as Markdown at its address plus `index.html.md`, /llms-api.txt
+ * lists every class, method and function with its signature, and
+ * /llms-full.txt is every page in full, with each example's code and its
+ * recorded output in place of the components that show them on the website.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,6 +31,9 @@ const SECTIONS: [string, string][] = [
 type Page = CollectionEntry<'docs'>;
 
 export const url = (page: Page) => (page.id === 'index' ? SITE : `${SITE}${page.id}/`);
+
+/** The same page as plain Markdown: its address plus `index.html.md`. */
+export const markdownUrl = (page: Page) => `${url(page)}index.html.md`;
 
 /** The pages of each section, in sidebar order. */
 export async function sections() {

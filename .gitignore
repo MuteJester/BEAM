@@ -56,6 +56,7 @@ tools/runtime_profile/*.log
 
 # Benchmarks design and working notes
 benchmarks/*.md
+!benchmarks/DESIGN.md
 benchmarks/runs/
 
 
