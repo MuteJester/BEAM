@@ -4,7 +4,7 @@ from BEAM import PublicnessModel
 from BEAM.analytics.exact_occupancy import ExactOccupancy
 from _docs import figure  # hide
 
-BEAM.set_memory_budget(32 << 30)       # a fine probability grid needs about 20 GB
+BEAM.set_memory_budget(48 << 30)       # a fine grid is checked at 42 GB and uses about 20
 model = BEAM.load_pretrained("human_tcrb_cdr3_aa_foundation")
 
 # Every sequence the model can produce, grouped onto a fine grid of probabilities

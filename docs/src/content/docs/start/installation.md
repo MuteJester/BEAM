@@ -67,6 +67,7 @@ analyses.
 
 The heaviest calculations over all sequences need more. BEAM checks what such a calculation needs
 before it starts, against a memory budget of 4 GiB by default, and refuses with a message giving
-the amount needed rather than running out of memory. The finest publicness spectrum in these
-pages, for example, needed about 20 GB. To allow more, raise the budget with
+the amount needed rather than running out of memory. The check allows for the worst case: the
+finest publicness spectrum in these pages, for example, is checked at about 42 GB and used about
+20 GB. To allow more, raise the budget with
 `BEAM.set_memory_budget`; see [Threads and memory](/BEAM/reference/runtime/).
