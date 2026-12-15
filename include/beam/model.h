@@ -36,9 +36,7 @@
  *   - a **node** is a position `i` plus the last `K` residues emitted,
  *     sentinel-padded at the start, so there are `radix^K` nodes
  *     per layer, with `K = order`: a state holds exactly the residues one
- *     context needs. It was `max(order, 3)` while a second expert of fixed
- *     order 3 existed, because a narrower state could not supply its
- *     context;
+ *     context needs;
  *   - an **edge** emits the next residue and carries a weight fixed at build
  *     time, depending only on `(node, residue, i, L)`;
  *   - a **path** from the start node through all `L` layers is in bijection
@@ -286,12 +284,12 @@ typedef struct {
      * keeps, summed over the residues level k drops. A row nothing was ever
      * observed at is therefore exactly its parent, so an unseen context
      * predicts what its shorter context predicts rather than being
-     * impossible (the old closed world) or uniform (the old open world).
+     * impossible or uniform.
      *
      * `alpha[k]` for k = 0..order is how many pseudo-observations the parent
      * is worth at level k; entries past `order` are ignored. Every one must be
      * finite and positive: a zero would let an unobserved residue reach
-     * probability zero and bring the closed world back through one level.
+     * probability zero.
      *
      * Read only when `alpha_auto` is false. When it is true -- the default --
      * finalize estimates each level's strength from the counts by maximising

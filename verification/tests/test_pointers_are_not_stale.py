@@ -116,25 +116,27 @@ def test_nothing_in_the_repository_points_into_an_ignored_working_folder():
 
 
 #: BEAM is described in its own terms. Some of its text used to explain a
-#: name, a default or a convention by what an earlier project did, which tells
-#: a reader of this repository nothing they can look up.
+#: name, a default or a convention by what an earlier project did, or to say
+#: which machine a measurement was made on by that machine's name. Neither
+#: tells a reader of this repository anything they can look up.
 #:
-#: This one covers the code and the documentation, not the dated records under
-#: `verification/`: one of those is the comparison of BEAM's foundation model
-#: with the build that preceded it, and has to say what that build was.
-OTHER_PROJECT = re.compile(r"flashback|lzgraph", re.IGNORECASE)
-DESCRIBED = ("src", "include", "tests", "docs/src", "docs/examples", "benchmarks", "tools")
+#: The dated records under `verification/` are covered too: they say "the
+#: earlier build" and "the cluster node", and keep every number.
+#: `EDGE` and a host name are matched as written, so that the word "edge" in
+#: a sentence about graphs is not one of them.
+OTHER_PROJECT_EXACT = re.compile(r"\bEDGE\b|\big0\d\b")
+OTHER_PROJECT_ANY_CASE = re.compile(r"flashback|lzgraph", re.IGNORECASE)
 
 
 def test_no_published_source_explains_itself_by_another_project():
     found = []
-    for path in _published_files(DESCRIBED):
+    for path in _published_files():
         rel = path.relative_to(ROOT).as_posix()
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except UnicodeDecodeError:
             continue
         for number, line in enumerate(lines, 1):
-            if OTHER_PROJECT.search(line):
+            if OTHER_PROJECT_ANY_CASE.search(line) or OTHER_PROJECT_EXACT.search(line):
                 found.append(f"{rel}:{number}: {line.strip()[:90]}")
     assert found == [], "\n".join(found)

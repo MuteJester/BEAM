@@ -187,7 +187,7 @@ from `baseline/corpus.json` and compares the sha256 recorded in
 ## What else is here
 
 - `FOUNDATION_EQUIVALENCE.md` -- the BEAM foundation model against the one
-  LZGraphs produced as EDGE: identical across all 701,713,108 payload bytes.
+  built before it: identical across all 701,713,108 payload bytes.
 - `REORGANIZATION.md` -- phase-by-phase record, including everything
   deliberately left undone and why.
 - `baseline/RERECORDED.md` -- why two baseline files were re-recorded, with

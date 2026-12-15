@@ -16,7 +16,6 @@
 # Adding a line here is a claim that the mention is historical. Deleting the
 # file a header points at, without saying so, fails the check instead.
 budget.h:runtime.c
-errors.h:model/prism.c
 memory.h:core/runtime.c
 mixing.h:repair.c
 mixing.h:prism.c
