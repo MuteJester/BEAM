@@ -1,0 +1,4 @@
+contains GQG:                        0.0394
+L at position 4:                     0.1957
+CASS... with 2 to 4 of F, W, Y:      0.5856
+it needs 201 MB

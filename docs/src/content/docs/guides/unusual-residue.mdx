@@ -1,0 +1,60 @@
+---
+title: Which residue makes a sequence unusual?
+description: Find where in a sequence the improbability sits, such as a substituted or missing residue, and score how unusual a sequence is by combining three views of it.
+sidebar:
+  order: 14
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Example from '../../../components/Example.astro';
+
+**The question:** this sequence scores low. Is the whole sequence rare, or is one residue out of
+place?
+
+A sequencing error, a mis-assembled read or a real but unusual junction can each make a
+sequence improbable. The score alone does not say which. BEAM reads every residue twice, once
+from each end of the sequence, and the two readings together show where the improbability sits.
+The examples on this page use the reference model.
+
+## Where the improbability sits
+
+`attribute(model, sequence)` returns the surprisal each residue contributes to the score, the
+residue most likely to be the odd one (`site`), and the gap between two residues where one is
+most likely missing (`gap_site`).
+
+<Example src="unusual/locate" />
+
+Changing the E at position 10 to W lowers the log probability from −10.4 to −22.9, and `site`
+points at position 10: that residue alone carries 8.0 nats, against 2.9 for the next largest.
+Leaving out the T lowers it to −14.4, and `gap_site` is 9, the gap the T was removed from. For
+the unchanged sequence no residue stands out; `site` and `gap_site` still name the largest
+terms, which are small.
+
+## A score that combines three views
+
+`scale_score` asks how surprising a sequence is for its length. `ScaleIndex` adds two more
+views: how much the two readings of the sequence disagree along it, and how the sequence
+compares with the sequences one change away from it. It turns each into a p-value and combines
+them. Both scores read the same way: 2 marks the 1% most unusual sequences of a length.
+
+<Example src="unusual/index" />
+
+The substituted sequence scores 1.96 on the combined index against 0.93 on surprisal alone. The
+third view is what moves it: among its one-change neighbours it is exceptionally improbable
+(p = 0.0002), because changing the W back gives a far more probable sequence. The sequence with
+a residue left out scores 0.31: what remains is an ordinary 13-residue sequence, so nothing
+marks it as unusual.
+
+`channels` returns the three p-values, which shows which view flagged a sequence.
+
+<Aside type="caution" title="Pitfalls">
+- **Unusual is not wrong.** A high score says the model's population rarely produces the
+  sequence. A real sequence from an uncommon rearrangement scores high too.
+- **A change that leaves a plausible sequence is invisible**, as the deletion above shows. These
+  tools find changes that make a sequence improbable.
+- **Two of the three views are calibrated by simulation.** `ScaleIndex.build` draws sequences
+  from the model at each length, so pass a `seed` to repeat a result exactly, and list the
+  `lengths` you need: each one takes time to calibrate.
+- **Use the model of the population the sequence comes from.** A sequence can be unusual for the
+  reference population and ordinary in a particular tissue or cohort.
+</Aside>

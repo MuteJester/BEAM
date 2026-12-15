@@ -1,0 +1,10 @@
+model A: ln P =     -326,396   per cell -16.320
+model B: ln P =     -304,577   per cell -15.229
+difference, B over A: 21,820 nats
+
+20,000 cells, 19,932 distinct sequences
+  richness   ln P =        -39.3   computed directly: False
+  identity   ln P =   -304,096.7   computed directly: False
+  profile    ln P =        -14.2   computed directly: False
+  assignment ln P =       -426.5   computed directly: False
+distinct sequences: 19,932 observed, 19,982 expected

@@ -1,0 +1,4 @@
+all sequences of length 14:  CASSLGGGNYEQYF
+those that contain GQG:      CASSGGQGGYEQYF
+positions moved most: 6 (1.14), 7 (0.60), 5 (0.56)
+entropy: 16.40 nats over all, 12.07 with the motif

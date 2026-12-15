@@ -198,6 +198,12 @@ exceptions are listed under Changed.
   `attribute`, `ScaleIndex`, `fit_alpha` and the model's layout; the Mixture,
   likelihood, distance, diversity, insights, query, publicness, runtime and
   published-models pages gained the methods and result types they lacked.
+- **Three new guides, with recorded examples:** "How often does a pattern
+  occur?" (`BeamQuery`), "Which residue makes a sequence unusual?"
+  (`attribute`, `ScaleIndex`) and "How likely is a whole repertoire?"
+  (`repertoire_likelihood`, `pair_likelihood`, `abundance_spectrum`). The
+  guides on changing and checking a model gain `with_prior`, `tempered` and
+  `fit_alpha`.
 
 ### Fixed
 - A model tempered very hard could lose lengths: `tempered(1000)` of a

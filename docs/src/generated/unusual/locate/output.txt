@@ -1,0 +1,4 @@
+as observed      CASSLGQGNTEAFF  ln P =  -10.4   residue 6 (Q),  gap 8
+E changed to W   CASSLGQGNTWAFF  ln P =  -22.9   residue 10 (W),  gap 10
+T left out       CASSLGQGNEAFF   ln P =  -14.4   residue 8 (N),  gap 9
+C:0.0 A:0.1 S:0.1 S:0.4 L:1.8 G:1.2 Q:1.9 G:1.2 N:2.9 T:2.3 W:8.0 A:2.1 F:0.9 F:0.0

@@ -49,6 +49,20 @@ own cells.
    give the held-out sequences a higher probability than that baseline, as BEAM did on the
    paper's real data.
 
+## Choosing the prior strengths on held-out cells
+
+A model's prior decides how much probability goes to sequences it has not seen. By default the
+model chooses the prior's strengths from its own counts. `fit_alpha` chooses them instead by the
+same test as above: it builds on part of the cells and keeps the strengths that best predict the
+rest.
+
+<Example src="fit/fit_alpha" />
+
+Here the fitted strengths raise the mean log probability of a held-out cell from −20.480 to
+−20.302. Pass them to `BeamModel` as `alpha=` and `alpha_length=` to build the final model on all
+the cells. `held_out=(sequences, counts)` predicts another repertoire instead of a part of this
+one, which chooses strengths for how the model carries over to new people.
+
 <Aside type="caution" title="Pitfalls">
 - **Hold out whole repertoires where you can.** Holding out a donor, or a whole family as the
   paper did, tests how a model generalises to new people. Holding out part of one repertoire's

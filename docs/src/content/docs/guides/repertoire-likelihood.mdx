@@ -1,0 +1,90 @@
+---
+title: How likely is a whole repertoire?
+description: The probability of an entire repertoire under a model, to ask which of two models describes it better, whether its clone sizes are what sampling alone gives, and whether two repertoires share as many sequences as expected.
+sidebar:
+  order: 15
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import Example from '../../../components/Example.astro';
+import Figure from '../../../components/Figure.astro';
+
+**The question:** a model gives every sequence a probability. What probability does it give a
+whole repertoire, with its counts, and what does that number tell me?
+
+A repertoire of $N$ cells is $N$ draws from a population. `repertoire_likelihood` gives the
+probability that $N$ independent draws from the model produce exactly the counts observed. On
+its own the number is hard to read: it is tiny for any real repertoire. It becomes useful in
+two ways, by comparing models on the same repertoire, and by splitting it into pieces that each
+compare something observed with what the model expects.
+
+## Which model describes this repertoire better?
+
+Score the same repertoire under two models and take the difference. Whatever does not depend on
+the model cancels, so the difference says how much better one model predicts these cells.
+
+<Example src="likelihood/which_model" />
+
+The donor comes from group B, and the model of group B gives its repertoire a log probability
+21,820 nats higher than the model of group A does, or 1.09 nats per cell. The groups here are
+[stand-ins](/BEAM/guides/compare-groups/) whose difference is built in: group B has longer
+sequences.
+
+The total is also a chain of pieces, each the probability of one aspect of the repertoire given
+the ones before it: how many distinct sequences there are (`richness`), which ones (`identity`),
+how the counts are distributed (`profile`) and which sequence has which count (`assignment`).
+Almost all of the total is `identity`. `richness` carries its own comparison: the repertoire has
+19,932 distinct sequences where the model expects 19,982 from 20,000 cells.
+
+## Are the clone sizes what sampling gives?
+
+If cells were drawn independently, most sequences would be seen once, a few twice, and very few
+more often. `abundance_spectrum` gives, for each clone size, how many sequences the repertoire
+has and how many the model expects, with a $z$-score where enough are expected for one to mean
+something.
+
+<Example src="likelihood/clone_sizes" />
+
+<Figure
+	src="likelihood/clone_sizes"
+	name="clone_sizes"
+	alt="Number of sequences against clone size on logarithmic axes: the expected curve falls steeply, and the observed points sit above it from clone size 3 upward."
+	caption="Observed clone sizes of a repertoire with expanded clones, against what independent draws from the reference population give."
+/>
+
+The numbers of sequences seen once or twice are close to what independent draws give; the
+larger clones are not: the repertoire has 113 sequences seen five or more times where the model
+expects 5.4. Those
+clones hold more cells than chance puts on those sequences, 22,962 cells in all against 20,038
+expected, which is what clonal expansion looks like against a model of the population. A
+$z$-score is given where the model expects at least 10 sequences; beyond that, read the
+observed count against the expected one directly.
+
+## Do two repertoires share what chance predicts?
+
+`pair_likelihood` scores two repertoires under one model. Its `sharing` piece compares the
+number of sequences found in both with the number independent samples of the population would
+share.
+
+<Example src="likelihood/pair" />
+
+Two independent samples of 20,000 cells share 269 sequences, and the model expects 269.4. Each
+has about 19,800 distinct sequences, as expected. A real pair that shares far more than expected
+has something in common beyond the population: see
+[How many sequences will two samples share?](/BEAM/guides/overlap/) for that baseline on its own.
+
+<Aside type="caution" title="Pitfalls">
+- **Build the model with abundances and pass counts of the same kind.** $P(s)$ must be the
+  chance that one cell carries $s$. List each distinct sequence once, with a positive whole
+  number of cells.
+- **Compare totals only on the same repertoire.** A larger repertoire always has a lower
+  probability; divide by the number of cells before comparing repertoires.
+- **A model built on a repertoire favours that repertoire.** To compare models fairly, score
+  cells that neither model was built on.
+- **The pieces need memory.** They rest on a grid of the model's sequence probabilities, which
+  for a model of order 4 over amino acids needs more than the default memory budget. The
+  refusal names the amount; raise the budget with `BEAM.set_memory_budget`, as the last example
+  does, or pass a smaller `bins=`. When scoring many repertoires against one model, compute
+  the grid once and pass it: see [Repertoire likelihood](/BEAM/reference/likelihood/).
+- **`abundance_spectrum` needs no grid**, so it is quick on any model.
+</Aside>
